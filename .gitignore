@@ -2,9 +2,17 @@
 .xmake/
 build/
 
+# WinUI / MSBuild sub-workspace artifacts
+ui/Windows/*/packages/
+ui/Windows/*/bin/
+ui/Windows/*/obj/
+ui/Windows/*/Generated Files/
+ui/Windows/*/x64/
+
 # IDE / editor
 .vscode/
 .idea/
+.agents/plugins/jetbrains-ide/
 *.user
 *.suo
 *.sln.docstates
