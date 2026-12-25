@@ -102,6 +102,7 @@ namespace winrt::BurnMailFluent2::implementation
         void RenderCurrentHtml();
         void PlayEntranceAnimation(winrt::Microsoft::UI::Xaml::UIElement const& target, winrt::Microsoft::UI::Xaml::Media::CompositeTransform const& transform);
         void UpdateActionToolbarState();
+        void UpdateTitleBarPassthroughRegions();
         void ToggleFlagForMsg(const std::string& account_id, const std::string& folder_id, const std::string& uid, uint32_t current_flags, uint32_t flag);
         void ShowFullCompose(const std::wstring& to, const std::wstring& subject);
         void HideFullCompose();

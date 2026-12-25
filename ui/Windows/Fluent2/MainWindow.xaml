@@ -26,14 +26,14 @@
         </Grid.RowDefinitions>
 
         <!-- Microsoft Fluent 2 48px Title Bar with integrated AutoSuggestBox -->
-        <Grid Grid.Row="0" Background="Transparent">
+        <Grid x:Name="AppTitleBar" Grid.Row="0" Background="Transparent">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition x:Name="TitleBarLeftCol" Width="268" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="148" />
             </Grid.ColumnDefinitions>
 
-            <Grid x:Name="AppTitleBar" Grid.Column="0" Padding="16,0,8,0" Background="Transparent">
+            <Grid Grid.Column="0" Padding="16,0,8,0" Background="Transparent" IsHitTestVisible="False">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="10">
                     <FontIcon Glyph="&#xE715;" FontSize="16" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
                     <TextBlock Text="BurnMail" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />

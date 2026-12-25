@@ -107,6 +107,9 @@ MainWindow::MainWindow()
     InitializeComponent();
     ExtendsContentIntoTitleBar(true);
     SetTitleBar(AppTitleBar());
+    AppTitleBar().Loaded([this](auto const&, auto const&) { UpdateTitleBarPassthroughRegions(); });
+    AppTitleBar().SizeChanged([this](auto const&, auto const&) { UpdateTitleBarPassthroughRegions(); });
+    SearchBox().SizeChanged([this](auto const&, auto const&) { UpdateTitleBarPassthroughRegions(); });
 
     if (auto appWin = AppWindow()) {
         appWin.Resize({1280, 820});
@@ -277,6 +280,7 @@ void MainWindow::OnNavPaneOpening(NavigationView const&, IInspectable const&)
 
     NavPaneSplitter().Visibility(Visibility::Visible);
     TitleBarLeftCol().Width(GridLengthHelper::FromPixels(std::max(nav_pane_width_, 220.0)));
+    DispatcherQueue().TryEnqueue([this]() { UpdateTitleBarPassthroughRegions(); });
 }
 
 void MainWindow::OnNavPaneClosing(NavigationView const&, NavigationViewPaneClosingEventArgs const&)
@@ -320,6 +324,33 @@ void MainWindow::OnNavPaneClosing(NavigationView const&, NavigationViewPaneClosi
 
     NavPaneSplitter().Visibility(Visibility::Collapsed);
     TitleBarLeftCol().Width(GridLengthHelper::FromPixels(220.0));
+    DispatcherQueue().TryEnqueue([this]() { UpdateTitleBarPassthroughRegions(); });
+}
+
+void MainWindow::UpdateTitleBarPassthroughRegions()
+{
+    auto appWin = AppWindow();
+    auto xamlRoot = RootGrid().XamlRoot();
+    if (!appWin || !xamlRoot) return;
+    double scale = xamlRoot.RasterizationScale();
+    if (scale <= 0.0) scale = 1.0;
+
+    try {
+        auto sb = SearchBox();
+        if (sb.ActualWidth() > 1.0 && sb.ActualHeight() > 1.0) {
+            auto bounds = sb.TransformToVisual(nullptr).TransformBounds(
+                Windows::Foundation::Rect{ 0.0f, 0.0f, static_cast<float>(sb.ActualWidth()), static_cast<float>(sb.ActualHeight()) });
+            Windows::Graphics::RectInt32 rect{};
+            rect.X      = static_cast<int32_t>(std::floor(bounds.X * scale));
+            rect.Y      = static_cast<int32_t>(std::floor(bounds.Y * scale));
+            rect.Width  = static_cast<int32_t>(std::ceil(bounds.Width * scale));
+            rect.Height = static_cast<int32_t>(std::ceil(bounds.Height * scale));
+
+            auto nonClient = Microsoft::UI::Input::InputNonClientPointerSource::GetForWindowId(appWin.Id());
+            Windows::Graphics::RectInt32 rects[1] = { rect };
+            nonClient.SetRegionRects(Microsoft::UI::Input::NonClientRegionKind::Passthrough, rects);
+        }
+    } catch (...) {}
 }
 
 void MainWindow::UpdateAccountsFooterAndCompose()
@@ -1209,6 +1240,7 @@ void MainWindow::ApplyNavPaneWidth(double width, bool persist)
     NavView().OpenPaneLength(nav_pane_width_);
     if (NavView().IsPaneOpen()) {
         TitleBarLeftCol().Width(GridLengthHelper::FromPixels(std::max(nav_pane_width_, 220.0)));
+        DispatcherQueue().TryEnqueue([this]() { UpdateTitleBarPassthroughRegions(); });
     }
     if (persist) {
         SavePaneWidths();

@@ -80,6 +80,10 @@ private:
     void AnimateEntrance(const winrt::Windows::UI::Xaml::UIElement& el);
 
     void SetNavCollapsed(bool collapsed);
+    void OnNavAnimTick();
+    void ApplyNavLabelOpacity(double alpha, bool show_labels);
+    void UpdateNavSelection(bool animate);
+    void UpdateNavPillPosition(bool animate);
     void SetSettingsOpen(bool open);
     void RefreshSettingsAccountsList();
 
@@ -140,10 +144,38 @@ private:
     winrt::Windows::UI::Xaml::Controls::TextBlock   max_glyph_tb_{ nullptr };
 
     // Navigation controls
+    struct NavRowWidget {
+        NavItem                                        item;
+        winrt::Windows::UI::Xaml::Controls::Button     btn{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::TextBlock  icon{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::TextBlock  label{ nullptr };
+    };
     winrt::Windows::UI::Xaml::Controls::Button      btn_hamburger_{ nullptr };
+    winrt::Windows::UI::Xaml::Controls::TextBlock   glyph_hamburger_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::Button      btn_new_mail_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::TextBlock   lbl_new_mail_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::StackPanel  nav_items_panel_{ nullptr };
+    winrt::Windows::UI::Xaml::Controls::Border      nav_active_pill_{ nullptr };
+    winrt::Windows::UI::Xaml::Media::CompositeTransform nav_pill_transform_{ nullptr };
+    std::vector<NavRowWidget>                       nav_row_widgets_;
+    std::vector<winrt::Windows::UI::Xaml::Controls::TextBlock> nav_account_headers_;
+    double                                          nav_pill_y_ = -1.0;
+
+    // VSync sidebar expand/collapse animation
+    winrt::event_token                              nav_render_token_{};
+    bool                                            nav_animating_   = false;
+    double                                          nav_anim_from_w_ = 248.0;
+    double                                          nav_anim_to_w_   = 248.0;
+    double                                          nav_anim_cur_w_  = 248.0;
+    std::chrono::steady_clock::time_point           nav_anim_start_{};
+
+    // Bulletproof XAML Island titlebar drag & top-edge resize state
+    bool                                            dragging_window_ = false;
+    bool                                            resizing_top_    = false;
+    bool                                            drag_moved_      = false;
+    POINT                                           drag_start_cursor_{};
+    RECT                                            drag_start_rect_{};
+
     winrt::Windows::UI::Xaml::Controls::Button      btn_theme_quick_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::TextBlock   glyph_theme_quick_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::TextBlock   lbl_theme_quick_{ nullptr };

@@ -171,7 +171,11 @@ constexpr wchar_t kMainXamlPart1[] = LR"XAML(
             HorizontalAlignment="Left"
             Background="Transparent" BorderThickness="1" CornerRadius="0" Padding="0"
             ToolTipService.ToolTip="Toggle navigation">
-      <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE700;" FontSize="15" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      <TextBlock x:Name="GlyphHamburger" FontFamily="Segoe MDL2 Assets" Text="&#xE700;" FontSize="15" HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+        <TextBlock.RenderTransform>
+          <ScaleTransform/>
+        </TextBlock.RenderTransform>
+      </TextBlock>
     </Button>
 
     <!-- + New mail button (Windows 10 Mail iconic style) -->
@@ -181,13 +185,28 @@ constexpr wchar_t kMainXamlPart1[] = LR"XAML(
             Margin="0,2,0,6">
       <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
         <TextBlock x:Name="GlyphNewMail" FontFamily="Segoe MDL2 Assets" Text="&#xE710;" FontSize="15" Width="48" TextAlignment="Center" VerticalAlignment="Center"/>
-        <TextBlock x:Name="LblNewMail" Text="New mail" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
+        <TextBlock x:Name="LblNewMail" Text="New mail" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="NoWrap"/>
       </StackPanel>
     </Button>
 
-    <!-- Folder & Account list -->
+    <!-- Folder & Account list + Connected Sliding Accent Pill -->
     <ScrollViewer Grid.Row="3" VerticalScrollBarVisibility="Auto">
-      <StackPanel x:Name="NavItemsPanel" Spacing="1"/>
+      <Grid>
+        <StackPanel x:Name="NavItemsPanel" Spacing="1">
+          <StackPanel.ChildrenTransitions>
+            <TransitionCollection>
+              <RepositionThemeTransition/>
+            </TransitionCollection>
+          </StackPanel.ChildrenTransitions>
+        </StackPanel>
+        <Border x:Name="NavActivePill" Width="3" Height="22"
+                HorizontalAlignment="Left" VerticalAlignment="Top"
+                IsHitTestVisible="False" Visibility="Collapsed">
+          <Border.RenderTransform>
+            <CompositeTransform x:Name="NavPillTransform" CenterX="1.5" CenterY="11"/>
+          </Border.RenderTransform>
+        </Border>
+      </Grid>
     </ScrollViewer>
 
     <!-- Bottom pinned utility buttons -->
@@ -574,6 +593,10 @@ constexpr wchar_t kMainXamlPart3[] = LR"XAML(
 Fluent1App::Fluent1App() = default;
 
 Fluent1App::~Fluent1App() {
+    if (nav_animating_) {
+        CompositionTarget::Rendering(nav_render_token_);
+        nav_animating_ = false;
+    }
     if (client_) {
         bm_client_destroy(client_);
         client_ = nullptr;
@@ -811,9 +834,12 @@ bool Fluent1App::BuildXamlTree() {
     max_glyph_tb_         = find(L"MaxGlyphTb").as<TextBlock>();
 
     btn_hamburger_        = find(L"BtnHamburger").as<Button>();
+    glyph_hamburger_      = find(L"GlyphHamburger").as<TextBlock>();
     btn_new_mail_         = find(L"BtnNewMail").as<Button>();
     lbl_new_mail_         = find(L"LblNewMail").as<TextBlock>();
     nav_items_panel_      = find(L"NavItemsPanel").as<StackPanel>();
+    nav_active_pill_      = find(L"NavActivePill").as<Border>();
+    nav_pill_transform_   = find(L"NavPillTransform").as<CompositeTransform>();
     btn_theme_quick_      = find(L"BtnThemeQuick").as<Button>();
     glyph_theme_quick_    = find(L"GlyphThemeQuick").as<TextBlock>();
     lbl_theme_quick_      = find(L"LblThemeQuick").as<TextBlock>();
@@ -954,25 +980,130 @@ bool Fluent1App::BuildXamlTree() {
 }
 
 void Fluent1App::WireEvents() {
-    // Seamless Windows 10 titlebar dragging & double-click maximize
+    // Seamless Windows 10 titlebar dragging, Aero Snap, double-click maximize & right-click system menu
+    // Uses physical screen coordinates (GetCursorPos + SetWindowPos) because XAML Island InputSite uses
+    // WM_POINTER and ignores synchronous WM_NCLBUTTONDOWN(HTCAPTION) on Windows 10/11.
     title_drag_zone_.PointerPressed([this](auto const&, PointerRoutedEventArgs const& e) {
-        if (e.GetCurrentPoint(title_drag_zone_).Properties().IsLeftButtonPressed()) {
-            ReleaseCapture();
-            SendMessageW(hwnd_, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+        auto props = e.GetCurrentPoint(title_drag_zone_).Properties();
+        if (props.IsRightButtonPressed()) {
+            POINT pt{};
+            GetCursorPos(&pt);
+            if (HMENU sys = GetSystemMenu(hwnd_, FALSE)) {
+                UINT cmd = TrackPopupMenu(sys, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd_, nullptr);
+                if (cmd != 0) SendMessageW(hwnd_, WM_SYSCOMMAND, cmd, 0);
+            }
+            return;
+        }
+        if (props.IsLeftButtonPressed()) {
+            GetCursorPos(&drag_start_cursor_);
+            GetWindowRect(hwnd_, &drag_start_rect_);
+            dragging_window_ = true;
+            drag_moved_      = false;
+            title_drag_zone_.CapturePointer(e.Pointer());
+            e.Handled(true);
         }
     });
+    title_drag_zone_.PointerMoved([this](auto const&, PointerRoutedEventArgs const& e) {
+        if (!dragging_window_) return;
+        if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) {
+            dragging_window_ = false;
+            title_drag_zone_.ReleasePointerCapture(e.Pointer());
+            return;
+        }
+        POINT cur{};
+        GetCursorPos(&cur);
+        int dx = cur.x - drag_start_cursor_.x;
+        int dy = cur.y - drag_start_cursor_.y;
+        if (!drag_moved_ && std::abs(dx) < 3 && std::abs(dy) < 3) return;
+        drag_moved_ = true;
+
+        if (IsZoomed(hwnd_)) {
+            double ratio = 0.5;
+            int max_w = std::max<int>(1, drag_start_rect_.right - drag_start_rect_.left);
+            ratio = std::clamp(static_cast<double>(drag_start_cursor_.x - drag_start_rect_.left) / max_w, 0.1, 0.9);
+            ShowWindow(hwnd_, SW_RESTORE);
+            RECT rest{};
+            GetWindowRect(hwnd_, &rest);
+            int rw = rest.right - rest.left;
+            int new_left = cur.x - static_cast<int>(std::round(rw * ratio));
+            int new_top  = cur.y - static_cast<int>(std::round(16.0f * dpi_scale_));
+            SetWindowPos(hwnd_, nullptr, new_left, new_top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            GetWindowRect(hwnd_, &drag_start_rect_);
+            drag_start_cursor_ = cur;
+            return;
+        }
+
+        SetWindowPos(hwnd_, nullptr,
+            drag_start_rect_.left + dx, drag_start_rect_.top + dy,
+            0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        e.Handled(true);
+    });
+    auto finish_win_drag = [this](PointerRoutedEventArgs const& e) {
+        if (!dragging_window_) return;
+        bool did_move = drag_moved_;
+        dragging_window_ = false;
+        drag_moved_      = false;
+        title_drag_zone_.ReleasePointerCapture(e.Pointer());
+        if (did_move && !IsZoomed(hwnd_)) {
+            POINT cur{};
+            GetCursorPos(&cur);
+            HMONITOR mon = MonitorFromPoint(cur, MONITOR_DEFAULTTONEAREST);
+            MONITORINFO mi{ sizeof(mi) };
+            if (GetMonitorInfoW(mon, &mi) && cur.y <= mi.rcWork.top + 2) {
+                ShowWindow(hwnd_, SW_MAXIMIZE);
+            }
+        }
+    };
+    title_drag_zone_.PointerReleased([finish_win_drag](auto const&, PointerRoutedEventArgs const& e) { finish_win_drag(e); });
+    title_drag_zone_.PointerCaptureLost([this](auto const&, auto const&) { dragging_window_ = false; drag_moved_ = false; });
     title_drag_zone_.DoubleTapped([this](auto const&, auto const&) {
+        dragging_window_ = false;
         ShowWindow(hwnd_, IsZoomed(hwnd_) ? SW_RESTORE : SW_MAXIMIZE);
     });
-    top_resize_strip_.PointerEntered([](auto const&, auto const&) {
-        SetCursor(LoadCursorW(nullptr, IDC_SIZENS));
+
+    top_resize_strip_.PointerEntered([this](auto const&, auto const&) {
+        if (!IsZoomed(hwnd_)) SetCursor(LoadCursorW(nullptr, IDC_SIZENS));
+    });
+    top_resize_strip_.PointerExited([this](auto const&, auto const&) {
+        if (!resizing_top_) SetCursor(LoadCursorW(nullptr, IDC_ARROW));
     });
     top_resize_strip_.PointerPressed([this](auto const&, PointerRoutedEventArgs const& e) {
         if (!IsZoomed(hwnd_) && e.GetCurrentPoint(top_resize_strip_).Properties().IsLeftButtonPressed()) {
-            ReleaseCapture();
-            SendMessageW(hwnd_, WM_NCLBUTTONDOWN, HTTOP, 0);
+            GetCursorPos(&drag_start_cursor_);
+            GetWindowRect(hwnd_, &drag_start_rect_);
+            resizing_top_ = true;
+            top_resize_strip_.CapturePointer(e.Pointer());
+            SetCursor(LoadCursorW(nullptr, IDC_SIZENS));
+            e.Handled(true);
         }
     });
+    top_resize_strip_.PointerMoved([this](auto const&, PointerRoutedEventArgs const& e) {
+        if (!resizing_top_) return;
+        if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) {
+            resizing_top_ = false;
+            top_resize_strip_.ReleasePointerCapture(e.Pointer());
+            return;
+        }
+        POINT cur{};
+        GetCursorPos(&cur);
+        int dy = cur.y - drag_start_cursor_.y;
+        int min_h = static_cast<int>(std::round(480.0f * dpi_scale_));
+        int max_top = static_cast<int>(drag_start_rect_.bottom) - min_h;
+        int new_top = std::min<int>(static_cast<int>(drag_start_rect_.top) + dy, max_top);
+        int new_h   = static_cast<int>(drag_start_rect_.bottom) - new_top;
+        SetWindowPos(hwnd_, nullptr,
+            drag_start_rect_.left, new_top,
+            drag_start_rect_.right - drag_start_rect_.left, new_h,
+            SWP_NOZORDER | SWP_NOACTIVATE);
+        e.Handled(true);
+    });
+    top_resize_strip_.PointerReleased([this](auto const&, PointerRoutedEventArgs const& e) {
+        if (!resizing_top_) return;
+        resizing_top_ = false;
+        top_resize_strip_.ReleasePointerCapture(e.Pointer());
+        SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+    });
+    top_resize_strip_.PointerCaptureLost([this](auto const&, auto const&) { resizing_top_ = false; });
 
     // Caption buttons (sharp 46x32 with #E81123 red Close hover!)
     btn_min_.Click([this](auto const&, auto const&) { ShowWindow(hwnd_, SW_MINIMIZE); });
@@ -1232,6 +1363,7 @@ void Fluent1App::ApplyThemeAndAccent() {
     lbl_theme_quick_.Text(dark_mode_ ? L"Light mode" : L"Dark mode");
 
     // Accent styling across Fluent 1.0 indicators & primary buttons
+    if (nav_active_pill_) nav_active_pill_.Background(accent_brush);
     ind_filter_all_.Background(accent_brush);
     ind_filter_unread_.Background(accent_brush);
     ind_filter_flagged_.Background(accent_brush);
@@ -1263,16 +1395,212 @@ void Fluent1App::ApplyThemeAndAccent() {
     updating_ui_ = false;
 }
 
+void Fluent1App::ApplyNavLabelOpacity(double alpha, bool show_labels) {
+    auto vis = show_labels ? Visibility::Visible : Visibility::Collapsed;
+    double tx = (1.0 - alpha) * -10.0;
+    auto apply_el = [&](UIElement const& el) {
+        if (!el) return;
+        el.Visibility(vis);
+        el.Opacity(alpha);
+        auto tf = el.RenderTransform().try_as<TranslateTransform>();
+        if (!tf) {
+            tf = TranslateTransform();
+            el.RenderTransform(tf);
+        }
+        tf.X(tx);
+    };
+    apply_el(title_brand_tb_);
+    apply_el(lbl_new_mail_);
+    apply_el(lbl_theme_quick_);
+    apply_el(lbl_settings_);
+    for (auto& w : nav_row_widgets_) {
+        if (w.label) apply_el(w.label);
+    }
+    for (auto& hdr : nav_account_headers_) {
+        if (hdr) apply_el(hdr);
+    }
+}
+
 void Fluent1App::SetNavCollapsed(bool collapsed) {
+    if (nav_collapsed_ == collapsed && !nav_animating_) return;
     nav_collapsed_ = collapsed;
-    col_nav_.Width(GridLength{ collapsed ? 48.0 : nav_width_, GridUnitType::Pixel });
-    auto vis = collapsed ? Visibility::Collapsed : Visibility::Visible;
-    title_brand_tb_.Visibility(vis);
-    lbl_new_mail_.Visibility(vis);
-    lbl_theme_quick_.Visibility(vis);
-    lbl_settings_.Visibility(vis);
-    RebuildNavList();
-    if (has_active_msg_ && !compose_open_) RenderActiveBody();
+
+    // Subtle Fluent 1.0 tactile bounce on the hamburger glyph
+    if (glyph_hamburger_) {
+        if (auto st = glyph_hamburger_.RenderTransform().try_as<ScaleTransform>()) {
+            Storyboard hsb;
+            DoubleAnimationUsingKeyFrames kf;
+            LinearDoubleKeyFrame k0; k0.KeyTime(KeyTimeHelper::FromTimeSpan(std::chrono::milliseconds(0)));   k0.Value(1.0);
+            LinearDoubleKeyFrame k1; k1.KeyTime(KeyTimeHelper::FromTimeSpan(std::chrono::milliseconds(70)));  k1.Value(0.80);
+            LinearDoubleKeyFrame k2; k2.KeyTime(KeyTimeHelper::FromTimeSpan(std::chrono::milliseconds(190))); k2.Value(1.0);
+            kf.KeyFrames().Append(k0);
+            kf.KeyFrames().Append(k1);
+            kf.KeyFrames().Append(k2);
+            Storyboard::SetTarget(kf, st);
+            Storyboard::SetTargetProperty(kf, L"ScaleX");
+            hsb.Children().Append(kf);
+            hsb.Begin();
+        }
+    }
+
+    nav_anim_from_w_ = col_nav_.Width().Value;
+    nav_anim_to_w_   = collapsed ? 48.0 : nav_width_;
+    nav_anim_cur_w_  = nav_anim_from_w_;
+    nav_anim_start_  = std::chrono::steady_clock::now();
+
+    if (!collapsed) {
+        // Show labels & headers immediately at low opacity so they smoothly glide in as the pane opens
+        ApplyNavLabelOpacity(0.0, true);
+        for (auto& w : nav_row_widgets_) {
+            if (w.btn) ToolTipService::SetToolTip(w.btn, nullptr);
+        }
+    } else {
+        for (auto& w : nav_row_widgets_) {
+            if (w.btn) ToolTipService::SetToolTip(w.btn, box_value(w.item.label));
+        }
+    }
+
+    if (!nav_animating_) {
+        nav_animating_ = true;
+        nav_render_token_ = CompositionTarget::Rendering([this](auto const&, auto const&) {
+            OnNavAnimTick();
+        });
+    }
+}
+
+void Fluent1App::OnNavAnimTick() {
+    if (!nav_animating_) return;
+    constexpr double kDurationMs = 220.0;
+    double elapsed = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - nav_anim_start_).count();
+    double t = std::clamp(elapsed / kDurationMs, 0.0, 1.0);
+    // Authentic Fluent Design deceleration curve: Cubic EaseOut (1 - (1 - t)^3)
+    double inv = 1.0 - t;
+    double ease = 1.0 - inv * inv * inv;
+
+    nav_anim_cur_w_ = nav_anim_from_w_ + (nav_anim_to_w_ - nav_anim_from_w_) * ease;
+    col_nav_.Width(GridLength{ nav_anim_cur_w_, GridUnitType::Pixel });
+
+    double label_alpha = nav_collapsed_
+        ? std::clamp(1.0 - t * 2.2, 0.0, 1.0)
+        : std::clamp((t - 0.12) / 0.88, 0.0, 1.0);
+    ApplyNavLabelOpacity(label_alpha, true);
+
+    if (t >= 1.0) {
+        CompositionTarget::Rendering(nav_render_token_);
+        nav_animating_ = false;
+        col_nav_.Width(GridLength{ nav_anim_to_w_, GridUnitType::Pixel });
+        ApplyNavLabelOpacity(nav_collapsed_ ? 0.0 : 1.0, !nav_collapsed_);
+        // Re-align the floating accent pill after headers collapse/expand
+        PostUiTask([this]() {
+            UpdateNavPillPosition(true);
+            if (has_active_msg_ && !compose_open_) RenderActiveBody();
+        });
+    }
+}
+
+void Fluent1App::UpdateNavPillPosition(bool animate) {
+    if (!nav_active_pill_ || !nav_pill_transform_) return;
+    Button sel_btn{ nullptr };
+    int sel_idx = -1;
+    for (int i = 0; i < static_cast<int>(nav_row_widgets_.size()); ++i) {
+        const auto& item = nav_row_widgets_[static_cast<size_t>(i)].item;
+        bool selected = (item.is_unified && active_nav_.is_unified)
+            || (!item.is_unified && !active_nav_.is_unified
+                && item.account_id == active_nav_.account_id && item.folder_id == active_nav_.folder_id);
+        if (selected) {
+            sel_btn = nav_row_widgets_[static_cast<size_t>(i)].btn;
+            sel_idx = i;
+            break;
+        }
+    }
+    if (!sel_btn) {
+        nav_active_pill_.Visibility(Visibility::Collapsed);
+        return;
+    }
+
+    double target_y = 0.0;
+    bool got_pos = false;
+    try {
+        if (sel_btn.ActualHeight() > 1.0 && nav_items_panel_.ActualHeight() > 1.0) {
+            auto pt = sel_btn.TransformToVisual(nav_items_panel_).TransformPoint(Point{ 0.0f, 0.0f });
+            target_y = static_cast<double>(pt.Y) + (sel_btn.ActualHeight() - 22.0) * 0.5;
+            got_pos = true;
+        }
+    } catch (...) {}
+
+    if (!got_pos) {
+        // Fallback estimate before first layout pass
+        double y = 0.0;
+        for (uint32_t ci = 0; ci < nav_items_panel_.Children().Size(); ++ci) {
+            auto child = nav_items_panel_.Children().GetAt(ci);
+            if (child == sel_btn) {
+                target_y = y + 9.0;
+                break;
+            }
+            if (child.Visibility() == Visibility::Visible) {
+                y += child.try_as<Button>() ? 41.0 : 33.0;
+            }
+        }
+    }
+
+    nav_active_pill_.Visibility(Visibility::Visible);
+    if (!animate || nav_pill_y_ < 0.0 || std::abs(target_y - nav_pill_y_) < 0.5) {
+        nav_pill_transform_.TranslateY(target_y);
+        nav_pill_transform_.ScaleY(1.0);
+        nav_pill_y_ = target_y;
+        return;
+    }
+
+    double old_y = nav_pill_y_;
+    nav_pill_y_ = target_y;
+
+    // Signature Fluent Design connected NavigationView indicator slide + stretch animation!
+    Storyboard sb;
+    ExponentialEase exp_ease;
+    exp_ease.EasingMode(EasingMode::EaseOut);
+    exp_ease.Exponent(4.5);
+
+    DoubleAnimation move_y;
+    move_y.From(old_y);
+    move_y.To(target_y);
+    move_y.Duration(DurationHelper::FromTimeSpan(std::chrono::milliseconds(250)));
+    move_y.EasingFunction(exp_ease);
+    Storyboard::SetTarget(move_y, nav_pill_transform_);
+    Storyboard::SetTargetProperty(move_y, L"TranslateY");
+
+    double stretch = std::clamp(1.0 + std::abs(target_y - old_y) / 140.0, 1.25, 2.2);
+    DoubleAnimationUsingKeyFrames scale_y;
+    LinearDoubleKeyFrame s0; s0.KeyTime(KeyTimeHelper::FromTimeSpan(std::chrono::milliseconds(0)));   s0.Value(1.0);
+    LinearDoubleKeyFrame s1; s1.KeyTime(KeyTimeHelper::FromTimeSpan(std::chrono::milliseconds(85)));  s1.Value(stretch);
+    LinearDoubleKeyFrame s2; s2.KeyTime(KeyTimeHelper::FromTimeSpan(std::chrono::milliseconds(250))); s2.Value(1.0);
+    scale_y.KeyFrames().Append(s0);
+    scale_y.KeyFrames().Append(s1);
+    scale_y.KeyFrames().Append(s2);
+    Storyboard::SetTarget(scale_y, nav_pill_transform_);
+    Storyboard::SetTargetProperty(scale_y, L"ScaleY");
+
+    sb.Children().Append(move_y);
+    sb.Children().Append(scale_y);
+    sb.Begin();
+}
+
+void Fluent1App::UpdateNavSelection(bool animate) {
+    auto accent_brush = MakeBrush(kAccents[std::clamp(accent_idx_, 0, kAccentCount - 1)].rgb);
+    auto fg_brush     = MakeBrush(dark_mode_ ? 0xFFFFFF : 0x111111);
+    auto sel_bg       = MakeBrush(dark_mode_ ? 0xFFFFFF : 0x000000, dark_mode_ ? 24 : 18);
+
+    for (auto& w : nav_row_widgets_) {
+        bool selected = (w.item.is_unified && active_nav_.is_unified)
+            || (!w.item.is_unified && !active_nav_.is_unified
+                && w.item.account_id == active_nav_.account_id && w.item.folder_id == active_nav_.folder_id);
+        w.btn.Background(selected ? sel_bg : SolidColorBrush(Colors::Transparent()));
+        w.icon.Foreground(selected ? accent_brush : fg_brush);
+        if (w.label) {
+            w.label.FontWeight(selected ? FontWeights::SemiBold() : FontWeights::Normal());
+        }
+    }
+    UpdateNavPillPosition(animate);
 }
 
 void Fluent1App::SetSettingsOpen(bool open) {
@@ -1474,8 +1802,13 @@ std::string Fluent1App::EmailForAccountId(const std::string& id) const {
 
 void Fluent1App::RebuildNavList() {
     nav_items_.clear();
+    nav_row_widgets_.clear();
+    nav_account_headers_.clear();
     nav_items_panel_.Children().Clear();
-    if (accounts_.empty()) return;
+    if (accounts_.empty()) {
+        if (nav_active_pill_) nav_active_pill_.Visibility(Visibility::Collapsed);
+        return;
+    }
 
     nav_items_.push_back({ true, false, "", "INBOX", "All Inboxes", L"All Inboxes", BM_FOLDER_ALL });
     for (const auto& acc : accounts_) {
@@ -1492,25 +1825,24 @@ void Fluent1App::RebuildNavList() {
 
     auto reveal_style = LookupStyle(L"ButtonRevealStyle");
     auto accent_brush = MakeBrush(kAccents[std::clamp(accent_idx_, 0, kAccentCount - 1)].rgb);
+    if (nav_active_pill_) nav_active_pill_.Background(accent_brush);
 
     for (size_t i = 0; i < nav_items_.size(); ++i) {
         const auto& item = nav_items_[i];
         if (item.is_account) {
-            if (nav_collapsed_) continue;
             TextBlock hdr;
             hdr.Text(item.label);
             hdr.FontSize(12);
             hdr.FontWeight(FontWeights::SemiBold());
-            hdr.Opacity(0.65);
+            hdr.Opacity(nav_collapsed_ ? 0.0 : 0.65);
+            hdr.Visibility(nav_collapsed_ ? Visibility::Collapsed : Visibility::Visible);
             hdr.Margin(Thickness{ 16, 12, 12, 4 });
+            hdr.TextWrapping(TextWrapping::NoWrap);
             hdr.TextTrimming(TextTrimming::CharacterEllipsis);
             nav_items_panel_.Children().Append(hdr);
+            nav_account_headers_.push_back(hdr);
             continue;
         }
-
-        bool selected = (item.is_unified && active_nav_.is_unified)
-            || (!item.is_unified && !active_nav_.is_unified
-                && item.account_id == active_nav_.account_id && item.folder_id == active_nav_.folder_id);
 
         Button btn;
         btn.Height(40);
@@ -1520,19 +1852,6 @@ void Fluent1App::RebuildNavList() {
         btn.BorderThickness(Thickness{ 1, 1, 1, 1 });
         btn.Padding(Thickness{ 0, 0, 0, 0 });
         if (reveal_style) btn.Style(reveal_style);
-        btn.Background(selected
-            ? MakeBrush(dark_mode_ ? 0xFFFFFF : 0x000000, dark_mode_ ? 24 : 18)
-            : SolidColorBrush(Colors::Transparent()));
-
-        Grid row;
-        // Authentic Windows 10 Fluent 1.0 3px Accent selection bar on left edge!
-        Border pill;
-        pill.Width(3);
-        pill.Height(22);
-        pill.HorizontalAlignment(HorizontalAlignment::Left);
-        pill.VerticalAlignment(VerticalAlignment::Center);
-        pill.Background(selected ? accent_brush : SolidColorBrush(Colors::Transparent()));
-        row.Children().Append(pill);
 
         StackPanel sp;
         sp.Orientation(Orientation::Horizontal);
@@ -1545,33 +1864,36 @@ void Fluent1App::RebuildNavList() {
         icon.Width(48);
         icon.TextAlignment(TextAlignment::Center);
         icon.VerticalAlignment(VerticalAlignment::Center);
-        if (selected) icon.Foreground(accent_brush);
         sp.Children().Append(icon);
 
-        if (!nav_collapsed_) {
-            TextBlock lbl;
-            lbl.Text(item.label);
-            lbl.FontSize(13.5);
-            lbl.FontWeight(selected ? FontWeights::SemiBold() : FontWeights::Normal());
-            lbl.VerticalAlignment(VerticalAlignment::Center);
-            lbl.TextTrimming(TextTrimming::CharacterEllipsis);
-            sp.Children().Append(lbl);
-        } else {
-            ToolTipService::SetToolTip(btn, box_value(item.label));
-        }
+        TextBlock lbl;
+        lbl.Text(item.label);
+        lbl.FontSize(13.5);
+        lbl.VerticalAlignment(VerticalAlignment::Center);
+        lbl.TextWrapping(TextWrapping::NoWrap);
+        lbl.TextTrimming(TextTrimming::CharacterEllipsis);
+        lbl.Visibility(nav_collapsed_ ? Visibility::Collapsed : Visibility::Visible);
+        lbl.Opacity(nav_collapsed_ ? 0.0 : 1.0);
+        sp.Children().Append(lbl);
 
-        row.Children().Append(sp);
-        btn.Content(row);
+        if (nav_collapsed_) ToolTipService::SetToolTip(btn, box_value(item.label));
+        btn.Content(sp);
 
         NavItem captured = item;
         btn.Click([this, captured](auto const&, auto const&) {
             active_nav_ = captured;
             folder_title_tb_.Text(active_nav_.label);
-            RebuildNavList();
+            // Update selection IN-PLACE so the blue accent pill glides smoothly and Reveal hover never resets!
+            UpdateNavSelection(true);
             RefreshMessageList();
         });
         nav_items_panel_.Children().Append(btn);
+        nav_row_widgets_.push_back({ item, btn, icon, lbl });
     }
+
+    UpdateNavSelection(false);
+    // Align pill accurately once XAML completes the layout pass for newly built items
+    PostUiTask([this]() { UpdateNavPillPosition(false); });
 
     // Update Compose From ComboBox options
     cb_comp_from_.Items().Clear();
