@@ -765,8 +765,16 @@ BURNMAIL_API bm_status_t BURNMAIL_CALL bm_html_doc_create(
         return bm::set_out_error(out_error, bm::Error::make(BM_ERR_OUT_OF_MEMORY, "Out of memory"));
     }
 
+    // Workaround for an upstream litehtml bug where inherited `list-style-position: inside`
+    // (commonly emitted by Lark Mail / webmail quote wrappers) injects a phantom 16px list-marker
+    // left offset into non-list block/inline-block children (breaking stacked CSS fractions, etc.).
+    static constexpr const char* kEmailCompatUserCss =
+        "div, span, p, td, th, blockquote, section, article, pre, code { list-style-position: outside !important; }\n";
+
     doc->container = std::make_unique<bm::DrawListContainer>(host, base_url ? base_url : "");
-    doc->document = litehtml::document::createFromString(html_utf8, doc->container.get());
+    doc->document = litehtml::document::createFromString(
+        html_utf8, doc->container.get(), litehtml::master_css, kEmailCompatUserCss
+    );
     if (!doc->document) {
         delete doc;
         return bm::set_out_error(out_error, bm::Error::make(BM_ERR_INTERNAL, "litehtml failed to parse HTML document"));
