@@ -1,5 +1,6 @@
 #include "QtHtmlWidget.h"
 
+#include <QByteArray>
 #include <QFont>
 #include <QFontMetricsF>
 #include <QMouseEvent>
@@ -8,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace BurnMail::QtBreeze {
 namespace {
@@ -16,6 +18,8 @@ struct QtFontObj {
     QFont font;
     bool  underline   = false;
     bool  linethrough = false;
+    float ascent      = 12.0f;
+    float descent     = 4.0f;
 };
 
 QColor ToQColor(const bm_color_t& c) {
@@ -34,12 +38,63 @@ QtHtmlWidget::~QtHtmlWidget() {
     Clear();
 }
 
+void QtHtmlWidget::SetInlineAssets(std::unordered_map<std::string, std::vector<uint8_t>> assets) {
+    image_cache_.clear();
+    inline_assets_ = std::move(assets);
+}
+
+void QtHtmlWidget::ClearInlineAssets() {
+    image_cache_.clear();
+    inline_assets_.clear();
+}
+
+void QtHtmlWidget::SetDarkBackground(bool dark) {
+    dark_bg_ = dark;
+    update();
+}
+
 void QtHtmlWidget::Clear() {
     if (draw_list_) { bm_draw_list_free(draw_list_); draw_list_ = nullptr; }
     if (doc_)       { bm_html_doc_destroy(doc_);     doc_ = nullptr; }
     content_w_ = 300.0f;
     content_h_ = 120.0f;
     update();
+}
+
+const QImage* QtHtmlWidget::ResolveImage(const std::string& src) {
+    if (src.empty()) return nullptr;
+    auto it = image_cache_.find(src);
+    if (it != image_cache_.end()) return it->second.isNull() ? nullptr : &it->second;
+
+    QImage img;
+    if (src.rfind("cid:", 0) == 0) {
+        std::string cid = src.substr(4);
+        auto ait = inline_assets_.find(cid);
+        if (ait != inline_assets_.end() && !ait->second.empty()) {
+            img.loadFromData(ait->second.data(), static_cast<int>(ait->second.size()), "PNG");
+        }
+    } else if (src.rfind("data:image/png;base64,", 0) == 0) {
+        QByteArray raw = QByteArray::fromBase64(QByteArray::fromStdString(src.substr(22)));
+        if (!raw.isEmpty()) img.loadFromData(raw, "PNG");
+    }
+
+    auto [ins_it, _] = image_cache_.emplace(src, std::move(img));
+    return ins_it->second.isNull() ? nullptr : &ins_it->second;
+}
+
+void BURNMAIL_CALL QtHtmlWidget::LoadImageCb(const char* src, const char*, bool, void* user_data) {
+    auto* self = static_cast<QtHtmlWidget*>(user_data);
+    if (self && src && src[0]) self->ResolveImage(src);
+}
+
+void BURNMAIL_CALL QtHtmlWidget::GetImageSizeCb(const char* src, const char*, float* out_w, float* out_h, void* user_data) {
+    auto* self = static_cast<QtHtmlWidget*>(user_data);
+    if (!self || !src || !src[0]) return;
+    if (const QImage* img = self->ResolveImage(src)) {
+        float scale = (std::strncmp(src, "cid:math-", 9) == 0 || std::strncmp(src, "cid:typst-", 10) == 0) ? 2.0f : 1.0f;
+        if (out_w) *out_w = static_cast<float>(img->width()) / scale;
+        if (out_h) *out_h = static_cast<float>(img->height()) / scale;
+    }
 }
 
 uintptr_t BURNMAIL_CALL QtHtmlWidget::CreateFontCb(
@@ -72,10 +127,13 @@ uintptr_t BURNMAIL_CALL QtHtmlWidget::CreateFontCb(
     obj->font.setUnderline(desc->underline);
     obj->font.setStrikeOut(desc->linethrough);
 
+    QFontMetricsF fm(obj->font);
+    obj->ascent  = static_cast<float>(fm.ascent());
+    obj->descent = static_cast<float>(fm.descent());
+
     if (out_metrics) {
-        QFontMetricsF fm(obj->font);
-        out_metrics->ascent   = static_cast<float>(fm.ascent());
-        out_metrics->descent  = static_cast<float>(fm.descent());
+        out_metrics->ascent   = obj->ascent;
+        out_metrics->descent  = obj->descent;
         out_metrics->height   = static_cast<float>(std::max(fm.height(), static_cast<qreal>(px * 1.35f)));
         out_metrics->x_height = static_cast<float>(fm.xHeight());
     }
@@ -103,6 +161,8 @@ bool QtHtmlWidget::LoadHtml(const std::string& html_utf8, float viewport_width) 
     host.create_font          = &QtHtmlWidget::CreateFontCb;
     host.delete_font          = &QtHtmlWidget::DeleteFontCb;
     host.measure_text         = &QtHtmlWidget::MeasureTextCb;
+    host.load_image           = &QtHtmlWidget::LoadImageCb;
+    host.get_image_size       = &QtHtmlWidget::GetImageSizeCb;
     host.user_data            = this;
 
     bm_error_t* err = nullptr;
@@ -137,8 +197,8 @@ void QtHtmlWidget::Relayout(float viewport_width) {
 
 void QtHtmlWidget::paintEvent(QPaintEvent*) {
     QPainter p(this);
-    p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
-    p.fillRect(rect(), Qt::white);
+    p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing | QPainter::SmoothPixmapTransform);
+    p.fillRect(rect(), dark_bg_ ? QColor(0x1E, 0x1E, 0x1E) : Qt::white);
     if (!draw_list_) return;
 
     p.translate(14.0, 12.0);
@@ -165,8 +225,8 @@ void QtHtmlWidget::paintEvent(QPaintEvent*) {
                 if (obj && cmd.text && cmd.text[0]) {
                     p.setFont(obj->font);
                     p.setPen(ToQColor(cmd.color));
-                    QFontMetricsF fm(obj->font);
-                    p.drawText(QPointF(cmd.rect.x, cmd.rect.y + fm.ascent()), QString::fromUtf8(cmd.text));
+                    // QPainter::drawText(QPointF) draws at the exact baseline y + obj->ascent
+                    p.drawText(QPointF(cmd.rect.x, cmd.rect.y + obj->ascent), QString::fromUtf8(cmd.text));
                 }
                 break;
             }
@@ -205,9 +265,21 @@ void QtHtmlWidget::paintEvent(QPaintEvent*) {
             case BM_DRAW_POP_CLIP:
                 if (clip_depth > 0) { p.restore(); --clip_depth; }
                 break;
-            case BM_DRAW_IMAGE:
-                p.fillRect(r, QColor(0xEE, 0xF2, 0xF6));
+            case BM_DRAW_IMAGE: {
+                if (const QImage* img = (cmd.src && cmd.src[0]) ? ResolveImage(cmd.src) : nullptr) {
+                    p.save();
+                    if (cmd.radius.top_left_x > 0.2f) {
+                        QPainterPath clip_path;
+                        clip_path.addRoundedRect(r, cmd.radius.top_left_x, cmd.radius.top_left_y);
+                        p.setClipPath(clip_path);
+                    }
+                    p.drawImage(r, *img);
+                    p.restore();
+                } else {
+                    p.fillRect(r, QColor(0xEE, 0xF2, 0xF6));
+                }
                 break;
+            }
         }
     }
     while (clip_depth-- > 0) p.restore();

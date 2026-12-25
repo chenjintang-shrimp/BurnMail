@@ -75,6 +75,7 @@ target("ui_linux_qtbreeze")
     add_files(
         "main.cpp",
         "CredentialStore.cpp",
+        "QtMathPngRenderer.cpp",
         "QtHtmlWidget.cpp",
         "BreezeWindow.cpp"
     )

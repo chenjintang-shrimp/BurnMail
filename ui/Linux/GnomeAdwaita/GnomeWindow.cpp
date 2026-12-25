@@ -602,12 +602,16 @@ void GnomeWindow::BuildUi() {
     gtk_widget_set_hexpand(spacer, TRUE);
     gtk_box_append(GTK_BOX(compose_bar), spacer);
 
-    compose_md_toggle_ = gtk_toggle_button_new_with_label("Markdown: On");
-    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(compose_md_toggle_), TRUE);
-    g_signal_connect(compose_md_toggle_, "toggled", G_CALLBACK(+[](GtkToggleButton* b, gpointer ud) {
+    compose_md_toggle_ = gtk_button_new_with_label("Format: Markdown");
+    gtk_widget_set_tooltip_text(compose_md_toggle_, "Click to switch compose format: Markdown -> Typst -> Plain");
+    g_signal_connect(compose_md_toggle_, "clicked", G_CALLBACK(+[](GtkButton* b, gpointer ud) {
         auto* self = static_cast<GnomeWindow*>(ud);
-        bool on = gtk_toggle_button_get_active(b) != FALSE;
-        gtk_button_set_label(GTK_BUTTON(b), on ? "Markdown: On" : "Markdown: Off");
+        int next = (static_cast<int>(self->compose_format_) + 1) % 3;
+        self->compose_format_ = static_cast<ComposeFormat>(next);
+        const char* lbl = (self->compose_format_ == ComposeFormat::Markdown) ? "Format: Markdown"
+                        : (self->compose_format_ == ComposeFormat::Typst)    ? "Format: Typst"
+                                                                             : "Format: Plain";
+        gtk_button_set_label(b, lbl);
         if (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(self->compose_preview_btn_))) {
             self->RenderComposePreview();
         }
@@ -1201,28 +1205,39 @@ void GnomeWindow::RenderReadHtml(const std::string& html, bool dark_surface) {
 }
 
 void GnomeWindow::RenderComposePreview() {
-    std::string md = GetTextViewString(compose_text_view_);
-    bool md_on = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(compose_md_toggle_)) != FALSE;
+    std::string src = GetTextViewString(compose_text_view_);
     bool dark = IsDarkActive();
 
     int w = gtk_widget_get_width(compose_preview_scroll_);
     float vw = w > 240 ? static_cast<float>(w - 20) : 640.0f;
 
-    if (!md_on) {
+    if (compose_format_ == ComposeFormat::Plain) {
+        compose_preview_canvas_->ClearInlineAssets();
         compose_preview_canvas_->SetDarkBackground(dark);
-        compose_preview_canvas_->LoadHtml(WrapPlainTextAsHtml(md, dark), vw);
+        compose_preview_canvas_->LoadHtml(WrapPlainTextAsHtml(src, dark), vw);
         return;
     }
 
-    MathRenderConfig math_cfg{ dark, 15.0f };
-    bm_markdown_options_t opts{};
-    opts.struct_size    = sizeof(opts);
-    opts.flags          = BM_MD_GFM | BM_MD_LATEX_MATH | BM_MD_GITHUB_ALERTS | (dark ? BM_MD_DARK_THEME : 0);
-    opts.math_renderer  = &RenderLatexToPng;
-    opts.math_user_data = &math_cfg;
     bm_compiled_markdown_t* res = nullptr;
     bm_error_t* err = nullptr;
-    if (bm_markdown_compile(md.c_str(), md.size(), &opts, &res, &err) == BM_OK && res && res->html) {
+    bm_status_t st = BM_ERR_INTERNAL;
+
+    if (compose_format_ == ComposeFormat::Typst) {
+        bm_typst_options_t topts{};
+        topts.struct_size = sizeof(topts);
+        topts.flags       = BM_TYPST_DEFAULT | (dark ? BM_TYPST_DARK_THEME : 0);
+        st = bm_typst_compile(src.c_str(), src.size(), &topts, &res, &err);
+    } else {
+        MathRenderConfig math_cfg{ dark, 15.0f };
+        bm_markdown_options_t opts{};
+        opts.struct_size    = sizeof(opts);
+        opts.flags          = BM_MD_GFM | BM_MD_LATEX_MATH | BM_MD_GITHUB_ALERTS | (dark ? BM_MD_DARK_THEME : 0);
+        opts.math_renderer  = &RenderLatexToPng;
+        opts.math_user_data = &math_cfg;
+        st = bm_markdown_compile(src.c_str(), src.size(), &opts, &res, &err);
+    }
+
+    if (st == BM_OK && res && res->html) {
         std::unordered_map<std::string, std::vector<uint8_t>> assets;
         for (size_t i = 0; i < res->inline_asset_count; ++i) {
             const auto& a = res->inline_assets[i];
@@ -1235,9 +1250,10 @@ void GnomeWindow::RenderComposePreview() {
         compose_preview_canvas_->LoadHtml(res->html, vw);
         bm_compiled_markdown_free(res);
     } else {
+        std::string fallback = (err && err->message) ? std::string(err->message) : src;
         compose_preview_canvas_->ClearInlineAssets();
         compose_preview_canvas_->SetDarkBackground(dark);
-        compose_preview_canvas_->LoadHtml(WrapPlainTextAsHtml(md, dark), vw);
+        compose_preview_canvas_->LoadHtml(WrapPlainTextAsHtml(fallback, dark), vw);
     }
     bm_error_free(err);
 }
@@ -1582,7 +1598,7 @@ void GnomeWindow::SendComposedMail() {
     std::string to = to_c ? to_c : "";
     std::string subject = sub_c ? sub_c : "";
     std::string body = GetTextViewString(compose_text_view_);
-    bool md_on = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(compose_md_toggle_)) != FALSE;
+    ComposeFormat fmt = compose_format_;
 
     if (to.empty()) {
         ShowToast("Please enter a recipient address");
@@ -1605,11 +1621,17 @@ void GnomeWindow::SendComposedMail() {
     std::string reply_id = compose_in_reply_to_;
 
     bm_client_t* cli = client_;
-    std::thread([this, cli, acc_id, to, subject, body, md_on, reply_id]() {
+    std::thread([this, cli, acc_id, to, subject, body, fmt, reply_id]() {
         MathRenderConfig math_cfg{ false, 15.0f };
         bm_compiled_markdown_t* md_res = nullptr;
         bm_error_t* err = nullptr;
-        if (md_on) {
+        if (fmt == ComposeFormat::Typst) {
+            bm_typst_options_t topts{};
+            topts.struct_size = sizeof(topts);
+            topts.flags       = BM_TYPST_DEFAULT;
+            bm_typst_compile(body.c_str(), body.size(), &topts, &md_res, &err);
+            bm_error_free(err); err = nullptr;
+        } else if (fmt == ComposeFormat::Markdown) {
             bm_markdown_options_t md_opts{};
             md_opts.struct_size    = sizeof(md_opts);
             md_opts.flags          = BM_MD_GFM | BM_MD_LATEX_MATH | BM_MD_GITHUB_ALERTS;

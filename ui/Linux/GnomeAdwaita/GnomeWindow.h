@@ -64,6 +64,7 @@ public:
 
 private:
     enum class FilterMode { All = 0, Unread = 1, Flagged = 2 };
+    enum class ComposeFormat { Markdown = 0, Typst = 1, Plain = 2 };
 
     void InstallCss();
     void BuildUi();
@@ -160,6 +161,7 @@ private:
     std::string selected_folder_name_ = "All Inboxes";
     FilterMode  filter_mode_ = FilterMode::All;
     std::string search_query_;
+    ComposeFormat compose_format_ = ComposeFormat::Markdown;
 
     bool        has_current_msg_ = false;
     MessageItem current_msg_;

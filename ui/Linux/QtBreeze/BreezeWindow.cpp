@@ -1,5 +1,6 @@
 #include "BreezeWindow.h"
 #include "BreezeIcons.h"
+#include "QtMathPngRenderer.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -1135,19 +1136,50 @@ void BreezeWindow::UpdateComposePreview() {
     std::string body = te_comp_body_->toPlainText().toStdString();
     if (body.empty()) body = "*Nothing to preview yet...*";
     std::string html;
+    std::unordered_map<std::string, std::vector<uint8_t>> assets;
+
+    auto looks_typst = [](const std::string& s) {
+        return s.rfind("#import", 0) == 0 || s.rfind("#include", 0) == 0 ||
+               s.rfind("#set ", 0) == 0 || s.rfind("#show ", 0) == 0 || s.rfind("// typst", 0) == 0;
+    };
+
     if (compose_markdown_) {
-        bm_markdown_options_t opts{};
-        opts.struct_size = sizeof(opts);
-        opts.flags = BM_MD_GFM | BM_MD_LATEX_MATH | BM_MD_GITHUB_ALERTS;
         bm_compiled_markdown_t* res = nullptr;
         bm_error_t* err = nullptr;
-        if (bm_markdown_compile(body.data(), body.size(), &opts, &res, &err) == BM_OK && res && res->html) html = res->html;
+        bm_status_t st = BM_ERR_INTERNAL;
+        if (looks_typst(body)) {
+            bm_typst_options_t topts{};
+            topts.struct_size = sizeof(topts);
+            topts.flags       = BM_TYPST_DEFAULT | (dark_mode_ ? BM_TYPST_DARK_THEME : 0);
+            st = bm_typst_compile(body.data(), body.size(), &topts, &res, &err);
+        } else {
+            QtMathRenderConfig math_cfg{ dark_mode_, 15.0f };
+            bm_markdown_options_t opts{};
+            opts.struct_size    = sizeof(opts);
+            opts.flags          = BM_MD_GFM | BM_MD_LATEX_MATH | BM_MD_GITHUB_ALERTS | (dark_mode_ ? BM_MD_DARK_THEME : 0);
+            opts.math_renderer  = &RenderLatexToPngQt;
+            opts.math_user_data = &math_cfg;
+            st = bm_markdown_compile(body.data(), body.size(), &opts, &res, &err);
+        }
+        if (st == BM_OK && res && res->html) {
+            html = res->html;
+            for (size_t i = 0; i < res->inline_asset_count; ++i) {
+                const auto& a = res->inline_assets[i];
+                if (a.content_id && a.data && a.data_len > 0) {
+                    assets[a.content_id] = std::vector<uint8_t>(a.data, a.data + a.data_len);
+                }
+            }
+        } else if (err && err->message) {
+            html = "<html><body style='font-family:Noto Sans;color:#c01c28;padding:12px'>" + EscapeHtml(err->message) + "</body></html>";
+        }
         bm_error_free(err);
         bm_compiled_markdown_free(res);
     } else {
         html = "<html><body style='background:#ffffff;color:#232629;font-family:Noto Sans,Segoe UI;font-size:14px;line-height:1.65;margin:0'>"
              + EscapeHtml(body) + "</body></html>";
     }
+    preview_view_->SetDarkBackground(compose_markdown_ && dark_mode_);
+    preview_view_->SetInlineAssets(std::move(assets));
     preview_view_->LoadHtml(html, static_cast<float>(std::max(300, preview_scroll_->viewport()->width())));
 }
 
@@ -1174,11 +1206,25 @@ void BreezeWindow::SendMailAsync(
         bm_compiled_markdown_t* compiled = nullptr;
         std::vector<bm_attachment_input_t> inline_atts;
         if (compile_markdown) {
-            bm_markdown_options_t mopts{};
-            mopts.struct_size = sizeof(mopts);
-            mopts.flags = BM_MD_GFM | BM_MD_LATEX_MATH | BM_MD_GITHUB_ALERTS;
+            bool is_typst = (body.rfind("#import", 0) == 0 || body.rfind("#include", 0) == 0 ||
+                             body.rfind("#set ", 0) == 0 || body.rfind("#show ", 0) == 0 || body.rfind("// typst", 0) == 0);
             bm_error_t* merr = nullptr;
-            if (bm_markdown_compile(body.data(), body.size(), &mopts, &compiled, &merr) == BM_OK && compiled) {
+            bm_status_t cst = BM_ERR_INTERNAL;
+            if (is_typst) {
+                bm_typst_options_t topts{};
+                topts.struct_size = sizeof(topts);
+                topts.flags       = BM_TYPST_DEFAULT;
+                cst = bm_typst_compile(body.data(), body.size(), &topts, &compiled, &merr);
+            } else {
+                QtMathRenderConfig math_cfg{ false, 15.0f };
+                bm_markdown_options_t mopts{};
+                mopts.struct_size    = sizeof(mopts);
+                mopts.flags          = BM_MD_GFM | BM_MD_LATEX_MATH | BM_MD_GITHUB_ALERTS;
+                mopts.math_renderer  = &RenderLatexToPngQt;
+                mopts.math_user_data = &math_cfg;
+                cst = bm_markdown_compile(body.data(), body.size(), &mopts, &compiled, &merr);
+            }
+            if (cst == BM_OK && compiled) {
                 for (size_t i = 0; i < compiled->inline_asset_count; ++i) {
                     const auto& a = compiled->inline_assets[i];
                     inline_atts.push_back({ a.filename, a.mime_type, a.data, a.data_len, a.content_id, true });
