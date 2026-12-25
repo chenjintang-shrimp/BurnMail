@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -558,6 +559,8 @@ namespace bm
 					ctx.out() += ";\">";
 					break;
 				}
+				default:
+					break;
 			}
 			return 0;
 		}
@@ -804,35 +807,47 @@ namespace bm
 							{
 								img_style += "middle;";
 							}
+							std::string dim_attrs;
 							if (png.display_width > 0.0f)
 							{
-								char buf[32]{};
+								char buf[48]{};
 								std::snprintf(buf, sizeof(buf), "width:%.1fpx;", png.display_width);
 								img_style += buf;
+								std::snprintf(buf, sizeof(buf), " width=\"%d\"", static_cast<int>(std::lround(png.display_width)));
+								dim_attrs += buf;
 							}
 							if (png.display_height > 0.0f)
 							{
-								char buf[32]{};
+								char buf[48]{};
 								std::snprintf(buf, sizeof(buf), "height:%.1fpx;", png.display_height);
 								img_style += buf;
+								std::snprintf(buf, sizeof(buf), " height=\"%d\"", static_cast<int>(std::lround(png.display_height)));
+								dim_attrs += buf;
 							}
 							img_style += "max-width:100%;";
 
-							// Subtle light matte keeps dark formula ink legible in forced dark-mode clients
+							bool is_dark_mode = (std::strcmp(t.bg, kDarkTheme.bg) == 0);
 							if (ctx.math_is_display)
 							{
-								ctx.out() += "<div style=\"text-align:center;margin:12px 0;\">"
-								             "<span style=\"display:inline-block;background:#ffffff;padding:6px 10px;border-radius:6px;\">"
-								             "<img src=\"cid:" + asset.content_id + "\" alt=\"";
+								ctx.out() += "<div style=\"text-align:center;margin:12px 0;padding:10px 14px;background:";
+								ctx.out() += t.math_bg;
+								ctx.out() += ";border:1px solid ";
+								ctx.out() += t.border;
+								ctx.out() += ";border-radius:6px;\"><img src=\"cid:" + asset.content_id + "\" alt=\"";
 								append_escaped_html(ctx.out(), ctx.math_buf);
-								ctx.out() += "\" style=\"" + img_style + "\"/></span></div>";
+								ctx.out() += "\"" + dim_attrs + " style=\"" + img_style + "\"/></div>";
+							}
+							else if (is_dark_mode)
+							{
+								ctx.out() += "<img src=\"cid:" + asset.content_id + "\" alt=\"";
+								append_escaped_html(ctx.out(), ctx.math_buf);
+								ctx.out() += "\"" + dim_attrs + " style=\"" + img_style + "\"/>";
 							}
 							else
 							{
-								ctx.out() += "<span style=\"display:inline-block;background:#ffffff;padding:1px 4px;border-radius:3px;\">"
-								             "<img src=\"cid:" + asset.content_id + "\" alt=\"";
+								ctx.out() += "<img src=\"cid:" + asset.content_id + "\" alt=\"";
 								append_escaped_html(ctx.out(), ctx.math_buf);
-								ctx.out() += "\" style=\"" + img_style + "\"/></span>";
+								ctx.out() += "\"" + dim_attrs + " style=\"" + img_style + "\"/>";
 							}
 
 							ctx.assets.push_back(std::move(asset));
@@ -960,6 +975,12 @@ extern "C"
 		if (flags & BM_MD_GFM)
 		{
 			md_flags |= MD_DIALECT_GITHUB;
+#ifdef MD_FLAG_ADMONITIONS
+			md_flags &= ~MD_FLAG_ADMONITIONS;
+#endif
+#ifdef MD_FLAG_FOOTNOTES
+			md_flags &= ~MD_FLAG_FOOTNOTES;
+#endif
 		}
 		if (flags & BM_MD_LATEX_MATH)
 		{

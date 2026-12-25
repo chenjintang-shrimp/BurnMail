@@ -4,6 +4,15 @@
 
 #include <litehtml.h>
 
+#if defined(__has_include)
+#  if __has_include(<litehtml/clipping.h>) || __has_include("litehtml/clipping.h") || __has_include("clipping.h")
+#    define BM_LITEHTML_V2 1
+#  endif
+#endif
+#ifndef BM_LITEHTML_V2
+#  define BM_LITEHTML_V2 0
+#endif
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -11,14 +20,24 @@
 #include <memory>
 #include <new>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
 namespace bm {
 namespace {
 
+template <typename T>
+constexpr float to_px(const T& v) {
+    if constexpr (std::is_arithmetic_v<T>) {
+        return static_cast<float>(v);
+    } else {
+        return static_cast<float>(v.value());
+    }
+}
+
 bm_rect_t to_bm_rect(const litehtml::position& p) {
-    return bm_rect_t{p.x.value(), p.y.value(), p.width.value(), p.height.value()};
+    return bm_rect_t{to_px(p.x), to_px(p.y), to_px(p.width), to_px(p.height)};
 }
 
 bm_color_t to_bm_color(const litehtml::web_color& c) {
@@ -27,14 +46,14 @@ bm_color_t to_bm_color(const litehtml::web_color& c) {
 
 bm_border_radius_t to_bm_radius(const litehtml::border_radiuses& r) {
     bm_border_radius_t out{};
-    out.top_left_x = r.top_left_x.value();
-    out.top_left_y = r.top_left_y.value();
-    out.top_right_x = r.top_right_x.value();
-    out.top_right_y = r.top_right_y.value();
-    out.bottom_right_x = r.bottom_right_x.value();
-    out.bottom_right_y = r.bottom_right_y.value();
-    out.bottom_left_x = r.bottom_left_x.value();
-    out.bottom_left_y = r.bottom_left_y.value();
+    out.top_left_x = to_px(r.top_left_x);
+    out.top_left_y = to_px(r.top_left_y);
+    out.top_right_x = to_px(r.top_right_x);
+    out.top_right_y = to_px(r.top_right_y);
+    out.bottom_right_x = to_px(r.bottom_right_x);
+    out.bottom_right_y = to_px(r.bottom_right_y);
+    out.bottom_left_x = to_px(r.bottom_left_x);
+    out.bottom_left_y = to_px(r.bottom_left_y);
     return out;
 }
 
@@ -53,7 +72,7 @@ bm_border_style_t to_bm_border_style(litehtml::border_style st) {
 
 bm_border_side_t to_bm_border_side(const litehtml::border& b) {
     bm_border_side_t out{};
-    out.width = b.width.value();
+    out.width = to_px(b.width);
     out.style = to_bm_border_style(b.style);
     out.color = to_bm_color(b.color);
     return out;
@@ -121,7 +140,7 @@ public:
         const litehtml::document*,
         litehtml::font_metrics* fm
     ) override {
-        float size_px = descr.size.value() > 0.0f ? descr.size.value() : default_font_size_;
+        float size_px = to_px(descr.size) > 0.0f ? to_px(descr.size) : default_font_size_;
         if (host_.create_font) {
             bm_font_desc_t c_desc{};
             c_desc.family = descr.family.empty() ? default_font_family_.c_str() : descr.family.c_str();
@@ -171,6 +190,7 @@ public:
         return static_cast<float>(count_utf8_codepoints(text)) * (size_px * 0.55f);
     }
 
+#if BM_LITEHTML_V2
     void draw_text(
         litehtml::uint_ptr,
         const char* text,
@@ -365,6 +385,172 @@ public:
         bool,
         const litehtml::clipping*
     ) override {}
+#else
+    void draw_text(
+        litehtml::uint_ptr,
+        const char* text,
+        litehtml::uint_ptr hFont,
+        litehtml::web_color color,
+        const litehtml::position& pos
+    ) override {
+        if (!active_list_ || !text || text[0] == '\0') return;
+        bm_draw_cmd_t cmd{};
+        cmd.kind = BM_DRAW_TEXT;
+        cmd.rect = to_bm_rect(pos);
+        cmd.color = to_bm_color(color);
+        cmd.font_handle = static_cast<uintptr_t>(hFont);
+        cmd.text = dup_cstr(text);
+        active_list_->push_back(cmd);
+    }
+
+    litehtml::pixel_t pt_to_px(float pt) const override {
+        return pt * dpi_ / 72.0f;
+    }
+
+    litehtml::pixel_t get_default_font_size() const override {
+        return default_font_size_;
+    }
+
+    const char* get_default_font_name() const override {
+        return default_font_family_.c_str();
+    }
+
+    void draw_list_marker(
+        litehtml::uint_ptr,
+        const litehtml::list_marker& marker
+    ) override {
+        if (!active_list_) return;
+        bm_draw_cmd_t cmd{};
+        cmd.kind = BM_DRAW_LIST_MARKER;
+        cmd.rect = to_bm_rect(marker.pos);
+        cmd.color = to_bm_color(marker.color);
+        if (!marker.image.empty()) {
+            cmd.marker = BM_MARKER_IMAGE;
+            cmd.src = dup_cstr(marker.image);
+            cmd.baseurl = dup_cstr_optional(marker.baseurl ? marker.baseurl : base_url_);
+        } else {
+            switch (marker.marker_type) {
+                case litehtml::list_style_type_circle: cmd.marker = BM_MARKER_CIRCLE; break;
+                case litehtml::list_style_type_square: cmd.marker = BM_MARKER_SQUARE; break;
+                default: cmd.marker = BM_MARKER_DISC; break;
+            }
+        }
+        active_list_->push_back(cmd);
+    }
+
+    void load_image(
+        const char* src,
+        const char* baseurl,
+        bool redraw_on_ready
+    ) override {
+        if (!src || src[0] == '\0') return;
+        std::string resolved_base = (baseurl && baseurl[0]) ? baseurl : base_url_;
+        if (host_.load_image) {
+            host_.load_image(src, resolved_base.c_str(), redraw_on_ready, host_.user_data);
+        }
+    }
+
+    void get_image_size(const char* src, const char* baseurl, litehtml::size& sz) override {
+        sz.width = 0.0f;
+        sz.height = 0.0f;
+        if (!host_.get_image_size || !src || src[0] == '\0') return;
+        std::string resolved_base = (baseurl && baseurl[0]) ? baseurl : base_url_;
+        float w = 0.0f, h = 0.0f;
+        host_.get_image_size(src, resolved_base.c_str(), &w, &h, host_.user_data);
+        sz.width = w;
+        sz.height = h;
+    }
+
+    void draw_image(
+        litehtml::uint_ptr,
+        const litehtml::background_layer& layer,
+        const std::string& url,
+        const std::string& base_url
+    ) override {
+        if (!active_list_ || url.empty()) return;
+        bm_draw_cmd_t cmd{};
+        cmd.kind = BM_DRAW_IMAGE;
+        cmd.rect = to_bm_rect(layer.origin_box);
+        cmd.radius = to_bm_radius(layer.border_radius);
+        cmd.src = dup_cstr(url);
+        cmd.baseurl = dup_cstr_optional(base_url.empty() ? base_url_ : base_url);
+        active_list_->push_back(cmd);
+    }
+
+    void draw_solid_fill(
+        litehtml::uint_ptr,
+        const litehtml::background_layer& layer,
+        const litehtml::web_color& color
+    ) override {
+        if (!active_list_ || color.alpha == 0) return;
+        bm_draw_cmd_t cmd{};
+        cmd.kind = BM_DRAW_FILL_RECT;
+        cmd.rect = to_bm_rect(layer.border_box);
+        cmd.color = to_bm_color(color);
+        cmd.radius = to_bm_radius(layer.border_radius);
+        active_list_->push_back(cmd);
+    }
+
+    void draw_linear_gradient(
+        litehtml::uint_ptr hdc,
+        const litehtml::background_layer& layer,
+        const litehtml::background_layer::linear_gradient& gradient
+    ) override {
+        if (!gradient.color_points.empty()) {
+            draw_solid_fill(hdc, layer, gradient.color_points.front().color);
+        }
+    }
+
+    void draw_radial_gradient(
+        litehtml::uint_ptr hdc,
+        const litehtml::background_layer& layer,
+        const litehtml::background_layer::radial_gradient& gradient
+    ) override {
+        if (!gradient.color_points.empty()) {
+            draw_solid_fill(hdc, layer, gradient.color_points.front().color);
+        }
+    }
+
+    void draw_conic_gradient(
+        litehtml::uint_ptr hdc,
+        const litehtml::background_layer& layer,
+        const litehtml::background_layer::conic_gradient& gradient
+    ) override {
+        if (!gradient.color_points.empty()) {
+            draw_solid_fill(hdc, layer, gradient.color_points.front().color);
+        }
+    }
+
+    void draw_borders(
+        litehtml::uint_ptr,
+        const litehtml::borders& borders,
+        const litehtml::position& draw_pos,
+        bool
+    ) override {
+        if (!active_list_) return;
+        bm_draw_cmd_t cmd{};
+        cmd.kind = BM_DRAW_BORDER;
+        cmd.rect = to_bm_rect(draw_pos);
+        cmd.borders = to_bm_borders(borders);
+        active_list_->push_back(cmd);
+    }
+
+    void set_clip(const litehtml::position& pos, const litehtml::border_radiuses& bdr_radius) override {
+        if (!active_list_) return;
+        bm_draw_cmd_t cmd{};
+        cmd.kind = BM_DRAW_PUSH_CLIP;
+        cmd.rect = to_bm_rect(pos);
+        cmd.radius = to_bm_radius(bdr_radius);
+        active_list_->push_back(cmd);
+    }
+
+    void del_clip() override {
+        if (!active_list_) return;
+        bm_draw_cmd_t cmd{};
+        cmd.kind = BM_DRAW_POP_CLIP;
+        active_list_->push_back(cmd);
+    }
+#endif
 
     void set_caption(const char*) override {}
 
@@ -503,6 +689,7 @@ public:
     }
 
 private:
+#if BM_LITEHTML_V2
     size_t push_clip_if_needed(const litehtml::clipping* clip) {
         if (!active_list_ || !clip) return 0;
         size_t count = 0;
@@ -525,6 +712,7 @@ private:
             active_list_->push_back(cmd);
         });
     }
+#endif
 
     bm_html_host_t host_{};
     std::string base_url_;
@@ -534,8 +722,10 @@ private:
     float viewport_width_ = 800.0f;
     float viewport_height_ = 600.0f;
 
+#if BM_LITEHTML_V2
     litehtml::uint_ptr next_image_id_ = 1;
     std::unordered_map<litehtml::uint_ptr, ImageEntry> images_;
+#endif
 
     std::vector<bm_draw_cmd_t>* active_list_ = nullptr;
     std::string clicked_url_;
@@ -597,8 +787,8 @@ BURNMAIL_API bm_status_t BURNMAIL_CALL bm_html_doc_layout(
     }
     doc->container->set_viewport_width(viewport_width);
     doc->document->render(viewport_width);
-    if (out_content_width) *out_content_width = doc->document->width().value();
-    if (out_content_height) *out_content_height = doc->document->height().value();
+    if (out_content_width) *out_content_width = bm::to_px(doc->document->width());
+    if (out_content_height) *out_content_height = bm::to_px(doc->document->height());
     return BM_OK;
 }
 
@@ -625,8 +815,8 @@ BURNMAIL_API bm_status_t BURNMAIL_CALL bm_html_doc_paint(
     } else {
         clip.x = x;
         clip.y = y;
-        clip.width = doc->document->width().value() > 0.0f ? doc->document->width().value() : 10000.0f;
-        clip.height = doc->document->height().value() > 0.0f ? doc->document->height().value() : 10000.0f;
+        clip.width = bm::to_px(doc->document->width()) > 0.0f ? bm::to_px(doc->document->width()) : 10000.0f;
+        clip.height = bm::to_px(doc->document->height()) > 0.0f ? bm::to_px(doc->document->height()) : 10000.0f;
     }
 
     std::vector<bm_draw_cmd_t> recorded;
@@ -683,9 +873,15 @@ BURNMAIL_API char* BURNMAIL_CALL bm_html_doc_hit_test_link(
 ) {
     if (!doc || !doc->document) return nullptr;
     doc->container->clear_clicked_url();
+#if BM_LITEHTML_V2
     auto noop_redraw = [](const litehtml::position&) {};
     doc->document->on_lbutton_down(x, y, x, y, litehtml::mouse_modifier_none, noop_redraw);
     doc->document->on_lbutton_up(x, y, x, y, noop_redraw);
+#else
+    litehtml::position::vector redraw_boxes;
+    doc->document->on_lbutton_down(x, y, x, y, redraw_boxes);
+    doc->document->on_lbutton_up(x, y, x, y, redraw_boxes);
+#endif
     const std::string& url = doc->container->clicked_url();
     return url.empty() ? nullptr : bm::dup_cstr(url);
 }
