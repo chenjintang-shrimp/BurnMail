@@ -151,6 +151,7 @@ end
 -- Sub-workspace native UI projects
 includes("ui/Windows/Fluent2/xmake.lua")
 includes("ui/Windows/Metro/xmake.lua")
+includes("ui/Windows/Aero/xmake.lua")
 
 target("make_ide_happy")
     set_kind("object")
