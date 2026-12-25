@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdio>
 #include <ctime>
+#include <limits>
 #include <thread>
 
 using namespace winrt;
@@ -89,6 +90,14 @@ std::wstring FolderGlyph(bm_folder_role_t role) {
     }
 }
 
+uint16_t ParsePort(const std::string& s, uint16_t fallback) {
+    try {
+        int v = std::stoi(s);
+        if (v > 0 && v <= 65535) return static_cast<uint16_t>(v);
+    } catch (...) {}
+    return fallback;
+}
+
 } // namespace
 
 MainWindow::MainWindow()
@@ -101,21 +110,44 @@ MainWindow::MainWindow()
         appWin.Resize({1280, 820});
     }
 
+    auto resizeCursor = Microsoft::UI::Input::InputSystemCursor::Create(
+        Microsoft::UI::Input::InputSystemCursorShape::SizeWestEast);
+    if (auto prot = NavPaneSplitter().try_as<Microsoft::UI::Xaml::IUIElementProtected>()) {
+        prot.ProtectedCursor(resizeCursor);
+    }
+    if (auto prot = ListPaneSplitter().try_as<Microsoft::UI::Xaml::IUIElementProtected>()) {
+        prot.ProtectedCursor(resizeCursor);
+    }
+    LoadPaneWidths();
+
     UpdateActionToolbarState();
 
-    BurnMail::Fluent2::SavedAccount restored;
-    if (BurnMail::Fluent2::LoadAccountFromVault(restored)) {
-        saved_account_ = restored;
-        ConnectAccount(saved_account_, false);
-    } else {
-        bm_client_options_t opts{};
-        opts.struct_size = sizeof(opts);
-        opts.db_path = "burnmail_fluent2.db";
-        opts.proxy.mode = BM_PROXY_SYSTEM;
-        bm_error_t* err = nullptr;
-        if (bm_client_create(&opts, &client_, &err) != BM_OK) {
-            SetStatus(L"Core init failed");
-            bm_error_free(err);
+    // Load all saved accounts from Windows Credential Manager
+    accounts_ = BurnMail::Fluent2::LoadAccountsFromVault();
+    bool direct = !accounts_.empty() && accounts_.front().direct_proxy;
+    EnsureClientOpen(direct);
+
+    bool has_legacy_primary = false;
+    for (const auto& acc : accounts_) {
+        if (acc.account_id == "primary") has_legacy_primary = true;
+        RegisterAccountInCore(acc);
+    }
+    if (client_ && !has_legacy_primary) {
+        bm_account_remove(client_, "primary", nullptr);
+    }
+
+    UpdateAccountsFooterAndCompose();
+    RebuildNavigationTree();
+
+    if (!accounts_.empty()) {
+        SetStatus(L"Loading mailboxes...");
+        for (const auto& acc : accounts_) {
+            RefreshAccountFoldersAsync(acc.account_id, false);
+            RefreshAccountFoldersAsync(acc.account_id, true);
+        }
+        RefreshMessageListUi();
+        if (messages_.empty()) {
+            OnSyncClick(nullptr, nullptr);
         }
     }
 }
@@ -126,6 +158,69 @@ MainWindow::~MainWindow()
         bm_client_destroy(client_);
         client_ = nullptr;
     }
+}
+
+bool MainWindow::EnsureClientOpen(bool direct_proxy)
+{
+    if (client_ && current_direct_proxy_ == direct_proxy) {
+        return true;
+    }
+    if (client_) {
+        bm_client_destroy(client_);
+        client_ = nullptr;
+    }
+    bm_client_options_t opts{};
+    opts.struct_size = sizeof(opts);
+    opts.db_path = "burnmail_fluent2.db";
+    opts.proxy.mode = direct_proxy ? BM_PROXY_DIRECT : BM_PROXY_SYSTEM;
+    bm_error_t* err = nullptr;
+    if (bm_client_create(&opts, &client_, &err) != BM_OK) {
+        ShowToast(L"Core Error", Utf8ToW(err ? err->message : "Failed to open cache"), InfoBarSeverity::Error);
+        bm_error_free(err);
+        return false;
+    }
+    current_direct_proxy_ = direct_proxy;
+    return true;
+}
+
+bool MainWindow::RegisterAccountInCore(const BurnMail::Fluent2::SavedAccount& acc)
+{
+    if (!client_) return false;
+    bm_account_config_t cfg{};
+    cfg.struct_size = sizeof(cfg);
+    cfg.account_id = acc.account_id.c_str();
+    cfg.email = acc.email.c_str();
+    cfg.display_name = acc.display_name.empty() ? nullptr : acc.display_name.c_str();
+    cfg.provider = BM_PROVIDER_IMAP_SMTP;
+    cfg.auth_kind = BM_AUTH_PASSWORD;
+    cfg.imap = {
+        acc.imap_host.c_str(),
+        acc.imap_port,
+        acc.imap_port == 143 ? BM_SECURITY_STARTTLS : BM_SECURITY_IMPLICIT_TLS
+    };
+    cfg.smtp = {
+        acc.smtp_host.c_str(),
+        acc.smtp_port,
+        acc.smtp_port == 587 ? BM_SECURITY_STARTTLS : BM_SECURITY_IMPLICIT_TLS
+    };
+    cfg.username = acc.email.c_str();
+    cfg.password = acc.password.c_str();
+
+    bm_error_t* err = nullptr;
+    if (bm_account_upsert(client_, &cfg, &err) != BM_OK) {
+        ShowToast(L"Account Error", Utf8ToW(err ? err->message : "Account setup failed"), InfoBarSeverity::Error);
+        bm_error_free(err);
+        return false;
+    }
+    return true;
+}
+
+std::string MainWindow::EmailForAccountId(const std::string& account_id) const
+{
+    for (const auto& a : accounts_) {
+        if (a.account_id == account_id) return a.email;
+    }
+    return account_id;
 }
 
 void MainWindow::SetStatus(const std::wstring& msg)
@@ -143,16 +238,239 @@ void MainWindow::ShowToast(const std::wstring& title, const std::wstring& msg, I
 
 void MainWindow::OnNavPaneOpening(NavigationView const&, IInspectable const&)
 {
+    double auto_size = std::numeric_limits<double>::quiet_NaN();
+    ComposeButtonHost().HorizontalAlignment(HorizontalAlignment::Stretch);
+    ComposeButtonHost().Width(auto_size);
+    ComposeButtonHost().Padding(ThicknessHelper::FromLengths(8, 4, 8, 8));
+    ComposeButton().HorizontalAlignment(HorizontalAlignment::Stretch);
+    ComposeButton().Width(auto_size);
+    ComposeButton().Height(36);
+    ComposeButtonStack().Spacing(8);
     ComposeButtonLabel().Visibility(Visibility::Visible);
+
+    AccountFooterHost().HorizontalAlignment(HorizontalAlignment::Stretch);
+    AccountFooterHost().Width(auto_size);
+    AccountFooterHost().Padding(ThicknessHelper::FromLengths(6, 4, 6, 8));
+    AccountFooterButton().HorizontalAlignment(HorizontalAlignment::Stretch);
+    AccountFooterButton().HorizontalContentAlignment(HorizontalAlignment::Stretch);
+    AccountFooterButton().Width(auto_size);
+    AccountFooterButton().Height(auto_size);
+    AccountFooterButton().Padding(ThicknessHelper::FromLengths(6, 6, 6, 6));
+    AccountFooterGrid().ColumnSpacing(10);
+    AccountAvatar().Width(28);
+    AccountAvatar().Height(28);
     AccountInfoStack().Visibility(Visibility::Visible);
     AccountGearIcon().Visibility(Visibility::Visible);
+
+    NavPaneSplitter().Visibility(Visibility::Visible);
+    TitleBarLeftCol().Width(GridLengthHelper::FromPixels(std::max(nav_pane_width_, 220.0)));
 }
 
 void MainWindow::OnNavPaneClosing(NavigationView const&, NavigationViewPaneClosingEventArgs const&)
 {
+    double auto_size = std::numeric_limits<double>::quiet_NaN();
+    // Clear NavigationView template's default right margin on PaneCustomContentBorder so
+    // the compact button aligns pixel-for-pixel (x=4..44, 40x36) with Hamburger & NavItems.
+    DependencyObject cur = ComposeButtonHost();
+    for (int depth = 0; depth < 6 && cur; ++depth) {
+        cur = VisualTreeHelper::GetParent(cur);
+        if (auto fe = cur.try_as<FrameworkElement>()) {
+            if (fe.Name() == L"PaneCustomContentBorder") {
+                fe.Margin(ThicknessHelper::FromUniformLength(0));
+                break;
+            }
+        }
+    }
+
+    ComposeButtonHost().HorizontalAlignment(HorizontalAlignment::Left);
+    ComposeButtonHost().Width(48.0);
+    ComposeButtonHost().Padding(ThicknessHelper::FromLengths(4, 4, 4, 8));
+    ComposeButton().HorizontalAlignment(HorizontalAlignment::Stretch);
+    ComposeButton().Width(auto_size);
+    ComposeButton().Height(36);
+    ComposeButtonStack().Spacing(0);
     ComposeButtonLabel().Visibility(Visibility::Collapsed);
+
+    AccountFooterHost().HorizontalAlignment(HorizontalAlignment::Left);
+    AccountFooterHost().Width(48.0);
+    AccountFooterHost().Padding(ThicknessHelper::FromLengths(4, 4, 4, 8));
+    AccountFooterButton().HorizontalAlignment(HorizontalAlignment::Stretch);
+    AccountFooterButton().HorizontalContentAlignment(HorizontalAlignment::Center);
+    AccountFooterButton().Width(auto_size);
+    AccountFooterButton().Height(36);
+    AccountFooterButton().Padding(ThicknessHelper::FromUniformLength(0));
+    AccountFooterGrid().ColumnSpacing(0);
+    AccountAvatar().Width(24);
+    AccountAvatar().Height(24);
     AccountInfoStack().Visibility(Visibility::Collapsed);
     AccountGearIcon().Visibility(Visibility::Collapsed);
+
+    NavPaneSplitter().Visibility(Visibility::Collapsed);
+    TitleBarLeftCol().Width(GridLengthHelper::FromPixels(220.0));
+}
+
+void MainWindow::UpdateAccountsFooterAndCompose()
+{
+    ComposeFromCombo().Items().Clear();
+    for (const auto& a : accounts_) {
+        ComposeFromCombo().Items().Append(box_value(Utf8ToW(a.email.c_str())));
+    }
+    if (!accounts_.empty()) {
+        ComposeFromCombo().SelectedIndex(0);
+    }
+
+    if (accounts_.empty()) {
+        AccountSubtitleText().Text(L"Add account");
+        AccountMetaText().Text(L"Click to sign in");
+        AccountAvatar().DisplayName(L"Account");
+    } else if (accounts_.size() == 1) {
+        std::wstring wemail = Utf8ToW(accounts_[0].email.c_str());
+        AccountSubtitleText().Text(wemail);
+        AccountMetaText().Text(L"1 account  |  Manage");
+        AccountAvatar().DisplayName(wemail);
+    } else {
+        std::wstring wemail = Utf8ToW(accounts_[0].email.c_str());
+        AccountSubtitleText().Text(std::to_wstring(accounts_.size()) + L" accounts");
+        AccountMetaText().Text(L"Manage or add account");
+        AccountAvatar().DisplayName(wemail);
+    }
+}
+
+void MainWindow::RebuildNavigationTree()
+{
+    suppress_nav_selection_ = true;
+    NavView().MenuItems().Clear();
+    nav_targets_.clear();
+
+    if (accounts_.empty()) {
+        FolderTitleText().Text(L"Inbox");
+        FolderCountText().Text(L"0 messages");
+        suppress_nav_selection_ = false;
+        return;
+    }
+
+    NavigationViewItem selected_item{ nullptr };
+
+    // 1. Unified Inbox ("All Inboxes") at the top (Apple Mail / Windows 10 Mail style)
+    {
+        int32_t tag_idx = static_cast<int32_t>(nav_targets_.size());
+        nav_targets_.push_back({true, "", "INBOX", "All Inboxes"});
+
+        NavigationViewItem allInboxItem;
+        allInboxItem.Content(box_value(L"All Inboxes"));
+        allInboxItem.Tag(box_value(tag_idx));
+        FontIcon icon;
+        icon.Glyph(L"\uE8A1");
+        allInboxItem.Icon(icon);
+        NavView().MenuItems().Append(allInboxItem);
+
+        if (active_nav_.is_unified_inbox) {
+            selected_item = allInboxItem;
+        }
+    }
+
+    NavView().MenuItems().Append(NavigationViewItemSeparator());
+
+    // 2. Per-account expandable tree items
+    for (const auto& acc : accounts_) {
+        int32_t acc_tag = static_cast<int32_t>(nav_targets_.size());
+        nav_targets_.push_back({false, acc.account_id, "INBOX", acc.email + " - Inbox"});
+
+        NavigationViewItem accItem;
+        std::wstring wemail = Utf8ToW(acc.email.c_str());
+        accItem.Content(box_value(wemail));
+        ToolTipService::SetToolTip(accItem, box_value(wemail));
+        accItem.Tag(box_value(acc_tag));
+        accItem.IsExpanded(true);
+        FontIcon accIcon;
+        accIcon.Glyph(L"\uE77B");
+        accItem.Icon(accIcon);
+
+        auto it = folders_by_account_.find(acc.account_id);
+        if (it != folders_by_account_.end()) {
+            for (const auto& f : it->second) {
+                int32_t f_tag = static_cast<int32_t>(nav_targets_.size());
+                nav_targets_.push_back({false, acc.account_id, f.folder_id, f.display_name});
+
+                NavigationViewItem fItem;
+                fItem.Content(box_value(Utf8ToW(f.display_name.c_str())));
+                fItem.Tag(box_value(f_tag));
+                FontIcon fIcon;
+                fIcon.Glyph(FolderGlyph(f.role));
+                fItem.Icon(fIcon);
+                accItem.MenuItems().Append(fItem);
+
+                if (!active_nav_.is_unified_inbox
+                    && active_nav_.account_id == acc.account_id
+                    && active_nav_.folder_id == f.folder_id) {
+                    selected_item = fItem;
+                }
+            }
+        }
+
+        NavView().MenuItems().Append(accItem);
+    }
+
+    if (selected_item) {
+        NavView().SelectedItem(selected_item);
+    }
+    FolderTitleText().Text(Utf8ToW(active_nav_.title.c_str()));
+    suppress_nav_selection_ = false;
+}
+
+void MainWindow::RefreshAccountFoldersAsync(const std::string& account_id, bool refresh_remote)
+{
+    if (!client_ || account_id.empty()) return;
+
+    auto dq = DispatcherQueue();
+    std::thread([this, dq, account_id, refresh_remote]() {
+        bm_folder_list_t* folders = nullptr;
+        bm_error_t* err = nullptr;
+        bm_status_t st = bm_list_folders(client_, account_id.c_str(), refresh_remote, nullptr, &folders, &err);
+
+        std::vector<FolderEntry> entries;
+        std::wstring err_msg;
+        if (st == BM_OK && folders) {
+            for (size_t i = 0; i < folders->count; ++i) {
+                FolderEntry fe;
+                fe.folder_id = folders->items[i].folder_id ? folders->items[i].folder_id : "";
+                fe.display_name = folders->items[i].display_name ? folders->items[i].display_name : fe.folder_id;
+                fe.role = folders->items[i].role;
+                entries.push_back(std::move(fe));
+            }
+            bm_folder_list_free(folders);
+        } else {
+            err_msg = Utf8ToW(err ? err->message : "Folder fetch failed");
+            bm_error_free(err);
+        }
+
+        dq.TryEnqueue([this, account_id, st, refresh_remote, entries = std::move(entries), err_msg = std::move(err_msg)]() mutable {
+            if (st != BM_OK) {
+                if (refresh_remote) {
+                    ShowToast(L"Mailbox Sync Failed", err_msg, InfoBarSeverity::Warning);
+                }
+                return;
+            }
+            if (entries.empty() && !refresh_remote) return;
+
+            folders_by_account_[account_id] = std::move(entries);
+            RebuildNavigationTree();
+            SetStatus(L"Connected");
+        });
+    }).detach();
+}
+
+void MainWindow::OnNavSelectionChanged(NavigationView const&, NavigationViewSelectionChangedEventArgs const& args)
+{
+    if (suppress_nav_selection_) return;
+    auto item = args.SelectedItem().try_as<NavigationViewItem>();
+    if (!item || !item.Tag()) return;
+    int32_t idx = unbox_value_or<int32_t>(item.Tag(), -1);
+    if (idx >= 0 && static_cast<size_t>(idx) < nav_targets_.size()) {
+        active_nav_ = nav_targets_[static_cast<size_t>(idx)];
+        FolderTitleText().Text(Utf8ToW(active_nav_.title.c_str()));
+        RefreshMessageListUi();
+    }
 }
 
 void MainWindow::UpdateActionToolbarState()
@@ -216,87 +534,151 @@ void MainWindow::OnFilterSelectionChanged(SelectorBar const& sender, SelectorBar
     RefreshMessageListUi();
 }
 
-bool MainWindow::ConnectAccount(const BurnMail::Fluent2::SavedAccount& acc, bool persist)
+void MainWindow::OnAccountSetupClick(IInspectable const&, RoutedEventArgs const&)
 {
-    if (client_) {
-        bm_client_destroy(client_);
-        client_ = nullptr;
+    if (accounts_.empty()) {
+        OpenAddAccountDialog();
+        return;
     }
 
-    bm_client_options_t opts{};
-    opts.struct_size = sizeof(opts);
-    opts.db_path = "burnmail_fluent2.db";
-    opts.proxy.mode = acc.direct_proxy ? BM_PROXY_DIRECT : BM_PROXY_SYSTEM;
-    bm_error_t* err = nullptr;
-    if (bm_client_create(&opts, &client_, &err) != BM_OK) {
-        ShowToast(L"Core Error", Utf8ToW(err ? err->message : "Failed to open cache"), InfoBarSeverity::Error);
-        bm_error_free(err);
-        return false;
+    // Account Manager dialog: view/remove existing accounts or add a new one
+    StackPanel panel;
+    panel.Spacing(10);
+    panel.MinWidth(380);
+
+    for (const auto& acc : accounts_) {
+        Border rowBorder;
+        rowBorder.Background(Application::Current().Resources().Lookup(box_value(L"CardBackgroundFillColorDefaultBrush")).as<Brush>());
+        rowBorder.CornerRadius(CornerRadiusHelper::FromUniformRadius(6));
+        rowBorder.Padding(ThicknessHelper::FromLengths(12, 8, 8, 8));
+
+        Grid row;
+        ColumnDefinition c0, c1;
+        c0.Width(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
+        c1.Width(GridLengthHelper::Auto());
+        row.ColumnDefinitions().Append(c0);
+        row.ColumnDefinitions().Append(c1);
+
+        StackPanel info;
+        TextBlock em;
+        em.Text(Utf8ToW(acc.email.c_str()));
+        em.FontWeight(Microsoft::UI::Text::FontWeights::SemiBold());
+        TextBlock srv;
+        srv.Text(Utf8ToW((acc.imap_host + ":" + std::to_string(acc.imap_port)).c_str()));
+        srv.FontSize(11);
+        srv.Opacity(0.65);
+        info.Children().Append(em);
+        info.Children().Append(srv);
+        Grid::SetColumn(info, 0);
+
+        Button rmBtn;
+        rmBtn.Content(box_value(L"Remove"));
+        std::string remove_id = acc.account_id;
+        rmBtn.Click([this, remove_id, rowBorder](auto const&, auto const&) {
+            if (client_) {
+                bm_error_t* err = nullptr;
+                bm_account_remove(client_, remove_id.c_str(), &err);
+                bm_error_free(err);
+            }
+            BurnMail::Fluent2::RemoveAccountFromVault(remove_id);
+            accounts_.erase(
+                std::remove_if(accounts_.begin(), accounts_.end(),
+                    [&](const auto& a) { return a.account_id == remove_id; }),
+                accounts_.end()
+            );
+            folders_by_account_.erase(remove_id);
+            rowBorder.Visibility(Visibility::Collapsed);
+            UpdateAccountsFooterAndCompose();
+            RebuildNavigationTree();
+            RefreshMessageListUi();
+        });
+        Grid::SetColumn(rmBtn, 1);
+
+        row.Children().Append(info);
+        row.Children().Append(rmBtn);
+        rowBorder.Child(row);
+        panel.Children().Append(rowBorder);
     }
 
-    bm_account_config_t cfg{};
-    cfg.struct_size = sizeof(cfg);
-    cfg.account_id = account_id_.c_str();
-    cfg.email = acc.email.c_str();
-    cfg.provider = BM_PROVIDER_IMAP_SMTP;
-    cfg.auth_kind = BM_AUTH_PASSWORD;
-    cfg.imap = {acc.imap_host.c_str(), 993, BM_SECURITY_IMPLICIT_TLS};
-    cfg.smtp = {acc.smtp_host.c_str(), 465, BM_SECURITY_IMPLICIT_TLS};
-    cfg.username = acc.email.c_str();
-    cfg.password = acc.password.c_str();
+    ContentDialog dlg;
+    dlg.XamlRoot(RootGrid().XamlRoot());
+    dlg.Title(box_value(L"Mail Accounts"));
+    dlg.Content(panel);
+    dlg.PrimaryButtonText(L"Add Account");
+    dlg.CloseButtonText(L"Done");
+    dlg.DefaultButton(ContentDialogButton::Primary);
 
-    if (bm_account_upsert(client_, &cfg, &err) != BM_OK) {
-        ShowToast(L"Account Error", Utf8ToW(err ? err->message : "Account setup failed"), InfoBarSeverity::Error);
-        bm_error_free(err);
-        return false;
-    }
-
-    if (persist) {
-        BurnMail::Fluent2::SaveAccountToVault(acc);
-    }
-
-    saved_account_ = acc;
-    account_configured_ = true;
-    std::wstring wemail = Utf8ToW(acc.email.c_str());
-    AccountSubtitleText().Text(wemail);
-    AccountMetaText().Text(acc.direct_proxy ? L"Direct" : L"System Proxy");
-    AccountAvatar().DisplayName(wemail);
-    ComposeFromText().Text(L"From: " + wemail);
-    SetStatus(L"Loading mailboxes...");
-
-    RefreshFolderListUi(false);
-    RefreshFolderListUi(true);
-    return true;
+    auto op = dlg.ShowAsync();
+    op.Completed([this](auto const& asyncOp, auto) {
+        if (asyncOp.GetResults() == ContentDialogResult::Primary) {
+            OpenAddAccountDialog();
+        }
+    });
 }
 
-void MainWindow::OnAccountSetupClick(IInspectable const&, RoutedEventArgs const&)
+void MainWindow::OpenAddAccountDialog()
 {
     StackPanel panel;
     panel.Spacing(10);
+    panel.MinWidth(380);
 
     TextBox emailBox;
     emailBox.Header(box_value(L"Email"));
     emailBox.PlaceholderText(L"you@example.com");
-    emailBox.Text(Utf8ToW(saved_account_.email.c_str()));
     emailBox.IsSpellCheckEnabled(false);
 
     PasswordBox passBox;
     passBox.Header(box_value(L"Password / App Password"));
-    passBox.Password(Utf8ToW(saved_account_.password.c_str()));
+
+    Grid imapRow;
+    imapRow.ColumnSpacing(8);
+    ColumnDefinition ic0, ic1;
+    ic0.Width(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
+    ic1.Width(GridLengthHelper::FromPixels(86));
+    imapRow.ColumnDefinitions().Append(ic0);
+    imapRow.ColumnDefinitions().Append(ic1);
 
     TextBox imapHostBox;
     imapHostBox.Header(box_value(L"IMAP Host"));
-    imapHostBox.Text(saved_account_.imap_host.empty() ? L"imap.feishu.cn" : Utf8ToW(saved_account_.imap_host.c_str()));
+    imapHostBox.Text(L"imap.feishu.cn");
     imapHostBox.IsSpellCheckEnabled(false);
+    Grid::SetColumn(imapHostBox, 0);
+
+    TextBox imapPortBox;
+    imapPortBox.Header(box_value(L"Port"));
+    imapPortBox.Text(L"993");
+    imapPortBox.IsSpellCheckEnabled(false);
+    Grid::SetColumn(imapPortBox, 1);
+
+    imapRow.Children().Append(imapHostBox);
+    imapRow.Children().Append(imapPortBox);
+
+    Grid smtpRow;
+    smtpRow.ColumnSpacing(8);
+    ColumnDefinition sc0, sc1;
+    sc0.Width(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
+    sc1.Width(GridLengthHelper::FromPixels(86));
+    smtpRow.ColumnDefinitions().Append(sc0);
+    smtpRow.ColumnDefinitions().Append(sc1);
 
     TextBox smtpHostBox;
     smtpHostBox.Header(box_value(L"SMTP Host"));
-    smtpHostBox.Text(saved_account_.smtp_host.empty() ? L"smtp.feishu.cn" : Utf8ToW(saved_account_.smtp_host.c_str()));
+    smtpHostBox.Text(L"smtp.feishu.cn");
     smtpHostBox.IsSpellCheckEnabled(false);
+    Grid::SetColumn(smtpHostBox, 0);
+
+    TextBox smtpPortBox;
+    smtpPortBox.Header(box_value(L"Port"));
+    smtpPortBox.Text(L"465");
+    smtpPortBox.IsSpellCheckEnabled(false);
+    Grid::SetColumn(smtpPortBox, 1);
+
+    smtpRow.Children().Append(smtpHostBox);
+    smtpRow.Children().Append(smtpPortBox);
 
     CheckBox directProxyBox;
     directProxyBox.Content(box_value(L"Bypass system proxy (Direct connection)"));
-    directProxyBox.IsChecked(saved_account_.direct_proxy);
+    directProxyBox.IsChecked(current_direct_proxy_);
 
     CheckBox rememberBox;
     rememberBox.Content(box_value(L"Remember securely in Windows Credential Manager"));
@@ -304,151 +686,154 @@ void MainWindow::OnAccountSetupClick(IInspectable const&, RoutedEventArgs const&
 
     panel.Children().Append(emailBox);
     panel.Children().Append(passBox);
-    panel.Children().Append(imapHostBox);
-    panel.Children().Append(smtpHostBox);
+    panel.Children().Append(imapRow);
+    panel.Children().Append(smtpRow);
     panel.Children().Append(directProxyBox);
     panel.Children().Append(rememberBox);
 
     ContentDialog dlg;
     dlg.XamlRoot(RootGrid().XamlRoot());
-    dlg.Title(box_value(L"Connect Mail Account"));
+    dlg.Title(box_value(L"Add Mail Account"));
     dlg.Content(panel);
-    dlg.PrimaryButtonText(L"Connect");
+    dlg.PrimaryButtonText(L"Add & Connect");
     dlg.CloseButtonText(L"Cancel");
     dlg.DefaultButton(ContentDialogButton::Primary);
 
     auto op = dlg.ShowAsync();
-    op.Completed([this, emailBox, passBox, imapHostBox, smtpHostBox, directProxyBox, rememberBox](auto const& asyncOp, auto) {
+    op.Completed([this, emailBox, passBox, imapHostBox, imapPortBox, smtpHostBox, smtpPortBox, directProxyBox, rememberBox](auto const& asyncOp, auto) {
         if (asyncOp.GetResults() != ContentDialogResult::Primary) return;
 
         BurnMail::Fluent2::SavedAccount acc;
         acc.email = WToUtf8(emailBox.Text());
+        acc.account_id = acc.email;
         acc.password = WToUtf8(passBox.Password());
         acc.imap_host = WToUtf8(imapHostBox.Text());
+        acc.imap_port = ParsePort(WToUtf8(imapPortBox.Text()), 993);
         acc.smtp_host = WToUtf8(smtpHostBox.Text());
+        acc.smtp_port = ParsePort(WToUtf8(smtpPortBox.Text()), 465);
         acc.direct_proxy = directProxyBox.IsChecked() && directProxyBox.IsChecked().Value();
         bool remember = rememberBox.IsChecked() && rememberBox.IsChecked().Value();
 
-        ConnectAccount(acc, remember);
-    });
-}
-
-void MainWindow::RefreshFolderListUi(bool refresh_remote)
-{
-    if (!client_ || !account_configured_) return;
-
-    auto dq = DispatcherQueue();
-    std::thread([this, dq, refresh_remote]() {
-        bm_folder_list_t* folders = nullptr;
-        bm_error_t* err = nullptr;
-        bm_status_t st = bm_list_folders(client_, account_id_.c_str(), refresh_remote, nullptr, &folders, &err);
-
-        std::vector<FolderEntry> entries;
-        std::wstring err_msg;
-        if (st == BM_OK && folders) {
-            for (size_t i = 0; i < folders->count; ++i) {
-                FolderEntry fe;
-                fe.folder_id = folders->items[i].folder_id ? folders->items[i].folder_id : "";
-                fe.display_name = folders->items[i].display_name ? folders->items[i].display_name : fe.folder_id;
-                fe.role = folders->items[i].role;
-                entries.push_back(std::move(fe));
-            }
-            bm_folder_list_free(folders);
-        } else {
-            err_msg = Utf8ToW(err ? err->message : "Folder fetch failed");
-            bm_error_free(err);
+        if (acc.email.empty() || acc.imap_host.empty()) {
+            ShowToast(L"Missing Info", L"Email and IMAP host are required.", InfoBarSeverity::Warning);
+            return;
         }
 
-        dq.TryEnqueue([this, st, refresh_remote, entries = std::move(entries), err_msg = std::move(err_msg)]() mutable {
-            if (st != BM_OK) {
-                if (refresh_remote) {
-                    ShowToast(L"Mailbox Sync Failed", err_msg, InfoBarSeverity::Warning);
-                }
-                return;
+        if (!EnsureClientOpen(acc.direct_proxy)) return;
+
+        // Re-register existing accounts if client was recreated for proxy mode change
+        for (const auto& existing : accounts_) {
+            RegisterAccountInCore(existing);
+        }
+        if (!RegisterAccountInCore(acc)) return;
+
+        if (remember) {
+            BurnMail::Fluent2::SaveAccountToVault(acc);
+        }
+
+        bool updated = false;
+        for (auto& existing : accounts_) {
+            if (existing.account_id == acc.account_id) {
+                existing = acc;
+                updated = true;
+                break;
             }
-            if (entries.empty() && !refresh_remote) return;
+        }
+        if (!updated) {
+            accounts_.push_back(acc);
+        }
 
-            folders_ = std::move(entries);
-            NavView().MenuItems().Clear();
-
-            NavigationViewItem selectedItem{ nullptr };
-            for (size_t i = 0; i < folders_.size(); ++i) {
-                const auto& f = folders_[i];
-                NavigationViewItem item;
-                item.Content(box_value(Utf8ToW(f.display_name.c_str())));
-                item.Tag(box_value(static_cast<int32_t>(i)));
-
-                FontIcon icon;
-                icon.Glyph(FolderGlyph(f.role));
-                item.Icon(icon);
-
-                NavView().MenuItems().Append(item);
-
-                if (!selectedItem || f.folder_id == active_folder_ || (active_folder_ == "INBOX" && f.role == BM_FOLDER_INBOX)) {
-                    selectedItem = item;
-                }
-            }
-            if (selectedItem) {
-                NavView().SelectedItem(selectedItem);
-            }
-            SetStatus(L"Connected");
-        });
-    }).detach();
-}
-
-void MainWindow::OnNavSelectionChanged(NavigationView const&, NavigationViewSelectionChangedEventArgs const& args)
-{
-    auto item = args.SelectedItem().try_as<NavigationViewItem>();
-    if (!item || !item.Tag()) return;
-    int32_t idx = unbox_value_or<int32_t>(item.Tag(), -1);
-    if (idx >= 0 && static_cast<size_t>(idx) < folders_.size()) {
-        active_folder_ = folders_[static_cast<size_t>(idx)].folder_id;
-        FolderTitleText().Text(Utf8ToW(folders_[static_cast<size_t>(idx)].display_name.c_str()));
-        RefreshMessageListUi();
-    }
+        UpdateAccountsFooterAndCompose();
+        RebuildNavigationTree();
+        RefreshAccountFoldersAsync(acc.account_id, true);
+        ShowToast(L"Account Added", Utf8ToW(acc.email.c_str()), InfoBarSeverity::Success);
+    });
 }
 
 void MainWindow::OnSyncClick(IInspectable const&, RoutedEventArgs const&)
 {
-    if (!client_ || !account_configured_) {
-        ShowToast(L"No Account", L"Click 'Connect account' in the sidebar first.", InfoBarSeverity::Informational);
+    if (!client_ || accounts_.empty()) {
+        ShowToast(L"No Account", L"Add a mail account first.", InfoBarSeverity::Informational);
         return;
     }
 
     SyncProgressBar().Visibility(Visibility::Visible);
     SyncButton().IsEnabled(false);
-    SetStatus(L"Syncing...");
-    auto dq = DispatcherQueue();
-    std::string folder = active_folder_;
-    std::thread([this, dq, folder]() {
-        bm_error_t* err = nullptr;
-        bm_status_t st = bm_sync_folder(client_, account_id_.c_str(), folder.c_str(), 25, nullptr, nullptr, nullptr, &err);
-        std::wstring err_msg = (st != BM_OK && err) ? Utf8ToW(err->message) : L"";
-        bm_error_free(err);
+    SetStatus(active_nav_.is_unified_inbox ? L"Syncing all inboxes..." : L"Syncing...");
 
-        dq.TryEnqueue([this, st, err_msg]() {
+    auto dq = DispatcherQueue();
+    NavTarget nav = active_nav_;
+    std::vector<std::string> account_ids;
+    if (nav.is_unified_inbox) {
+        for (const auto& a : accounts_) account_ids.push_back(a.account_id);
+    } else {
+        account_ids.push_back(nav.account_id);
+    }
+
+    std::thread([this, dq, nav, account_ids = std::move(account_ids)]() {
+        std::wstring first_err;
+        for (const auto& aid : account_ids) {
+            std::string folder = nav.is_unified_inbox ? "INBOX" : nav.folder_id;
+            bm_error_t* err = nullptr;
+            bm_status_t st = bm_sync_folder(client_, aid.c_str(), folder.c_str(), 25, nullptr, nullptr, nullptr, &err);
+            if (st != BM_OK && first_err.empty()) {
+                first_err = Utf8ToW((aid + ": " + (err && err->message ? err->message : "sync error")).c_str());
+            }
+            bm_error_free(err);
+        }
+
+        dq.TryEnqueue([this, first_err]() {
             SyncProgressBar().Visibility(Visibility::Collapsed);
             SyncButton().IsEnabled(true);
-            if (st != BM_OK) {
-                SetStatus(L"Sync failed");
-                ShowToast(L"Sync Failed", err_msg, InfoBarSeverity::Error);
+            if (!first_err.empty()) {
+                SetStatus(L"Sync warning");
+                ShowToast(L"Sync Issue", first_err, InfoBarSeverity::Warning);
             } else {
                 SetStatus(L"Up to date");
-                RefreshMessageListUi();
             }
+            RefreshMessageListUi();
         });
     }).detach();
 }
 
 void MainWindow::RefreshMessageListUi()
 {
-    if (!client_ || !account_configured_) return;
+    if (!client_ || accounts_.empty()) {
+        messages_.clear();
+        MessageListView().Items().Clear();
+        FolderCountText().Text(L"0 messages");
+        return;
+    }
 
     std::string query = WToUtf8(SearchBox().Text());
     bm_message_summary_list_t* list = nullptr;
     bm_error_t* err = nullptr;
-    if (bm_query_messages(client_, account_id_.c_str(), active_folder_.c_str(),
-            query.empty() ? nullptr : query.c_str(), 0, 50, &list, &err) != BM_OK || !list) {
+    bm_status_t st = BM_OK;
+
+    if (active_nav_.is_unified_inbox) {
+        st = bm_query_unified_messages(
+            client_,
+            BM_FOLDER_INBOX,
+            query.empty() ? nullptr : query.c_str(),
+            0,
+            100,
+            &list,
+            &err
+        );
+    } else {
+        st = bm_query_messages(
+            client_,
+            active_nav_.account_id.c_str(),
+            active_nav_.folder_id.c_str(),
+            query.empty() ? nullptr : query.c_str(),
+            0,
+            100,
+            &list,
+            &err
+        );
+    }
+
+    if (st != BM_OK || !list) {
         bm_error_free(err);
         return;
     }
@@ -459,6 +844,8 @@ void MainWindow::RefreshMessageListUi()
 
     int restore_idx = -1;
     size_t shown = 0;
+    bool show_account_badge = active_nav_.is_unified_inbox && accounts_.size() > 1;
+
     for (size_t i = 0; i < list->count; ++i) {
         const auto& m = list->items[i];
         bool unread = (m.flags & BM_FLAG_SEEN) == 0;
@@ -467,6 +854,8 @@ void MainWindow::RefreshMessageListUi()
         if (filter_ == MessageFilter::Unread && !unread) continue;
         if (filter_ == MessageFilter::Starred && !starred) continue;
 
+        std::string aid = (m.account_id && m.account_id[0] != '\0') ? m.account_id : active_nav_.account_id;
+        std::string fid = (m.folder_id && m.folder_id[0] != '\0') ? m.folder_id : active_nav_.folder_id;
         std::string uid = m.message_uid ? m.message_uid : "";
         std::string email = m.from.email ? m.from.email : "";
         std::string sender = (m.from.display_name && m.from.display_name[0] != '\0') ? m.from.display_name : email;
@@ -474,11 +863,11 @@ void MainWindow::RefreshMessageListUi()
         std::string msg_id = m.message_id ? m.message_id : "";
         uint32_t flags = m.flags;
 
-        if (has_active_msg_ && active_msg_.uid == uid) {
+        if (has_active_msg_ && active_msg_.account_id == aid && active_msg_.folder_id == fid && active_msg_.uid == uid) {
             restore_idx = static_cast<int>(messages_.size());
             active_msg_.flags = flags;
         }
-        messages_.push_back({uid, email, sender, subject, msg_id, flags});
+        messages_.push_back({aid, fid, uid, email, sender, subject, msg_id, flags});
         ++shown;
 
         Grid card;
@@ -488,20 +877,24 @@ void MainWindow::RefreshMessageListUi()
         MenuFlyout flyout;
         MenuFlyoutItem readItem;
         readItem.Text(unread ? L"Mark as Read" : L"Mark as Unread");
-        readItem.Click([this, uid, flags](auto const&, auto const&) { ToggleFlagByUid(uid, flags, BM_FLAG_SEEN); });
+        readItem.Click([this, aid, fid, uid, flags](auto const&, auto const&) {
+            ToggleFlagForMsg(aid, fid, uid, flags, BM_FLAG_SEEN);
+        });
 
         MenuFlyoutItem starItem;
         starItem.Text(starred ? L"Remove Star" : L"Star Message");
-        starItem.Click([this, uid, flags](auto const&, auto const&) { ToggleFlagByUid(uid, flags, BM_FLAG_FLAGGED); });
+        starItem.Click([this, aid, fid, uid, flags](auto const&, auto const&) {
+            ToggleFlagForMsg(aid, fid, uid, flags, BM_FLAG_FLAGGED);
+        });
 
         MenuFlyoutItem replyItem;
         replyItem.Text(L"Reply");
-        replyItem.Click([this, uid](auto const&, auto const&) {
+        replyItem.Click([this, aid, fid, uid](auto const&, auto const&) {
             for (const auto& entry : messages_) {
-                if (entry.uid == uid) {
+                if (entry.account_id == aid && entry.folder_id == fid && entry.uid == uid) {
                     active_msg_ = entry;
                     has_active_msg_ = true;
-                    LoadAndRenderMessage(uid);
+                    LoadAndRenderMessage(entry);
                     ShowInlineReply();
                     break;
                 }
@@ -585,6 +978,16 @@ void MainWindow::RefreshMessageListUi()
         textStack.Children().Append(topRow);
         textStack.Children().Append(subjTb);
         textStack.Children().Append(snipTb);
+
+        if (show_account_badge) {
+            TextBlock badgeTb;
+            badgeTb.Text(Utf8ToW(EmailForAccountId(aid).c_str()));
+            badgeTb.FontSize(10);
+            badgeTb.Opacity(0.55);
+            badgeTb.TextTrimming(TextTrimming::CharacterEllipsis);
+            textStack.Children().Append(badgeTb);
+        }
+
         Grid::SetColumn(textStack, 2);
         card.Children().Append(textStack);
 
@@ -611,7 +1014,7 @@ void MainWindow::OnMessageSelectionChanged(IInspectable const&, SelectionChanged
         active_msg_ = messages_[static_cast<size_t>(idx)];
         has_active_msg_ = true;
         UpdateActionToolbarState();
-        LoadAndRenderMessage(active_msg_.uid);
+        LoadAndRenderMessage(active_msg_);
     }
 }
 
@@ -620,13 +1023,13 @@ void MainWindow::OnSearchTextChanged(AutoSuggestBox const&, AutoSuggestBoxTextCh
     RefreshMessageListUi();
 }
 
-void MainWindow::LoadAndRenderMessage(const std::string& uid)
+void MainWindow::LoadAndRenderMessage(const MsgEntry& msg)
 {
     if (!client_) return;
 
     bm_message_detail_t* detail = nullptr;
     bm_error_t* err = nullptr;
-    if (bm_fetch_message(client_, account_id_.c_str(), active_folder_.c_str(), uid.c_str(), nullptr, &detail, &err) != BM_OK || !detail) {
+    if (bm_fetch_message(client_, msg.account_id.c_str(), msg.folder_id.c_str(), msg.uid.c_str(), nullptr, &detail, &err) != BM_OK || !detail) {
         ShowToast(L"Load Failed", Utf8ToW(err ? err->message : ""), InfoBarSeverity::Error);
         bm_error_free(err);
         return;
@@ -719,9 +1122,201 @@ void MainWindow::OnTogglePaperThemeClick(IInspectable const&, RoutedEventArgs co
 
 void MainWindow::OnReadingPaneSizeChanged(IInspectable const&, SizeChangedEventArgs const&)
 {
+    if (dragging_nav_splitter_ || dragging_list_splitter_) return;
     if (!current_html_.empty() || current_is_plain_) {
         RenderCurrentHtml();
     }
+}
+
+void MainWindow::ApplyNavPaneWidth(double width, bool persist)
+{
+    double max_w = 480.0;
+    double root_w = RootGrid().ActualWidth();
+    if (root_w > 600.0) {
+        max_w = std::min(max_w, std::max(220.0, root_w - list_pane_width_ - 320.0));
+    }
+    nav_pane_width_ = std::clamp(width, 180.0, max_w);
+    NavView().OpenPaneLength(nav_pane_width_);
+    if (NavView().IsPaneOpen()) {
+        TitleBarLeftCol().Width(GridLengthHelper::FromPixels(std::max(nav_pane_width_, 220.0)));
+    }
+    if (persist) {
+        SavePaneWidths();
+    }
+}
+
+void MainWindow::ApplyListPaneWidth(double width, bool persist)
+{
+    double max_w = 620.0;
+    double ws_w = WorkspaceGrid().ActualWidth();
+    if (ws_w > 500.0) {
+        max_w = std::min(max_w, std::max(260.0, ws_w - 320.0));
+    }
+    list_pane_width_ = std::clamp(width, 250.0, max_w);
+    MessageListCol().Width(GridLengthHelper::FromPixels(list_pane_width_));
+    if (persist) {
+        SavePaneWidths();
+    }
+}
+
+void MainWindow::LoadPaneWidths()
+{
+    DWORD nav_w = 0, list_w = 0;
+    DWORD cb = sizeof(DWORD);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\BurnMail\\Fluent2", L"NavPaneWidth", RRF_RT_REG_DWORD, nullptr, &nav_w, &cb) == ERROR_SUCCESS
+        && nav_w >= 180 && nav_w <= 480) {
+        nav_pane_width_ = static_cast<double>(nav_w);
+    }
+    cb = sizeof(DWORD);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\BurnMail\\Fluent2", L"ListPaneWidth", RRF_RT_REG_DWORD, nullptr, &list_w, &cb) == ERROR_SUCCESS
+        && list_w >= 250 && list_w <= 620) {
+        list_pane_width_ = static_cast<double>(list_w);
+    }
+    NavView().OpenPaneLength(nav_pane_width_);
+    TitleBarLeftCol().Width(GridLengthHelper::FromPixels(std::max(nav_pane_width_, 220.0)));
+    MessageListCol().Width(GridLengthHelper::FromPixels(list_pane_width_));
+}
+
+void MainWindow::SavePaneWidths() const
+{
+    DWORD nav_w = static_cast<DWORD>(nav_pane_width_ + 0.5);
+    DWORD list_w = static_cast<DWORD>(list_pane_width_ + 0.5);
+    RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\BurnMail\\Fluent2", L"NavPaneWidth", REG_DWORD, &nav_w, sizeof(nav_w));
+    RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\BurnMail\\Fluent2", L"ListPaneWidth", REG_DWORD, &list_w, sizeof(list_w));
+}
+
+void MainWindow::OnNavSplitterPointerEntered(IInspectable const&, Input::PointerRoutedEventArgs const&)
+{
+    hovering_nav_splitter_ = true;
+    NavSplitterVisual().Opacity(dragging_nav_splitter_ ? 1.0 : 0.75);
+}
+
+void MainWindow::OnNavSplitterPointerExited(IInspectable const&, Input::PointerRoutedEventArgs const&)
+{
+    hovering_nav_splitter_ = false;
+    if (!dragging_nav_splitter_) {
+        NavSplitterVisual().Opacity(0.0);
+    }
+}
+
+void MainWindow::OnNavSplitterPointerPressed(IInspectable const&, Input::PointerRoutedEventArgs const& args)
+{
+    auto pt = args.GetCurrentPoint(RootGrid());
+    if (!pt.Properties().IsLeftButtonPressed()) return;
+    dragging_nav_splitter_ = true;
+    drag_start_x_ = pt.Position().X;
+    drag_start_width_ = NavView().OpenPaneLength();
+    NavPaneSplitter().CapturePointer(args.Pointer());
+    NavSplitterVisual().Opacity(1.0);
+    args.Handled(true);
+}
+
+void MainWindow::OnNavSplitterPointerMoved(IInspectable const&, Input::PointerRoutedEventArgs const& args)
+{
+    if (!dragging_nav_splitter_) return;
+    double cur_x = args.GetCurrentPoint(RootGrid()).Position().X;
+    ApplyNavPaneWidth(drag_start_width_ + (cur_x - drag_start_x_), false);
+    args.Handled(true);
+}
+
+void MainWindow::OnNavSplitterPointerReleased(IInspectable const&, Input::PointerRoutedEventArgs const& args)
+{
+    if (!dragging_nav_splitter_) return;
+    dragging_nav_splitter_ = false;
+    NavPaneSplitter().ReleasePointerCaptures();
+    NavSplitterVisual().Opacity(hovering_nav_splitter_ ? 0.75 : 0.0);
+    SavePaneWidths();
+    if (!current_html_.empty() || current_is_plain_) {
+        RenderCurrentHtml();
+    }
+    args.Handled(true);
+}
+
+void MainWindow::OnNavSplitterPointerCaptureLost(IInspectable const&, Input::PointerRoutedEventArgs const&)
+{
+    if (!dragging_nav_splitter_) return;
+    dragging_nav_splitter_ = false;
+    NavSplitterVisual().Opacity(hovering_nav_splitter_ ? 0.75 : 0.0);
+    SavePaneWidths();
+    if (!current_html_.empty() || current_is_plain_) {
+        RenderCurrentHtml();
+    }
+}
+
+void MainWindow::OnNavSplitterDoubleTapped(IInspectable const&, Input::DoubleTappedRoutedEventArgs const& args)
+{
+    ApplyNavPaneWidth(268.0, true);
+    if (!current_html_.empty() || current_is_plain_) {
+        RenderCurrentHtml();
+    }
+    args.Handled(true);
+}
+
+void MainWindow::OnListSplitterPointerEntered(IInspectable const&, Input::PointerRoutedEventArgs const&)
+{
+    hovering_list_splitter_ = true;
+    ListSplitterVisual().Opacity(dragging_list_splitter_ ? 1.0 : 0.75);
+}
+
+void MainWindow::OnListSplitterPointerExited(IInspectable const&, Input::PointerRoutedEventArgs const&)
+{
+    hovering_list_splitter_ = false;
+    if (!dragging_list_splitter_) {
+        ListSplitterVisual().Opacity(0.0);
+    }
+}
+
+void MainWindow::OnListSplitterPointerPressed(IInspectable const&, Input::PointerRoutedEventArgs const& args)
+{
+    auto pt = args.GetCurrentPoint(RootGrid());
+    if (!pt.Properties().IsLeftButtonPressed()) return;
+    dragging_list_splitter_ = true;
+    drag_start_x_ = pt.Position().X;
+    drag_start_width_ = MessageListCol().ActualWidth();
+    ListPaneSplitter().CapturePointer(args.Pointer());
+    ListSplitterVisual().Opacity(1.0);
+    args.Handled(true);
+}
+
+void MainWindow::OnListSplitterPointerMoved(IInspectable const&, Input::PointerRoutedEventArgs const& args)
+{
+    if (!dragging_list_splitter_) return;
+    double cur_x = args.GetCurrentPoint(RootGrid()).Position().X;
+    ApplyListPaneWidth(drag_start_width_ + (cur_x - drag_start_x_), false);
+    args.Handled(true);
+}
+
+void MainWindow::OnListSplitterPointerReleased(IInspectable const&, Input::PointerRoutedEventArgs const& args)
+{
+    if (!dragging_list_splitter_) return;
+    dragging_list_splitter_ = false;
+    ListPaneSplitter().ReleasePointerCaptures();
+    ListSplitterVisual().Opacity(hovering_list_splitter_ ? 0.75 : 0.0);
+    SavePaneWidths();
+    if (!current_html_.empty() || current_is_plain_) {
+        RenderCurrentHtml();
+    }
+    args.Handled(true);
+}
+
+void MainWindow::OnListSplitterPointerCaptureLost(IInspectable const&, Input::PointerRoutedEventArgs const&)
+{
+    if (!dragging_list_splitter_) return;
+    dragging_list_splitter_ = false;
+    ListSplitterVisual().Opacity(hovering_list_splitter_ ? 0.75 : 0.0);
+    SavePaneWidths();
+    if (!current_html_.empty() || current_is_plain_) {
+        RenderCurrentHtml();
+    }
+}
+
+void MainWindow::OnListSplitterDoubleTapped(IInspectable const&, Input::DoubleTappedRoutedEventArgs const& args)
+{
+    ApplyListPaneWidth(356.0, true);
+    if (!current_html_.empty() || current_is_plain_) {
+        RenderCurrentHtml();
+    }
+    args.Handled(true);
 }
 
 void MainWindow::OnHtmlCanvasPointerReleased(IInspectable const&, Input::PointerRoutedEventArgs const& args)
@@ -735,20 +1330,24 @@ void MainWindow::OnHtmlCanvasPointerReleased(IInspectable const&, Input::Pointer
     }
 }
 
-void MainWindow::ToggleFlagByUid(const std::string& uid, uint32_t current_flags, uint32_t flag)
-{
-    if (!client_ || uid.empty()) return;
+void MainWindow::ToggleFlagForMsg(
+    const std::string& account_id,
+    const std::string& folder_id,
+    const std::string& uid,
+    uint32_t current_flags,
+    uint32_t flag
+) {
+    if (!client_ || account_id.empty() || uid.empty()) return;
     bool has_flag = (current_flags & flag) != 0;
     uint32_t add_f = has_flag ? 0 : flag;
     uint32_t rem_f = has_flag ? flag : 0;
 
     SetStatus(L"Updating...");
     auto dq = DispatcherQueue();
-    std::string folder = active_folder_;
-    std::thread([this, dq, folder, uid, add_f, rem_f]() {
+    std::thread([this, dq, account_id, folder_id, uid, add_f, rem_f]() {
         const char* uid_ptr = uid.c_str();
         bm_error_t* err = nullptr;
-        bm_status_t st = bm_set_message_flags(client_, account_id_.c_str(), folder.c_str(), &uid_ptr, 1, add_f, rem_f, nullptr, &err);
+        bm_status_t st = bm_set_message_flags(client_, account_id.c_str(), folder_id.c_str(), &uid_ptr, 1, add_f, rem_f, nullptr, &err);
         std::wstring err_msg = (st != BM_OK && err) ? Utf8ToW(err->message) : L"";
         bm_error_free(err);
 
@@ -767,25 +1366,34 @@ void MainWindow::ToggleFlagByUid(const std::string& uid, uint32_t current_flags,
 void MainWindow::OnToggleReadClick(IInspectable const&, RoutedEventArgs const&)
 {
     if (!has_active_msg_) return;
-    ToggleFlagByUid(active_msg_.uid, active_msg_.flags, BM_FLAG_SEEN);
+    ToggleFlagForMsg(active_msg_.account_id, active_msg_.folder_id, active_msg_.uid, active_msg_.flags, BM_FLAG_SEEN);
 }
 
 void MainWindow::OnToggleStarClick(IInspectable const&, RoutedEventArgs const&)
 {
     if (!has_active_msg_) return;
-    ToggleFlagByUid(active_msg_.uid, active_msg_.flags, BM_FLAG_FLAGGED);
+    ToggleFlagForMsg(active_msg_.account_id, active_msg_.folder_id, active_msg_.uid, active_msg_.flags, BM_FLAG_FLAGGED);
 }
-
-// --- In-Place Compose & Inline Reply (Windows 10 Mail / Apple Mail UX!) ---
 
 void MainWindow::ShowFullCompose(const std::wstring& to, const std::wstring& subject)
 {
-    if (!client_ || !account_configured_) {
-        ShowToast(L"No Account", L"Connect an account first.", InfoBarSeverity::Informational);
+    if (!client_ || accounts_.empty()) {
+        ShowToast(L"No Account", L"Add an account first.", InfoBarSeverity::Informational);
         return;
     }
     HideInlineReply();
     compose_mode_ = true;
+
+    // Default From ComboBox to the currently active account if viewing one
+    if (!active_nav_.is_unified_inbox && !active_nav_.account_id.empty()) {
+        for (size_t i = 0; i < accounts_.size(); ++i) {
+            if (accounts_[i].account_id == active_nav_.account_id) {
+                ComposeFromCombo().SelectedIndex(static_cast<int32_t>(i));
+                break;
+            }
+        }
+    }
+
     ComposeToBox().Text(to);
     ComposeCcBox().Text(L"");
     ComposeSubjectBox().Text(subject);
@@ -806,7 +1414,7 @@ void MainWindow::HideFullCompose()
 
 void MainWindow::ShowInlineReply()
 {
-    if (!client_ || !account_configured_ || !has_active_msg_) return;
+    if (!client_ || accounts_.empty() || !has_active_msg_) return;
     if (compose_mode_) HideFullCompose();
     inline_reply_open_ = true;
     std::wstring target = Utf8ToW(active_msg_.from_name.empty() ? active_msg_.from_email.c_str() : active_msg_.from_name.c_str());
@@ -825,6 +1433,7 @@ void MainWindow::HideInlineReply()
 }
 
 void MainWindow::SendMailAsync(
+    const std::string& from_account_id,
     const std::string& to,
     const std::string& cc,
     const std::string& subject,
@@ -832,7 +1441,7 @@ void MainWindow::SendMailAsync(
     const std::string& in_reply_to,
     bool is_inline_reply
 ) {
-    if (!client_ || !account_configured_) return;
+    if (!client_ || from_account_id.empty()) return;
     if (to.empty()) {
         ShowToast(L"Missing Recipient", L"Please enter a recipient email address.", InfoBarSeverity::Warning);
         return;
@@ -843,7 +1452,7 @@ void MainWindow::SendMailAsync(
     InlineReplySendBtn().IsEnabled(false);
 
     auto dq = DispatcherQueue();
-    std::thread([this, dq, to, cc, subject, body, in_reply_to, is_inline_reply]() {
+    std::thread([this, dq, from_account_id, to, cc, subject, body, in_reply_to, is_inline_reply]() {
         bm_address_t to_addr{nullptr, to.c_str()};
         bm_address_t cc_addr{nullptr, cc.c_str()};
         bm_draft_t draft{};
@@ -862,7 +1471,7 @@ void MainWindow::SendMailAsync(
         }
 
         bm_error_t* err = nullptr;
-        bm_status_t st = bm_send_message(client_, account_id_.c_str(), &draft, nullptr, &err);
+        bm_status_t st = bm_send_message(client_, from_account_id.c_str(), &draft, nullptr, &err);
         std::wstring err_msg = (st != BM_OK && err) ? Utf8ToW(err->message) : L"";
         bm_error_free(err);
 
@@ -894,7 +1503,12 @@ void MainWindow::OnReplyClick(IInspectable const&, RoutedEventArgs const&)
 
 void MainWindow::OnFullComposeSendClick(IInspectable const&, RoutedEventArgs const&)
 {
+    if (accounts_.empty()) return;
+    int32_t from_idx = ComposeFromCombo().SelectedIndex();
+    if (from_idx < 0 || static_cast<size_t>(from_idx) >= accounts_.size()) from_idx = 0;
+
     SendMailAsync(
+        accounts_[static_cast<size_t>(from_idx)].account_id,
         WToUtf8(ComposeToBox().Text()),
         WToUtf8(ComposeCcBox().Text()),
         WToUtf8(ComposeSubjectBox().Text()),
@@ -917,6 +1531,7 @@ void MainWindow::OnInlineReplySendClick(IInspectable const&, RoutedEventArgs con
         subj = "Re: " + subj;
     }
     SendMailAsync(
+        active_msg_.account_id,
         active_msg_.from_email,
         "",
         subj,

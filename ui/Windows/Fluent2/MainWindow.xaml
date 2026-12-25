@@ -28,7 +28,7 @@
         <!-- Microsoft Fluent 2 48px Title Bar with integrated AutoSuggestBox -->
         <Grid Grid.Row="0" Background="Transparent">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="236" />
+                <ColumnDefinition x:Name="TitleBarLeftCol" Width="268" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="148" />
             </Grid.ColumnDefinitions>
@@ -60,23 +60,24 @@
                         IsBackButtonVisible="Collapsed"
                         IsSettingsVisible="False"
                         IsPaneToggleButtonVisible="True"
-                        OpenPaneLength="236"
+                        OpenPaneLength="268"
                         CompactPaneLength="48"
                         PaneOpening="OnNavPaneOpening"
                         PaneClosing="OnNavPaneClosing"
                         SelectionChanged="OnNavSelectionChanged">
 
             <NavigationView.PaneCustomContent>
-                <Grid Padding="8,4,8,8">
+                <Grid x:Name="ComposeButtonHost" Padding="8,4,8,8">
                     <Button x:Name="ComposeButton"
                             Style="{StaticResource AccentButtonStyle}"
                             HorizontalAlignment="Stretch"
                             Height="36"
+                            MinWidth="0"
                             CornerRadius="6"
                             Padding="0"
                             ToolTipService.ToolTip="New Mail (Ctrl+N)"
                             Click="OnComposeClick">
-                        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
+                        <StackPanel x:Name="ComposeButtonStack" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center" VerticalAlignment="Center">
                             <FontIcon Glyph="&#xE70F;" FontSize="14" />
                             <TextBlock x:Name="ComposeButtonLabel" Text="New Mail" FontWeight="SemiBold" />
                         </StackPanel>
@@ -85,14 +86,16 @@
             </NavigationView.PaneCustomContent>
 
             <NavigationView.PaneFooter>
-                <Grid Padding="6,4,6,8">
-                    <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                <Grid x:Name="AccountFooterHost" Padding="6,4,6,8">
+                    <Button x:Name="AccountFooterButton"
+                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                            MinWidth="0"
                             Padding="6,6" CornerRadius="6"
                             Background="{ThemeResource SubtleFillColorSecondaryBrush}"
                             BorderThickness="0"
                             ToolTipService.ToolTip="Account settings"
                             Click="OnAccountSetupClick">
-                        <Grid ColumnSpacing="10">
+                        <Grid x:Name="AccountFooterGrid" ColumnSpacing="10">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
@@ -117,10 +120,10 @@
                 </Grid>
             </NavigationView.PaneFooter>
 
-            <!-- List / Details Pattern -->
-            <Grid>
+            <!-- List / Details Pattern with Draggable Fluent 2 Pane Splitters -->
+            <Grid x:Name="WorkspaceGrid">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="356" />
+                    <ColumnDefinition x:Name="MessageListCol" Width="356" />
                     <ColumnDefinition Width="1" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
@@ -188,6 +191,56 @@
                 </Grid>
 
                 <Border Grid.Column="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+
+                <!-- Draggable Sidebar Width Splitter (pinned to the seam between NavView pane and List pane) -->
+                <Grid x:Name="NavPaneSplitter"
+                      Grid.Column="0"
+                      HorizontalAlignment="Left"
+                      Width="7"
+                      Margin="-2,0,0,0"
+                      Background="Transparent"
+                      Canvas.ZIndex="20"
+                      ToolTipService.ToolTip="Drag to resize sidebar (double-click to reset)"
+                      PointerEntered="OnNavSplitterPointerEntered"
+                      PointerExited="OnNavSplitterPointerExited"
+                      PointerPressed="OnNavSplitterPointerPressed"
+                      PointerMoved="OnNavSplitterPointerMoved"
+                      PointerReleased="OnNavSplitterPointerReleased"
+                      PointerCaptureLost="OnNavSplitterPointerCaptureLost"
+                      DoubleTapped="OnNavSplitterDoubleTapped">
+                    <Border x:Name="NavSplitterVisual"
+                            HorizontalAlignment="Left"
+                            Width="3"
+                            Margin="1,8,0,8"
+                            CornerRadius="1.5"
+                            Background="{ThemeResource AccentFillColorDefaultBrush}"
+                            Opacity="0" />
+                </Grid>
+
+                <!-- Draggable Message List Width Splitter (7px invisible grab target over 1px divider) -->
+                <Grid x:Name="ListPaneSplitter"
+                      Grid.Column="1"
+                      HorizontalAlignment="Center"
+                      Width="7"
+                      Margin="-3,0,-3,0"
+                      Background="Transparent"
+                      Canvas.ZIndex="20"
+                      ToolTipService.ToolTip="Drag to resize message list (double-click to reset)"
+                      PointerEntered="OnListSplitterPointerEntered"
+                      PointerExited="OnListSplitterPointerExited"
+                      PointerPressed="OnListSplitterPointerPressed"
+                      PointerMoved="OnListSplitterPointerMoved"
+                      PointerReleased="OnListSplitterPointerReleased"
+                      PointerCaptureLost="OnListSplitterPointerCaptureLost"
+                      DoubleTapped="OnListSplitterDoubleTapped">
+                    <Border x:Name="ListSplitterVisual"
+                            HorizontalAlignment="Center"
+                            Width="3"
+                            Margin="0,8,0,8"
+                            CornerRadius="1.5"
+                            Background="{ThemeResource AccentFillColorDefaultBrush}"
+                            Opacity="0" />
+                </Grid>
 
                 <!-- Pane 3: Reading Pane + In-Place Full Compose View (zero modal blocking!) -->
                 <Grid Grid.Column="2" Background="{ThemeResource LayerFillColorAltBrush}">
@@ -409,10 +462,13 @@
                                     </StackPanel>
                                 </Button>
                             </StackPanel>
-                            <TextBlock x:Name="ComposeFromText" Grid.Column="1" Text=""
-                                       Style="{StaticResource CaptionTextBlockStyle}"
-                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                       VerticalAlignment="Center" />
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <TextBlock Text="From"
+                                           Style="{StaticResource CaptionTextBlockStyle}"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           VerticalAlignment="Center" />
+                                <ComboBox x:Name="ComposeFromCombo" MinWidth="200" />
+                            </StackPanel>
                         </Grid>
 
                         <Border Grid.Row="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />

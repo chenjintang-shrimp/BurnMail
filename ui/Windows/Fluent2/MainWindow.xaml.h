@@ -5,6 +5,7 @@
 #include "CredentialStore.h"
 
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace winrt::BurnMailFluent2::implementation
@@ -27,7 +28,6 @@ namespace winrt::BurnMailFluent2::implementation
         void OnToggleStarClick(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnTogglePaperThemeClick(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
 
-        // In-place Compose & Inline Reply handlers (no modal blocking!)
         void OnFullComposeSendClick(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnFullComposeDiscardClick(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnInlineReplySendClick(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
@@ -37,6 +37,22 @@ namespace winrt::BurnMailFluent2::implementation
         void OnSearchTextChanged(winrt::Microsoft::UI::Xaml::Controls::AutoSuggestBox const&, winrt::Microsoft::UI::Xaml::Controls::AutoSuggestBoxTextChangedEventArgs const&);
         void OnHtmlCanvasPointerReleased(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const&);
         void OnReadingPaneSizeChanged(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::SizeChangedEventArgs const&);
+
+        void OnNavSplitterPointerEntered(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const&);
+        void OnNavSplitterPointerExited(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const&);
+        void OnNavSplitterPointerPressed(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const&);
+        void OnNavSplitterPointerMoved(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const&);
+        void OnNavSplitterPointerReleased(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const&);
+        void OnNavSplitterPointerCaptureLost(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const&);
+        void OnNavSplitterDoubleTapped(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::DoubleTappedRoutedEventArgs const&);
+
+        void OnListSplitterPointerEntered(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const&);
+        void OnListSplitterPointerExited(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const&);
+        void OnListSplitterPointerPressed(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const&);
+        void OnListSplitterPointerMoved(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const&);
+        void OnListSplitterPointerReleased(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const&);
+        void OnListSplitterPointerCaptureLost(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const&);
+        void OnListSplitterDoubleTapped(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::DoubleTappedRoutedEventArgs const&);
 
         void OnAccelNewMail(winrt::Microsoft::UI::Xaml::Input::KeyboardAccelerator const&, winrt::Microsoft::UI::Xaml::Input::KeyboardAcceleratorInvokedEventArgs const&);
         void OnAccelSync(winrt::Microsoft::UI::Xaml::Input::KeyboardAccelerator const&, winrt::Microsoft::UI::Xaml::Input::KeyboardAcceleratorInvokedEventArgs const&);
@@ -55,7 +71,16 @@ namespace winrt::BurnMailFluent2::implementation
             bm_folder_role_t role = BM_FOLDER_CUSTOM;
         };
 
+        struct NavTarget {
+            bool is_unified_inbox = false;
+            std::string account_id;
+            std::string folder_id;
+            std::string title;
+        };
+
         struct MsgEntry {
+            std::string account_id;
+            std::string folder_id;
             std::string uid;
             std::string from_email;
             std::string from_name;
@@ -64,34 +89,61 @@ namespace winrt::BurnMailFluent2::implementation
             uint32_t flags = 0;
         };
 
-        bool ConnectAccount(const BurnMail::Fluent2::SavedAccount& acc, bool persist);
-        void RefreshFolderListUi(bool refresh_remote);
+        bool EnsureClientOpen(bool direct_proxy);
+        bool RegisterAccountInCore(const BurnMail::Fluent2::SavedAccount& acc);
+        void RebuildNavigationTree();
+        void RefreshAccountFoldersAsync(const std::string& account_id, bool refresh_remote);
+        void UpdateAccountsFooterAndCompose();
         void RefreshMessageListUi();
-        void LoadAndRenderMessage(const std::string& uid);
+        void LoadAndRenderMessage(const MsgEntry& msg);
         void RenderCurrentHtml();
         void PlayEntranceAnimation(winrt::Microsoft::UI::Xaml::UIElement const& target, winrt::Microsoft::UI::Xaml::Media::CompositeTransform const& transform);
         void UpdateActionToolbarState();
-        void ToggleFlagByUid(const std::string& uid, uint32_t current_flags, uint32_t flag);
+        void ToggleFlagForMsg(const std::string& account_id, const std::string& folder_id, const std::string& uid, uint32_t current_flags, uint32_t flag);
         void ShowFullCompose(const std::wstring& to, const std::wstring& subject);
         void HideFullCompose();
         void ShowInlineReply();
         void HideInlineReply();
-        void SendMailAsync(const std::string& to, const std::string& cc, const std::string& subject, const std::string& body, const std::string& in_reply_to, bool is_inline_reply);
+        void SendMailAsync(
+            const std::string& from_account_id,
+            const std::string& to,
+            const std::string& cc,
+            const std::string& subject,
+            const std::string& body,
+            const std::string& in_reply_to,
+            bool is_inline_reply
+        );
+        std::string EmailForAccountId(const std::string& account_id) const;
+        void OpenAddAccountDialog();
         void SetStatus(const std::wstring& msg);
         void ShowToast(const std::wstring& title, const std::wstring& msg, winrt::Microsoft::UI::Xaml::Controls::InfoBarSeverity severity);
+        void ApplyNavPaneWidth(double width, bool persist);
+        void ApplyListPaneWidth(double width, bool persist);
+        void LoadPaneWidths();
+        void SavePaneWidths() const;
 
         bm_client_t* client_ = nullptr;
-        std::string account_id_ = "fluent2-main";
-        std::string active_folder_ = "INBOX";
-        bool account_configured_ = false;
+        bool current_direct_proxy_ = false;
         bool dark_paper_ = false;
+        bool suppress_nav_selection_ = false;
         bool suppress_msg_selection_ = false;
         bool compose_mode_ = false;
         bool inline_reply_open_ = false;
+        bool dragging_nav_splitter_ = false;
+        bool dragging_list_splitter_ = false;
+        bool hovering_nav_splitter_ = false;
+        bool hovering_list_splitter_ = false;
+        double drag_start_x_ = 0.0;
+        double drag_start_width_ = 0.0;
+        double nav_pane_width_ = 268.0;
+        double list_pane_width_ = 356.0;
         MessageFilter filter_ = MessageFilter::All;
-        BurnMail::Fluent2::SavedAccount saved_account_;
 
-        std::vector<FolderEntry> folders_;
+        std::vector<BurnMail::Fluent2::SavedAccount> accounts_;
+        std::unordered_map<std::string, std::vector<FolderEntry>> folders_by_account_;
+        std::vector<NavTarget> nav_targets_;
+        NavTarget active_nav_{ true, "", "INBOX", "All Inboxes" };
+
         std::vector<MsgEntry> messages_;
         MsgEntry active_msg_;
         bool has_active_msg_ = false;
