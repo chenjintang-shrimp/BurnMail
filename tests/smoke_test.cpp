@@ -1,4 +1,5 @@
 #include "burnmail/burnmail.h"
+#include "../ui/Common/AttachmentHelper.h"
 
 #include <chrono>
 #include <cstdio>
@@ -633,6 +634,91 @@ int main(int argc, char **argv)
 		bm_string_free(auth_url);
 		bm_string_free(cid);
 		bm_string_free(tenant);
+	}
+
+	// 12. Test cross-platform AttachmentHelper (UTF-8 filenames, MIME guessing, size formatting,
+	//     file read/write round-trip, inline vs visible attachment filtering) & C ABI attachment guard
+	{
+		using namespace BurnMail::UiCommon;
+		CHECK(FormatByteSize(512) == "512 B");
+		CHECK(FormatByteSize(2048) == "2.0 KB");
+		CHECK(FormatByteSize(3u * 1024u * 1024u) == "3.00 MB");
+		CHECK(SanitizeAttachmentFilename("../dir/report:2026?.pdf") == "_dir_report_2026_.pdf");
+		CHECK(SanitizeAttachmentFilename("...") == "attachment.bin");
+		CHECK(GuessMimeTypeFromFilename("photo.PNG") == "image/png");
+		CHECK(GuessMimeTypeFromFilename("spec.pdf") == "application/pdf");
+		CHECK(GuessMimeTypeFromFilename("archive.zip") == "application/zip");
+		CHECK(GuessMimeTypeFromFilename("unknown.xyz") == "application/octet-stream");
+
+		namespace fs = std::filesystem;
+		std::error_code ec;
+		fs::path tmp_dir = fs::temp_directory_path(ec) / "burnmail_att_test";
+		fs::remove_all(tmp_dir, ec);
+		fs::create_directories(tmp_dir, ec);
+
+		std::string src_path = PathToUtf8(tmp_dir) + "/烧信测试_BurnMail.txt";
+		std::string dst_path = PathToUtf8(tmp_dir) + "/saved_烧信测试.txt";
+		const std::string payload = "Hello BurnMail attachment bytes \x01\x02\x03 UTF-8 附件测试!";
+		std::string io_err;
+		CHECK(WriteBytesToFile(src_path, reinterpret_cast<const uint8_t *>(payload.data()), payload.size(), io_err));
+
+		DraftAttachment da;
+		CHECK(ReadFileToDraftAttachment(src_path, da, io_err));
+		CHECK(da.filename == "烧信测试_BurnMail.txt");
+		CHECK(da.mime_type == "text/plain");
+		CHECK(da.bytes.size() == payload.size());
+		CHECK(std::memcmp(da.bytes.data(), payload.data(), payload.size()) == 0);
+
+		// Enforce size limit rejection
+		DraftAttachment too_big;
+		CHECK(!ReadFileToDraftAttachment(src_path, too_big, io_err, 8));
+		CHECK(!io_err.empty());
+
+		CHECK(WriteBytesToFile(dst_path, da.bytes.data(), da.bytes.size(), io_err));
+		DraftAttachment roundtrip;
+		CHECK(ReadFileToDraftAttachment(dst_path, roundtrip, io_err));
+		CHECK(roundtrip.bytes == da.bytes);
+
+		// ExtractVisibleAttachments should skip inline CID images and keep normal attachments
+		bm_attachment_meta_t metas[2]{};
+		metas[0].part_id    = const_cast<char *>("1.2");
+		metas[0].filename   = const_cast<char *>("math.png");
+		metas[0].mime_type  = const_cast<char *>("image/png");
+		metas[0].content_id = const_cast<char *>("math-1@burnmail");
+		metas[0].size_bytes = 128;
+		metas[0].is_inline  = true;
+
+		metas[1].part_id    = const_cast<char *>("2");
+		metas[1].filename   = const_cast<char *>("烧信测试_BurnMail.pdf");
+		metas[1].mime_type  = const_cast<char *>("application/pdf");
+		metas[1].content_id = const_cast<char *>("");
+		metas[1].size_bytes = 4096;
+		metas[1].is_inline  = false;
+
+		bm_message_detail_t detail{};
+		detail.attachments      = metas;
+		detail.attachment_count = 2;
+		auto visible = ExtractVisibleAttachments(&detail);
+		CHECK(visible.size() == 1);
+		CHECK(visible[0].part_id == "2");
+		CHECK(visible[0].filename == "烧信测试_BurnMail.pdf");
+		CHECK(visible[0].size_bytes == 4096);
+
+		// C ABI bm_fetch_attachment invalid-arg & missing-account guards
+		bm_client_options_t copts{};
+		copts.struct_size = sizeof(copts);
+		copts.db_path     = ":memory:";
+		bm_client_t *cli  = nullptr;
+		bm_error_t  *err  = nullptr;
+		CHECK(bm_client_create(&copts, &cli, &err) == BM_OK);
+		uint8_t *att_bytes = nullptr;
+		size_t   att_len   = 0;
+		CHECK(bm_fetch_attachment(cli, "missing", "INBOX", "1", "2", nullptr, &att_bytes, &att_len, &err) != BM_OK);
+		CHECK(att_bytes == nullptr && att_len == 0);
+		bm_error_free(err);
+		bm_client_destroy(cli);
+
+		fs::remove_all(tmp_dir, ec);
 	}
 
 	bm_global_cleanup();

@@ -126,6 +126,7 @@ MainWindow::MainWindow()
     LoadPaneWidths();
 
     ComposeBodyBox().TextChanged([this](auto const&, auto const&) { ScheduleComposeLspSync(); });
+    ComposeAttachBtn().Click([this](auto const&, auto const&) { PickComposeAttachments(); });
     ComposeBodyBox().KeyDown([this](auto const&, Input::KeyRoutedEventArgs const& e) {
         auto ctrl_state = Microsoft::UI::Input::InputKeyboardSource::GetKeyStateForCurrentThread(Windows::System::VirtualKey::Control);
         bool ctrl = (static_cast<uint32_t>(ctrl_state) & static_cast<uint32_t>(Windows::UI::Core::CoreVirtualKeyStates::Down)) != 0;
@@ -1314,6 +1315,8 @@ void MainWindow::LoadAndRenderMessage(const MsgEntry& msg)
         current_html_.clear();
     }
     html_renderer_.ClearInlineAssets();
+    active_attachments_ = BurnMail::UiCommon::ExtractVisibleAttachments(detail);
+    RebuildReadAttachmentsUi();
     std::vector<std::pair<std::string, std::string>> inline_parts;
     for (size_t i = 0; i < detail->attachment_count; ++i) {
         const auto& att = detail->attachments[i];
@@ -1342,6 +1345,124 @@ void MainWindow::LoadAndRenderMessage(const MsgEntry& msg)
 
     RenderCurrentHtml();
     PlayEntranceAnimation(ReadingContentPanel(), ReadingTransform());
+}
+
+void MainWindow::RebuildReadAttachmentsUi()
+{
+    ReadAttachmentsPanel().Children().Clear();
+    if (active_attachments_.empty()) {
+        ReadAttachmentsBar().Visibility(Visibility::Collapsed);
+        return;
+    }
+    ReadAttachmentsBar().Visibility(Visibility::Visible);
+    for (const auto& att : active_attachments_) {
+        Button chip;
+        chip.CornerRadius(CornerRadiusHelper::FromUniformRadius(6));
+        chip.Padding(ThicknessHelper::FromLengths(10, 5, 10, 5));
+        StackPanel sp;
+        sp.Orientation(Orientation::Horizontal);
+        sp.Spacing(6);
+        FontIcon ic;
+        ic.Glyph(L"\uE723");
+        ic.FontSize(12);
+        TextBlock tb;
+        std::string lbl = att.filename + " (" + BurnMail::UiCommon::FormatByteSize(att.size_bytes) + ")";
+        tb.Text(Utf8ToW(lbl.c_str()));
+        tb.FontSize(12);
+        sp.Children().Append(ic);
+        sp.Children().Append(tb);
+        chip.Content(sp);
+        ToolTipService::SetToolTip(chip, box_value(L"Click to download and save"));
+        auto att_copy = att;
+        chip.Click([this, att_copy](auto const&, auto const&) {
+            DownloadAndSaveAttachment(att_copy);
+        });
+        ReadAttachmentsPanel().Children().Append(chip);
+    }
+}
+
+void MainWindow::DownloadAndSaveAttachment(const BurnMail::UiCommon::AttachmentItem& att)
+{
+    if (!client_ || !has_active_msg_) return;
+    std::string dest = BurnMail::UiCommon::PickSaveAttachmentPathWin(GetActiveWindow(), att.filename);
+    if (dest.empty()) return;
+
+    SetStatus(L"Downloading " + Utf8ToW(att.filename.c_str()) + L"...");
+    auto dq = DispatcherQueue();
+    auto alive = alive_;
+    bm_client_t* cli = client_;
+    MsgEntry msg = active_msg_;
+
+    std::thread([this, dq, alive, cli, msg, att, dest]() {
+        uint8_t* bytes = nullptr;
+        size_t len = 0;
+        bm_error_t* err = nullptr;
+        bm_status_t st = bm_fetch_attachment(
+            cli, msg.account_id.c_str(), msg.folder_id.c_str(), msg.uid.c_str(),
+            att.part_id.c_str(), nullptr, &bytes, &len, &err);
+        std::string err_msg;
+        bool ok = false;
+        if (st == BM_OK) {
+            ok = BurnMail::UiCommon::WriteBytesToFile(dest, bytes, len, err_msg);
+        } else {
+            err_msg = (err && err->message) ? err->message : "Attachment download failed";
+        }
+        if (bytes) bm_bytes_free(bytes);
+        bm_error_free(err);
+        if (!alive->load(std::memory_order_acquire)) return;
+        dq.TryEnqueue([this, alive, ok, att, err_msg]() {
+            if (!alive->load(std::memory_order_acquire)) return;
+            if (ok) {
+                SetStatus(L"Attachment saved");
+                ShowToast(L"Attachment Saved", Utf8ToW(att.filename.c_str()), InfoBarSeverity::Success);
+            } else {
+                SetStatus(L"Download failed");
+                ShowToast(L"Attachment Error", Utf8ToW(err_msg.c_str()), InfoBarSeverity::Error);
+            }
+        });
+    }).detach();
+}
+
+void MainWindow::PickComposeAttachments()
+{
+    auto paths = BurnMail::UiCommon::PickFilesToAttachWin(GetActiveWindow());
+    if (paths.empty()) return;
+    for (const auto& p : paths) {
+        BurnMail::UiCommon::DraftAttachment da;
+        std::string err;
+        if (BurnMail::UiCommon::ReadFileToDraftAttachment(p, da, err)) {
+            compose_attachments_.push_back(std::move(da));
+        } else {
+            ShowToast(L"Cannot Attach File", Utf8ToW(err.c_str()), InfoBarSeverity::Warning);
+        }
+    }
+    RebuildComposeAttachmentsUi();
+}
+
+void MainWindow::RebuildComposeAttachmentsUi()
+{
+    ComposeAttachmentsPanel().Children().Clear();
+    if (compose_attachments_.empty()) {
+        ComposeAttachmentsBar().Visibility(Visibility::Collapsed);
+        return;
+    }
+    ComposeAttachmentsBar().Visibility(Visibility::Visible);
+    for (size_t i = 0; i < compose_attachments_.size(); ++i) {
+        const auto& da = compose_attachments_[i];
+        Button chip;
+        chip.CornerRadius(CornerRadiusHelper::FromUniformRadius(6));
+        chip.Padding(ThicknessHelper::FromLengths(10, 4, 10, 4));
+        std::string lbl = da.filename + " (" + BurnMail::UiCommon::FormatByteSize(da.bytes.size()) + ")  \xC3\x97";
+        chip.Content(box_value(Utf8ToW(lbl.c_str())));
+        ToolTipService::SetToolTip(chip, box_value(L"Click to remove attachment"));
+        chip.Click([this, idx = i](auto const&, auto const&) {
+            if (idx < compose_attachments_.size()) {
+                compose_attachments_.erase(compose_attachments_.begin() + static_cast<ptrdiff_t>(idx));
+                RebuildComposeAttachmentsUi();
+            }
+        });
+        ComposeAttachmentsPanel().Children().Append(chip);
+    }
 }
 
 void MainWindow::RenderCurrentHtml()
@@ -1667,6 +1788,8 @@ void MainWindow::ShowFullCompose(const std::wstring& to, const std::wstring& sub
     ComposeCcBox().Text(L"");
     ComposeSubjectBox().Text(subject);
     ComposeBodyBox().Text(L"");
+    compose_attachments_.clear();
+    RebuildComposeAttachmentsUi();
     ComposeModeSelector().SelectedItem(ComposeWriteTab());
     ComposeBodyBox().Visibility(Visibility::Visible);
     ComposePreviewScrollViewer().Visibility(Visibility::Collapsed);
@@ -1890,9 +2013,10 @@ void MainWindow::SendMailAsync(
     InlineReplySendBtn().IsEnabled(false);
 
     auto dq = DispatcherQueue();
-    std::thread([this, dq, from_account_id, to, cc, subject, body, in_reply_to, is_inline_reply, compile_markdown]() {
+    auto user_atts = is_inline_reply ? std::vector<BurnMail::UiCommon::DraftAttachment>{} : compose_attachments_;
+    std::thread([this, dq, from_account_id, to, cc, subject, body, in_reply_to, is_inline_reply, compile_markdown, user_atts = std::move(user_atts)]() {
         bm_compiled_markdown_t* compiled = nullptr;
-        std::vector<bm_attachment_input_t> inline_atts;
+        std::vector<bm_attachment_input_t> all_atts;
         if (compile_markdown) {
             bool is_typst = (body.rfind("#import", 0) == 0 || body.rfind("#include", 0) == 0 ||
                              body.rfind("#set ", 0) == 0 || body.rfind("#show ", 0) == 0 || body.rfind("// typst", 0) == 0);
@@ -1922,10 +2046,20 @@ void MainWindow::SendMailAsync(
                     att.data_len = a.data_len;
                     att.content_id = a.content_id;
                     att.is_inline = true;
-                    inline_atts.push_back(att);
+                    all_atts.push_back(att);
                 }
             }
             bm_error_free(merr);
+        }
+        for (const auto& ua : user_atts) {
+            bm_attachment_input_t att{};
+            att.filename   = ua.filename.c_str();
+            att.mime_type  = ua.mime_type.c_str();
+            att.data       = ua.bytes.empty() ? nullptr : ua.bytes.data();
+            att.data_len   = ua.bytes.size();
+            att.content_id = nullptr;
+            att.is_inline  = false;
+            all_atts.push_back(att);
         }
 
         bm_address_t to_addr{nullptr, to.c_str()};
@@ -1943,9 +2077,9 @@ void MainWindow::SendMailAsync(
         if (compiled && compiled->html) {
             draft.body_html = compiled->html;
         }
-        if (!inline_atts.empty()) {
-            draft.attachments = inline_atts.data();
-            draft.attachment_count = inline_atts.size();
+        if (!all_atts.empty()) {
+            draft.attachments = all_atts.data();
+            draft.attachment_count = all_atts.size();
         }
         if (!in_reply_to.empty()) {
             draft.in_reply_to = in_reply_to.c_str();
@@ -1964,7 +2098,11 @@ void MainWindow::SendMailAsync(
             if (st == BM_OK) {
                 SetStatus(L"Sent");
                 if (is_inline_reply) HideInlineReply();
-                else HideFullCompose();
+                else {
+                    compose_attachments_.clear();
+                    RebuildComposeAttachmentsUi();
+                    HideFullCompose();
+                }
                 ShowToast(L"Message Sent", L"Delivered via SMTP.", InfoBarSeverity::Success);
             } else {
                 SetStatus(L"Send failed");

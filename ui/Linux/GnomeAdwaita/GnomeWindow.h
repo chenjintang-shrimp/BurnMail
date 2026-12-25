@@ -2,6 +2,7 @@
 
 #include "CredentialStore.h"
 #include "GtkHtmlCanvas.h"
+#include "../../Common/AttachmentHelper.h"
 #include "../../Common/EditorLspController.h"
 #include "../../Common/OAuthVaultHelper.h"
 
@@ -86,6 +87,10 @@ private:
     void RebuildMessageList();
     void ShowMessage(const MessageItem& msg);
     void RenderReadHtml(const std::string& html, bool dark_surface);
+    void RebuildReadAttachmentsUi();
+    void DownloadAndSaveAttachment(const BurnMail::UiCommon::AttachmentItem& att);
+    void PickComposeAttachments();
+    void RebuildComposeAttachmentsUi();
     void RenderComposePreview();
     void ScheduleComposeLspSync();
     void TriggerComposeCompletion();
@@ -137,18 +142,23 @@ private:
     GtkWidget* read_subject_lbl_ = nullptr;
     GtkWidget* read_from_lbl_ = nullptr;
     GtkWidget* read_date_lbl_ = nullptr;
+    GtkWidget* read_att_scroll_ = nullptr;
+    GtkWidget* read_att_box_ = nullptr;
     GtkWidget* quick_reply_revealer_ = nullptr;
     GtkWidget* quick_reply_view_ = nullptr;
     GtkWidget* read_scroll_ = nullptr;
     std::unique_ptr<GtkHtmlCanvas> read_canvas_;
 
     // Compose view
+    GtkWidget* compose_attach_btn_ = nullptr;
     GtkWidget* compose_md_toggle_ = nullptr;
     GtkWidget* compose_write_btn_ = nullptr;
     GtkWidget* compose_preview_btn_ = nullptr;
     GtkWidget* compose_from_dropdown_ = nullptr;
     GtkWidget* compose_to_entry_ = nullptr;
     GtkWidget* compose_subject_entry_ = nullptr;
+    GtkWidget* compose_att_scroll_ = nullptr;
+    GtkWidget* compose_att_box_ = nullptr;
     GtkWidget* compose_stack_ = nullptr;
     GtkWidget* compose_text_view_ = nullptr;
     GtkWidget* compose_lsp_status_ = nullptr;
@@ -178,6 +188,8 @@ private:
     MessageItem current_msg_;
     std::string current_raw_html_;
     bool        current_is_plain_text_ = false;
+    std::vector<BurnMail::UiCommon::AttachmentItem>  active_attachments_;
+    std::vector<BurnMail::UiCommon::DraftAttachment> compose_attachments_;
     bool        sync_busy_ = false;
     bool        rebuilding_ui_ = false;
     guint       auto_refresh_timer_id_ = 0;

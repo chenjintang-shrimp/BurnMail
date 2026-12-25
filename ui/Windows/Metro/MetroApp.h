@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CredentialStore.h"
+#include "../../Common/AttachmentHelper.h"
 #include "../../Common/OAuthVaultHelper.h"
 #include "../Common/UiSwitcher.h"
 #include "../../Common/EditorLspController.h"
@@ -143,6 +144,8 @@ private:
     void ToggleMessageFlag(const MsgEntry& msg, uint32_t flag);
     void OpenCompose(bool open);
     void OpenInlineReply(bool open);
+    void DownloadAndSaveAttachment(const BurnMail::UiCommon::AttachmentItem& att);
+    void PickComposeAttachments();
     void UpdateComposePreview();
     void ScheduleComposeLspSync();
     void TriggerComposeCompletion();
@@ -301,6 +304,8 @@ private:
     std::string           active_html_;
     bool                  active_is_plain_ = false;
     std::string           active_plain_;
+    std::vector<BurnMail::UiCommon::AttachmentItem>  active_attachments_;
+    std::vector<BurnMail::UiCommon::DraftAttachment> compose_attachments_;
     MetroHtmlCanvas       html_canvas_;
     MetroHtmlCanvas       preview_canvas_;
 
@@ -317,10 +322,13 @@ private:
     D2D1_RECT_F             filter_rects_[3]{};
     D2D1_RECT_F             peek_bar_rect_{};
     D2D1_RECT_F             html_area_rect_{};
+    std::vector<std::pair<BurnMail::UiCommon::AttachmentItem, D2D1_RECT_F>> read_att_rects_;
     D2D1_RECT_F             inline_send_rect_{};
     D2D1_RECT_F             inline_discard_rect_{};
     D2D1_RECT_F             compose_send_rect_{};
     D2D1_RECT_F             compose_discard_rect_{};
+    D2D1_RECT_F             compose_attach_rect_{};
+    std::vector<D2D1_RECT_F> compose_att_rects_;
     D2D1_RECT_F             compose_md_rect_{};
     D2D1_RECT_F             compose_write_rect_{};
     D2D1_RECT_F             compose_preview_rect_{};

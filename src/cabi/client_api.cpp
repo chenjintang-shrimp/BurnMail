@@ -944,6 +944,13 @@ BURNMAIL_API bm_status_t BURNMAIL_CALL bm_fetch_attachment(
 		}
 		*out_bytes = nullptr;
 		*out_len   = 0;
+		ClientOpGuard guard(client);
+		if (!guard.acquired)
+		{
+			return bm::set_out_error(
+				out_error,
+				bm::Error::make(BM_ERR_CANCELLED, "Client is closing"));
+		}
 
 		auto acc = bm::get_account_with_fresh_token(client, account_id, cancel);
 		if (!acc) return bm::set_out_error(out_error, acc.error());
@@ -1084,6 +1091,13 @@ BURNMAIL_API bm_status_t BURNMAIL_CALL bm_send_message(
 			return bm::set_out_error(
 				out_error,
 				bm::Error::make(BM_ERR_INVALID_ARG, "Invalid arguments"));
+		}
+		ClientOpGuard guard(client);
+		if (!guard.acquired)
+		{
+			return bm::set_out_error(
+				out_error,
+				bm::Error::make(BM_ERR_CANCELLED, "Client is closing"));
 		}
 
 		auto acc = bm::get_account_with_fresh_token(client, account_id, cancel);

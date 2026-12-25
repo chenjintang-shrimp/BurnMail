@@ -5,6 +5,7 @@
 #include "CredentialStore.h"
 #include "../../Common/EditorLspController.h"
 #include "../../Common/OAuthVaultHelper.h"
+#include "../../Common/AttachmentHelper.h"
 
 #include <string>
 #include <unordered_map>
@@ -105,6 +106,10 @@ namespace winrt::BurnMailFluent2::implementation
         void RefreshMessageListUi();
         void LoadAndRenderMessage(const MsgEntry& msg);
         void RenderCurrentHtml();
+        void RebuildReadAttachmentsUi();
+        void DownloadAndSaveAttachment(const BurnMail::UiCommon::AttachmentItem& att);
+        void PickComposeAttachments();
+        void RebuildComposeAttachmentsUi();
         void PlayEntranceAnimation(winrt::Microsoft::UI::Xaml::UIElement const& target, winrt::Microsoft::UI::Xaml::Media::CompositeTransform const& transform);
         void UpdateActionToolbarState();
         void UpdateTitleBarPassthroughRegions();
@@ -163,6 +168,8 @@ namespace winrt::BurnMailFluent2::implementation
         std::string current_html_;
         bool current_is_plain_ = false;
         std::string current_plain_text_;
+        std::vector<BurnMail::UiCommon::AttachmentItem>  active_attachments_;
+        std::vector<BurnMail::UiCommon::DraftAttachment> compose_attachments_;
         BurnMail::Fluent2::HtmlRendererD2D html_renderer_;
         BurnMail::Fluent2::HtmlRendererD2D compose_preview_renderer_;
         BurnMail::UiCommon::EditorLspController lsp_;

@@ -512,6 +512,14 @@ void GnomeWindow::BuildUi() {
     gtk_box_append(GTK_BOX(header_card), meta_col);
     gtk_box_append(GTK_BOX(read_box), header_card);
 
+    // Received Attachments Strip (click pill to Save As & download)
+    read_att_scroll_ = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(read_att_scroll_), GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
+    gtk_widget_set_visible(read_att_scroll_, FALSE);
+    read_att_box_ = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(read_att_scroll_), read_att_box_);
+    gtk_box_append(GTK_BOX(read_box), read_att_scroll_);
+
     // Inline quick reply revealer
     quick_reply_revealer_ = gtk_revealer_new();
     gtk_revealer_set_transition_type(GTK_REVEALER(quick_reply_revealer_), GTK_REVEALER_TRANSITION_TYPE_SLIDE_DOWN);
@@ -608,6 +616,13 @@ void GnomeWindow::BuildUi() {
     }), this);
     gtk_box_append(GTK_BOX(compose_bar), discard_btn);
 
+    compose_attach_btn_ = gtk_button_new_with_label("Attach");
+    gtk_widget_set_tooltip_text(compose_attach_btn_, "Attach files to this message");
+    g_signal_connect_swapped(compose_attach_btn_, "clicked", G_CALLBACK(+[](GnomeWindow* w) {
+        w->PickComposeAttachments();
+    }), this);
+    gtk_box_append(GTK_BOX(compose_bar), compose_attach_btn_);
+
     GtkWidget* spacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_widget_set_hexpand(spacer, TRUE);
     gtk_box_append(GTK_BOX(compose_bar), spacer);
@@ -673,6 +688,14 @@ void GnomeWindow::BuildUi() {
     gtk_list_box_append(GTK_LIST_BOX(fields_list), compose_subject_entry_);
 
     gtk_box_append(GTK_BOX(compose_box), fields_list);
+
+    // Compose Attachments Strip (click pill to remove)
+    compose_att_scroll_ = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(compose_att_scroll_), GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
+    gtk_widget_set_visible(compose_att_scroll_, FALSE);
+    compose_att_box_ = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(compose_att_scroll_), compose_att_box_);
+    gtk_box_append(GTK_BOX(compose_box), compose_att_scroll_);
 
     compose_stack_ = gtk_stack_new();
     gtk_stack_set_transition_type(GTK_STACK(compose_stack_), GTK_STACK_TRANSITION_TYPE_CROSSFADE);
@@ -1262,6 +1285,8 @@ void GnomeWindow::ShowMessage(const MessageItem& msg) {
     }
 
     read_canvas_->ClearInlineAssets();
+    active_attachments_.clear();
+    RebuildReadAttachmentsUi();
 
     RenderReadHtml(WrapPlainTextAsHtml("Loading message...", IsDarkActive()), IsDarkActive());
 
@@ -1278,6 +1303,7 @@ void GnomeWindow::ShowMessage(const MessageItem& msg) {
         std::string html;
         bool is_plain = false;
         std::vector<std::pair<std::string, std::string>> inline_parts;
+        std::vector<BurnMail::UiCommon::AttachmentItem> visible_atts;
         if (st == BM_OK && detail) {
             if (detail->body_html && detail->body_html[0]) {
                 html = detail->body_html;
@@ -1295,6 +1321,7 @@ void GnomeWindow::ShowMessage(const MessageItem& msg) {
                     inline_parts.emplace_back(att.part_id, att.content_id);
                 }
             }
+            visible_atts = BurnMail::UiCommon::ExtractVisibleAttachments(detail);
             bm_message_detail_free(detail);
         } else {
             html = std::string("Failed to load message: ") + (err && err->message ? err->message : "unknown error");
@@ -1307,10 +1334,12 @@ void GnomeWindow::ShowMessage(const MessageItem& msg) {
             assets = BurnMail::UiCommon::FetchInlineCidAttachments(cli, acc_id, folder_id, uid, inline_parts);
         }
 
-        PostUi([this, acc_id, uid, html = std::move(html), is_plain, assets = std::move(assets)]() mutable {
+        PostUi([this, acc_id, uid, html = std::move(html), is_plain, assets = std::move(assets), visible_atts = std::move(visible_atts)]() mutable {
             if (!has_current_msg_ || current_msg_.uid != uid || current_msg_.account_id != acc_id) return;
             current_is_plain_text_ = is_plain;
             current_raw_html_ = html;
+            active_attachments_ = std::move(visible_atts);
+            RebuildReadAttachmentsUi();
             if (!assets.empty()) {
                 read_canvas_->SetInlineAssets(std::move(assets));
             }
@@ -1328,6 +1357,197 @@ void GnomeWindow::RenderReadHtml(const std::string& html, bool dark_surface) {
     int w = gtk_widget_get_width(read_scroll_);
     float vw = w > 240 ? static_cast<float>(w - 20) : 640.0f;
     read_canvas_->LoadHtml(html, vw);
+}
+
+void GnomeWindow::RebuildReadAttachmentsUi() {
+    if (!read_att_scroll_ || !read_att_box_) return;
+    while (GtkWidget* ch = gtk_widget_get_first_child(read_att_box_)) {
+        gtk_box_remove(GTK_BOX(read_att_box_), ch);
+    }
+    if (active_attachments_.empty()) {
+        gtk_widget_set_visible(read_att_scroll_, FALSE);
+        return;
+    }
+    for (const auto& att : active_attachments_) {
+        std::string lbl = att.filename + " (" + BurnMail::UiCommon::FormatByteSize(att.size_bytes) + ")";
+        GtkWidget* btn = gtk_button_new_with_label(lbl.c_str());
+        gtk_widget_add_css_class(btn, "pill");
+        gtk_widget_set_tooltip_text(btn, "Click to download and save attachment");
+        struct ReadAttClickCtx {
+            GnomeWindow* self;
+            BurnMail::UiCommon::AttachmentItem att;
+        };
+        auto* payload = new ReadAttClickCtx{ this, att };
+        g_signal_connect_data(
+            btn, "clicked",
+            G_CALLBACK(+[](GtkButton*, gpointer ud) {
+                auto* p = static_cast<ReadAttClickCtx*>(ud);
+                p->self->DownloadAndSaveAttachment(p->att);
+            }),
+            payload,
+            +[](gpointer ud, GClosure*) {
+                delete static_cast<ReadAttClickCtx*>(ud);
+            },
+            static_cast<GConnectFlags>(0)
+        );
+        gtk_box_append(GTK_BOX(read_att_box_), btn);
+    }
+    gtk_widget_set_visible(read_att_scroll_, TRUE);
+}
+
+void GnomeWindow::DownloadAndSaveAttachment(const BurnMail::UiCommon::AttachmentItem& att) {
+    if (!client_ || !has_current_msg_) return;
+    struct SaveCtx {
+        GnomeWindow* self;
+        std::shared_ptr<std::atomic<bool>> alive;
+        MessageItem msg;
+        BurnMail::UiCommon::AttachmentItem att;
+    };
+    auto* ctx = new SaveCtx{ this, alive_, current_msg_, att };
+    GtkFileDialog* dlg = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(dlg, "Save Attachment As");
+    std::string suggested = BurnMail::UiCommon::SanitizeAttachmentFilename(att.filename);
+    gtk_file_dialog_set_initial_name(dlg, suggested.c_str());
+    gtk_file_dialog_save(
+        dlg, GTK_WINDOW(window_), nullptr,
+        +[](GObject* src, GAsyncResult* res, gpointer ud) {
+            std::unique_ptr<SaveCtx> c(static_cast<SaveCtx*>(ud));
+            GError* gerr = nullptr;
+            GFile* file = gtk_file_dialog_save_finish(GTK_FILE_DIALOG(src), res, &gerr);
+            g_clear_error(&gerr);
+            if (!file) return;
+            char* path_c = g_file_get_path(file);
+            std::string dest = path_c ? path_c : "";
+            g_free(path_c);
+            g_object_unref(file);
+            if (dest.empty() || !c->alive->load(std::memory_order_acquire)) return;
+
+            GnomeWindow* self = c->self;
+            bm_client_t* cli = self->client_;
+            if (!cli) return;
+            self->ShowToast("Downloading " + c->att.filename + "...");
+            auto alive = c->alive;
+            MessageItem msg = std::move(c->msg);
+            BurnMail::UiCommon::AttachmentItem att_item = std::move(c->att);
+
+            std::thread([self, alive, cli, msg = std::move(msg), att_item = std::move(att_item), dest = std::move(dest)]() {
+                uint8_t* bytes = nullptr;
+                size_t len = 0;
+                bm_error_t* err = nullptr;
+                bm_status_t st = bm_fetch_attachment(cli, msg.account_id.c_str(), msg.folder_id.c_str(),
+                                                     msg.uid.c_str(), att_item.part_id.c_str(), nullptr, &bytes, &len, &err);
+                std::string err_msg;
+                bool ok = false;
+                if (st == BM_OK) {
+                    ok = BurnMail::UiCommon::WriteBytesToFile(dest, bytes, len, err_msg);
+                } else {
+                    err_msg = (err && err->message) ? err->message : "Failed to download attachment.";
+                }
+                bm_bytes_free(bytes);
+                bm_error_free(err);
+                if (!alive->load(std::memory_order_acquire)) return;
+                self->PostUi([self, ok, filename = att_item.filename, err_msg]() {
+                    if (ok) self->ShowToast("Saved attachment: " + filename);
+                    else    self->ShowToast("Download failed: " + err_msg);
+                });
+            }).detach();
+        },
+        ctx
+    );
+    g_object_unref(dlg);
+}
+
+void GnomeWindow::PickComposeAttachments() {
+    struct PickCtx {
+        GnomeWindow* self;
+        std::shared_ptr<std::atomic<bool>> alive;
+    };
+    auto* ctx = new PickCtx{ this, alive_ };
+    GtkFileDialog* dlg = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(dlg, "Attach Files");
+    gtk_file_dialog_open_multiple(
+        dlg, GTK_WINDOW(window_), nullptr,
+        +[](GObject* src, GAsyncResult* res, gpointer ud) {
+            std::unique_ptr<PickCtx> c(static_cast<PickCtx*>(ud));
+            GError* gerr = nullptr;
+            GListModel* files = gtk_file_dialog_open_multiple_finish(GTK_FILE_DIALOG(src), res, &gerr);
+            g_clear_error(&gerr);
+            if (!files) return;
+            if (!c->alive->load(std::memory_order_acquire)) {
+                g_object_unref(files);
+                return;
+            }
+            guint n = g_list_model_get_n_items(files);
+            std::string last_err;
+            int added = 0;
+            for (guint i = 0; i < n; ++i) {
+                GFile* f = G_FILE(g_list_model_get_item(files, i));
+                if (!f) continue;
+                char* path_c = g_file_get_path(f);
+                if (path_c) {
+                    BurnMail::UiCommon::DraftAttachment da;
+                    if (BurnMail::UiCommon::ReadFileToDraftAttachment(path_c, da, last_err)) {
+                        c->self->compose_attachments_.push_back(std::move(da));
+                        ++added;
+                    }
+                    g_free(path_c);
+                }
+                g_object_unref(f);
+            }
+            g_object_unref(files);
+            if (added > 0) c->self->RebuildComposeAttachmentsUi();
+            if (!last_err.empty()) c->self->ShowToast("Attachment warning: " + last_err);
+        },
+        ctx
+    );
+    g_object_unref(dlg);
+}
+
+void GnomeWindow::RebuildComposeAttachmentsUi() {
+    if (!compose_att_scroll_ || !compose_att_box_) return;
+    while (GtkWidget* ch = gtk_widget_get_first_child(compose_att_box_)) {
+        gtk_box_remove(GTK_BOX(compose_att_box_), ch);
+    }
+    if (compose_attach_btn_) {
+        std::string lbl = compose_attachments_.empty()
+            ? "Attach"
+            : ("Attach (" + std::to_string(compose_attachments_.size()) + ")");
+        gtk_button_set_label(GTK_BUTTON(compose_attach_btn_), lbl.c_str());
+    }
+    if (compose_attachments_.empty()) {
+        gtk_widget_set_visible(compose_att_scroll_, FALSE);
+        return;
+    }
+    for (size_t i = 0; i < compose_attachments_.size(); ++i) {
+        const auto& att = compose_attachments_[i];
+        std::string lbl = att.filename + " (" + BurnMail::UiCommon::FormatByteSize(att.bytes.size()) + ")  ×";
+        GtkWidget* btn = gtk_button_new_with_label(lbl.c_str());
+        gtk_widget_add_css_class(btn, "pill");
+        gtk_widget_set_tooltip_text(btn, "Click to remove attachment");
+        struct CompAttClickCtx {
+            GnomeWindow* self;
+            size_t idx;
+        };
+        auto* payload = new CompAttClickCtx{ this, i };
+        g_signal_connect_data(
+            btn, "clicked",
+            G_CALLBACK(+[](GtkButton*, gpointer ud) {
+                auto* p = static_cast<CompAttClickCtx*>(ud);
+                if (p->idx < p->self->compose_attachments_.size()) {
+                    p->self->compose_attachments_.erase(
+                        p->self->compose_attachments_.begin() + static_cast<ptrdiff_t>(p->idx));
+                    p->self->RebuildComposeAttachmentsUi();
+                }
+            }),
+            payload,
+            +[](gpointer ud, GClosure*) {
+                delete static_cast<CompAttClickCtx*>(ud);
+            },
+            static_cast<GConnectFlags>(0)
+        );
+        gtk_box_append(GTK_BOX(compose_att_box_), btn);
+    }
+    gtk_widget_set_visible(compose_att_scroll_, TRUE);
 }
 
 void GnomeWindow::RenderComposePreview() {
@@ -1601,6 +1821,8 @@ void GnomeWindow::OpenCompose(const std::string& to, const std::string& subject,
     gtk_editable_set_text(GTK_EDITABLE(compose_subject_entry_), subject.c_str());
     GtkTextBuffer* buf = gtk_text_view_get_buffer(GTK_TEXT_VIEW(compose_text_view_));
     gtk_text_buffer_set_text(buf, "", 0);
+    compose_attachments_.clear();
+    RebuildComposeAttachmentsUi();
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(compose_write_btn_), TRUE);
     gtk_stack_set_visible_child_name(GTK_STACK(compose_stack_), "write");
     gtk_stack_set_visible_child_name(GTK_STACK(detail_stack_), "compose");
@@ -1878,7 +2100,8 @@ void GnomeWindow::SendComposedMail() {
     std::string reply_id = compose_in_reply_to_;
 
     bm_client_t* cli = client_;
-    std::thread([this, cli, acc_id, to, subject, body, fmt, reply_id]() {
+    auto user_atts = compose_attachments_;
+    std::thread([this, cli, acc_id, to, subject, body, fmt, reply_id, user_atts = std::move(user_atts)]() {
         MathRenderConfig math_cfg{ false, 15.0f };
         bm_compiled_markdown_t* md_res = nullptr;
         bm_error_t* err = nullptr;
@@ -1898,7 +2121,7 @@ void GnomeWindow::SendComposedMail() {
             bm_error_free(err); err = nullptr;
         }
 
-        std::vector<bm_attachment_input_t> inline_atts;
+        std::vector<bm_attachment_input_t> all_atts;
         if (md_res) {
             for (size_t i = 0; i < md_res->inline_asset_count; ++i) {
                 const auto& a = md_res->inline_assets[i];
@@ -1909,8 +2132,18 @@ void GnomeWindow::SendComposedMail() {
                 att.data_len   = a.data_len;
                 att.content_id = a.content_id;
                 att.is_inline  = true;
-                inline_atts.push_back(att);
+                all_atts.push_back(att);
             }
+        }
+        for (const auto& ua : user_atts) {
+            bm_attachment_input_t att{};
+            att.filename   = ua.filename.c_str();
+            att.mime_type  = ua.mime_type.c_str();
+            att.data       = ua.bytes.empty() ? nullptr : ua.bytes.data();
+            att.data_len   = ua.bytes.size();
+            att.content_id = nullptr;
+            att.is_inline  = false;
+            all_atts.push_back(att);
         }
 
         bm_address_t to_addr{ nullptr, to.c_str() };
@@ -1923,8 +2156,8 @@ void GnomeWindow::SendComposedMail() {
         draft.body_html = (md_res && md_res->html) ? md_res->html : nullptr;
         draft.in_reply_to = reply_id.empty() ? nullptr : reply_id.c_str();
         draft.references = draft.in_reply_to;
-        draft.attachments = inline_atts.empty() ? nullptr : inline_atts.data();
-        draft.attachment_count = inline_atts.size();
+        draft.attachments = all_atts.empty() ? nullptr : all_atts.data();
+        draft.attachment_count = all_atts.size();
 
         std::string err_msg;
         if (bm_send_message(cli, acc_id.c_str(), &draft, nullptr, &err) != BM_OK) {
@@ -1935,6 +2168,8 @@ void GnomeWindow::SendComposedMail() {
 
         PostUi([this, err_msg]() {
             if (err_msg.empty()) {
+                compose_attachments_.clear();
+                RebuildComposeAttachmentsUi();
                 gtk_stack_set_visible_child_name(GTK_STACK(detail_stack_), has_current_msg_ ? "read" : "empty");
                 UpdateActionStates();
                 ShowToast("Message sent");

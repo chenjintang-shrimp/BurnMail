@@ -397,12 +397,13 @@ constexpr wchar_t kMainXamlPart2b[] = LR"XAML(
         <RowDefinition Height="Auto"/>
         <RowDefinition Height="Auto"/>
         <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
         <RowDefinition Height="*"/>
       </Grid.RowDefinitions>
 
       <TextBlock x:Name="ReadSubjectTb" Grid.Row="0" FontSize="22" FontWeight="SemiLight" TextWrapping="Wrap" Margin="0,0,0,12"/>
 
-      <Grid Grid.Row="1" Margin="0,0,0,14">
+      <Grid Grid.Row="1" Margin="0,0,0,10">
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width="Auto"/>
           <ColumnDefinition Width="*"/>
@@ -419,8 +420,13 @@ constexpr wchar_t kMainXamlPart2b[] = LR"XAML(
         <TextBlock x:Name="ReadDateTb" Grid.Column="2" FontSize="12" Opacity="0.65" VerticalAlignment="Top" Margin="12,2,0,0"/>
       </Grid>
 
+      <ScrollViewer x:Name="ReadAttBar" Grid.Row="2" Visibility="Collapsed" Margin="0,0,0,10"
+                    HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+        <StackPanel x:Name="ReadAttPanel" Orientation="Horizontal" Spacing="6"/>
+      </ScrollViewer>
+
       <!-- Collapsible Inline Quick Reply Card -->
-      <Border x:Name="InlineReplyCard" Grid.Row="2" Visibility="Collapsed"
+      <Border x:Name="InlineReplyCard" Grid.Row="3" Visibility="Collapsed"
               BorderThickness="1" BorderBrush="#33808080" Padding="14,12" Margin="0,0,0,14" CornerRadius="0">
         <StackPanel Spacing="8">
           <Grid>
@@ -436,7 +442,7 @@ constexpr wchar_t kMainXamlPart2b[] = LR"XAML(
       </Border>
 
       <!-- Direct2D litehtml Rendered Body -->
-      <Border Grid.Row="3" BorderThickness="1" BorderBrush="#1F808080" Background="White">
+      <Border Grid.Row="4" BorderThickness="1" BorderBrush="#1F808080" Background="White">
         <ScrollViewer x:Name="BodyScroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
           <Image x:Name="BodyImage" Stretch="None" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="14,12,14,16"/>
         </ScrollViewer>
@@ -450,6 +456,7 @@ constexpr wchar_t kMainXamlPart2b[] = LR"XAML(
         <RowDefinition Height="Auto"/>
         <RowDefinition Height="Auto"/>
         <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
         <RowDefinition Height="*"/>
       </Grid.RowDefinitions>
 
@@ -457,6 +464,7 @@ constexpr wchar_t kMainXamlPart2b[] = LR"XAML(
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="6">
           <Button x:Name="BtnCompSend" Content="Send" Height="32" Padding="18,0" Foreground="White" BorderThickness="0" CornerRadius="0"/>
           <Button x:Name="BtnCompDiscard" Content="Discard" Height="32" Padding="14,0" Background="Transparent" BorderThickness="1" CornerRadius="0"/>
+          <Button x:Name="BtnCompAttach" Content="Attach" Height="32" Padding="14,0" Background="Transparent" BorderThickness="1" CornerRadius="0"/>
           <Button x:Name="BtnCompMd" Content="Markdown: On" Height="32" Padding="12,0" Background="Transparent" BorderThickness="1" CornerRadius="0"/>
           <Button x:Name="BtnCompWrite" Content="Write" Height="32" Padding="12,0" Background="Transparent" BorderThickness="1" CornerRadius="0"/>
           <Button x:Name="BtnCompPreview" Content="Preview" Height="32" Padding="12,0" Background="Transparent" BorderThickness="1" CornerRadius="0"/>
@@ -481,10 +489,15 @@ constexpr wchar_t kMainXamlPart2b[] = LR"XAML(
         <TextBox x:Name="TbCompTo" Grid.Column="1" PlaceholderText="recipient@example.com" CornerRadius="0"/>
       </Grid>
 
-      <TextBox x:Name="TbCompSubj" Grid.Row="3" Margin="20,4,20,10" PlaceholderText="Add a subject"
+      <TextBox x:Name="TbCompSubj" Grid.Row="3" Margin="20,4,20,8" PlaceholderText="Add a subject"
                FontSize="17" FontWeight="SemiLight" CornerRadius="0"/>
 
-      <Grid Grid.Row="4" Margin="20,0,20,16">
+      <ScrollViewer x:Name="CompAttBar" Grid.Row="4" Visibility="Collapsed" Margin="20,0,20,8"
+                    HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+        <StackPanel x:Name="CompAttPanel" Orientation="Horizontal" Spacing="6"/>
+      </ScrollViewer>
+
+      <Grid Grid.Row="5" Margin="20,0,20,16">
         <TextBox x:Name="TbCompBody" AcceptsReturn="True" TextWrapping="Wrap" VerticalAlignment="Stretch"
                  PlaceholderText="Write your message (GFM Markdown &amp; LaTeX supported · Ctrl+Enter to send)"
                  FontSize="14" CornerRadius="0" ScrollViewer.VerticalScrollBarVisibility="Auto"/>
@@ -891,6 +904,8 @@ bool Fluent1App::BuildXamlTree() {
     read_sender_tb_       = find(L"ReadSenderTb").as<TextBlock>();
     read_email_tb_        = find(L"ReadEmailTb").as<TextBlock>();
     read_date_tb_         = find(L"ReadDateTb").as<TextBlock>();
+    read_att_bar_         = find(L"ReadAttBar").as<ScrollViewer>();
+    read_att_panel_       = find(L"ReadAttPanel").as<StackPanel>();
     inline_reply_card_    = find(L"InlineReplyCard").as<Border>();
     inline_reply_lbl_     = find(L"InlineReplyLbl").as<TextBlock>();
     tb_inline_reply_      = find(L"TbInlineReply").as<TextBox>();
@@ -902,12 +917,15 @@ bool Fluent1App::BuildXamlTree() {
     compose_grid_         = find(L"ComposeGrid").as<Grid>();
     btn_comp_send_        = find(L"BtnCompSend").as<Button>();
     btn_comp_discard_     = find(L"BtnCompDiscard").as<Button>();
+    btn_comp_attach_      = find(L"BtnCompAttach").as<Button>();
     btn_comp_md_          = find(L"BtnCompMd").as<Button>();
     btn_comp_write_       = find(L"BtnCompWrite").as<Button>();
     btn_comp_preview_     = find(L"BtnCompPreview").as<Button>();
     cb_comp_from_         = find(L"CbCompFrom").as<ComboBox>();
     tb_comp_to_           = find(L"TbCompTo").as<TextBox>();
     tb_comp_subj_         = find(L"TbCompSubj").as<TextBox>();
+    comp_att_bar_         = find(L"CompAttBar").as<ScrollViewer>();
+    comp_att_panel_       = find(L"CompAttPanel").as<StackPanel>();
     tb_comp_body_         = find(L"TbCompBody").as<TextBox>();
     preview_scroller_     = find(L"PreviewScroller").as<ScrollViewer>();
     preview_image_        = find(L"PreviewImage").as<Image>();
@@ -945,7 +963,7 @@ bool Fluent1App::BuildXamlTree() {
                                  btn_min_, btn_max_, btn_list_sync_,
                                  btn_filter_all_, btn_filter_unread_, btn_filter_flagged_,
                                  btn_act_reply_, btn_act_read_, btn_act_flag_, btn_act_sync_,
-                                 btn_inline_discard_, btn_comp_discard_, btn_comp_md_,
+                                 btn_inline_discard_, btn_comp_discard_, btn_comp_attach_, btn_comp_md_,
                                  btn_comp_write_, btn_comp_preview_, btn_settings_close_ }) {
             if (b) b.Style(reveal);
         }
@@ -1255,6 +1273,7 @@ void Fluent1App::WireEvents() {
     // Compose view buttons
     tb_comp_body_.TextChanged([this](auto const&, auto const&) { ScheduleComposeLspSync(); });
     btn_comp_discard_.Click([this](auto const&, auto const&) { OpenCompose(false); });
+    btn_comp_attach_.Click([this](auto const&, auto const&) { PickComposeAttachments(); });
     btn_comp_md_.Click([this](auto const&, auto const&) {
         compose_markdown_ = !compose_markdown_;
         btn_comp_md_.Content(box_value(compose_markdown_ ? L"Markdown: On" : L"Markdown: Off"));
@@ -2268,6 +2287,8 @@ void Fluent1App::LoadAndShowMessage(const MsgEntry& msg) {
         active_html_.clear();
     }
     html_renderer_.ClearInlineAssets();
+    active_attachments_ = BurnMail::UiCommon::ExtractVisibleAttachments(detail);
+    RebuildReadAttachmentsUi();
     std::vector<std::pair<std::string, std::string>> inline_parts;
     for (size_t i = 0; i < detail->attachment_count; ++i) {
         const auto& att = detail->attachments[i];
@@ -2329,6 +2350,115 @@ void Fluent1App::RenderActiveBody() {
     }
 }
 
+void Fluent1App::RebuildReadAttachmentsUi() {
+    read_att_panel_.Children().Clear();
+    if (active_attachments_.empty()) {
+        read_att_bar_.Visibility(Visibility::Collapsed);
+        return;
+    }
+    read_att_bar_.Visibility(Visibility::Visible);
+    auto reveal = LookupStyle(L"ButtonRevealStyle");
+    for (const auto& att : active_attachments_) {
+        Button chip;
+        chip.Height(30);
+        chip.Padding(Thickness{ 10, 0, 10, 0 });
+        chip.CornerRadius(CornerRadius{ 0, 0, 0, 0 });
+        chip.BorderThickness(Thickness{ 1, 1, 1, 1 });
+        if (reveal) chip.Style(reveal);
+        std::string lbl = att.filename + " (" + BurnMail::UiCommon::FormatByteSize(att.size_bytes) + ")";
+        chip.Content(box_value(Utf8ToW(lbl.c_str())));
+        ToolTipService::SetToolTip(chip, box_value(L"Click to download and save"));
+        auto att_copy = att;
+        chip.Click([this, att_copy](auto const&, auto const&) {
+            DownloadAndSaveAttachment(att_copy);
+        });
+        read_att_panel_.Children().Append(chip);
+    }
+}
+
+void Fluent1App::DownloadAndSaveAttachment(const BurnMail::UiCommon::AttachmentItem& att) {
+    if (!client_ || !has_active_msg_) return;
+    std::string dest = BurnMail::UiCommon::PickSaveAttachmentPathWin(hwnd_, att.filename);
+    if (dest.empty()) return;
+
+    status_sub_tb_.Text(L"Downloading " + Utf8ToW(att.filename.c_str()) + L"...");
+    auto alive = alive_;
+    bm_client_t* cli = client_;
+    MsgEntry msg = active_msg_;
+    std::thread([this, alive, cli, msg, att, dest]() {
+        uint8_t* bytes = nullptr;
+        size_t len = 0;
+        bm_error_t* err = nullptr;
+        bm_status_t st = bm_fetch_attachment(
+            cli, msg.account_id.c_str(), msg.folder_id.c_str(), msg.uid.c_str(),
+            att.part_id.c_str(), nullptr, &bytes, &len, &err);
+        std::string err_msg;
+        bool ok = false;
+        if (st == BM_OK) {
+            ok = BurnMail::UiCommon::WriteBytesToFile(dest, bytes, len, err_msg);
+        } else {
+            err_msg = (err && err->message) ? err->message : "Attachment download failed";
+        }
+        if (bytes) bm_bytes_free(bytes);
+        bm_error_free(err);
+        if (!alive->load(std::memory_order_acquire)) return;
+        PostUiTask([this, alive, ok, att, err_msg]() {
+            if (!alive->load(std::memory_order_acquire)) return;
+            if (ok) {
+                status_sub_tb_.Text(L"Attachment saved");
+                ShowToast(L"Attachment Saved", Utf8ToW(att.filename.c_str()));
+            } else {
+                status_sub_tb_.Text(L"Download failed");
+                ShowToast(L"Attachment Error", Utf8ToW(err_msg.c_str()));
+            }
+        });
+    }).detach();
+}
+
+void Fluent1App::PickComposeAttachments() {
+    auto paths = BurnMail::UiCommon::PickFilesToAttachWin(hwnd_);
+    if (paths.empty()) return;
+    for (const auto& p : paths) {
+        BurnMail::UiCommon::DraftAttachment da;
+        std::string err;
+        if (BurnMail::UiCommon::ReadFileToDraftAttachment(p, da, err)) {
+            compose_attachments_.push_back(std::move(da));
+        } else {
+            ShowToast(L"Cannot Attach File", Utf8ToW(err.c_str()));
+        }
+    }
+    RebuildComposeAttachmentsUi();
+}
+
+void Fluent1App::RebuildComposeAttachmentsUi() {
+    comp_att_panel_.Children().Clear();
+    if (compose_attachments_.empty()) {
+        comp_att_bar_.Visibility(Visibility::Collapsed);
+        return;
+    }
+    comp_att_bar_.Visibility(Visibility::Visible);
+    auto reveal = LookupStyle(L"ButtonRevealStyle");
+    for (size_t i = 0; i < compose_attachments_.size(); ++i) {
+        const auto& da = compose_attachments_[i];
+        Button chip;
+        chip.Height(28);
+        chip.Padding(Thickness{ 10, 0, 10, 0 });
+        chip.CornerRadius(CornerRadius{ 0, 0, 0, 0 });
+        chip.BorderThickness(Thickness{ 1, 1, 1, 1 });
+        if (reveal) chip.Style(reveal);
+        std::string lbl = da.filename + " (" + BurnMail::UiCommon::FormatByteSize(da.bytes.size()) + ")  \xC3\x97";
+        chip.Content(box_value(Utf8ToW(lbl.c_str())));
+        ToolTipService::SetToolTip(chip, box_value(L"Click to remove attachment"));
+        chip.Click([this, idx = i](auto const&, auto const&) {
+            if (idx < compose_attachments_.size()) {
+                compose_attachments_.erase(compose_attachments_.begin() + static_cast<ptrdiff_t>(idx));
+                RebuildComposeAttachmentsUi();
+            }
+        });
+        comp_att_panel_.Children().Append(chip);
+    }
+}
+
 void Fluent1App::UpdateActionBarState() {
     btn_act_reply_.IsEnabled(has_active_msg_);
     btn_act_read_.IsEnabled(has_active_msg_);
@@ -2374,6 +2504,8 @@ void Fluent1App::OpenCompose(bool open) {
         tb_comp_to_.Text(L"");
         tb_comp_subj_.Text(L"");
         tb_comp_body_.Text(L"");
+        compose_attachments_.clear();
+        RebuildComposeAttachmentsUi();
         tb_comp_body_.Visibility(Visibility::Visible);
         root_grid_.FindName(L"PreviewBorder").as<Border>().Visibility(Visibility::Collapsed);
         tb_comp_to_.Focus(FocusState::Programmatic);
@@ -2521,9 +2653,10 @@ void Fluent1App::SendMailAsync(
     status_sub_tb_.Text(L"Sending...");
     btn_comp_send_.Content(box_value(L"Sending..."));
 
-    std::thread([this, from_account_id, to, subject, body, in_reply_to, is_inline, compile_markdown]() {
+    auto user_atts = is_inline ? std::vector<BurnMail::UiCommon::DraftAttachment>{} : compose_attachments_;
+    std::thread([this, from_account_id, to, subject, body, in_reply_to, is_inline, compile_markdown, user_atts = std::move(user_atts)]() {
         bm_compiled_markdown_t* compiled = nullptr;
-        std::vector<bm_attachment_input_t> inline_atts;
+        std::vector<bm_attachment_input_t> all_atts;
         if (compile_markdown) {
             bool is_typst = (body.rfind("#import", 0) == 0 || body.rfind("#include", 0) == 0 ||
                              body.rfind("#set ", 0) == 0 || body.rfind("#show ", 0) == 0 || body.rfind("// typst", 0) == 0);
@@ -2546,10 +2679,20 @@ void Fluent1App::SendMailAsync(
             if (cst == BM_OK && compiled) {
                 for (size_t i = 0; i < compiled->inline_asset_count; ++i) {
                     const auto& a = compiled->inline_assets[i];
-                    inline_atts.push_back({ a.filename, a.mime_type, a.data, a.data_len, a.content_id, true });
+                    all_atts.push_back({ a.filename, a.mime_type, a.data, a.data_len, a.content_id, true });
                 }
             }
             bm_error_free(merr);
+        }
+        for (const auto& ua : user_atts) {
+            all_atts.push_back({
+                ua.filename.c_str(),
+                ua.mime_type.c_str(),
+                ua.bytes.empty() ? nullptr : ua.bytes.data(),
+                ua.bytes.size(),
+                nullptr,
+                false
+            });
         }
 
         bm_address_t to_addr{ nullptr, to.c_str() };
@@ -2560,7 +2703,7 @@ void Fluent1App::SendMailAsync(
         draft.subject     = subject.c_str();
         draft.body_plain  = (compiled && compiled->plain_text) ? compiled->plain_text : body.c_str();
         if (compiled && compiled->html) draft.body_html = compiled->html;
-        if (!inline_atts.empty()) { draft.attachments = inline_atts.data(); draft.attachment_count = inline_atts.size(); }
+        if (!all_atts.empty()) { draft.attachments = all_atts.data(); draft.attachment_count = all_atts.size(); }
         if (!in_reply_to.empty()) { draft.in_reply_to = in_reply_to.c_str(); draft.references = in_reply_to.c_str(); }
 
         bm_error_t* err = nullptr;
@@ -2574,7 +2717,12 @@ void Fluent1App::SendMailAsync(
             btn_comp_send_.Content(box_value(L"Send"));
             if (st == BM_OK) {
                 status_sub_tb_.Text(L"Sent");
-                if (is_inline) OpenInlineReply(false); else OpenCompose(false);
+                if (is_inline) OpenInlineReply(false);
+                else {
+                    compose_attachments_.clear();
+                    RebuildComposeAttachmentsUi();
+                    OpenCompose(false);
+                }
                 ShowToast(L"Message Sent", L"Delivered via SMTP.");
             } else {
                 status_sub_tb_.Text(L"Send failed");

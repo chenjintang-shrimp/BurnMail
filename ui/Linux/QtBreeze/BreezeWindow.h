@@ -3,6 +3,7 @@
 #include "BreezeTheme.h"
 #include "CredentialStore.h"
 #include "QtHtmlWidget.h"
+#include "../../Common/AttachmentHelper.h"
 #include "../../Common/EditorLspController.h"
 #include "../../Common/OAuthVaultHelper.h"
 
@@ -10,6 +11,7 @@
 
 #include <QComboBox>
 #include <QFrame>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -96,6 +98,10 @@ private:
 
     void OpenCompose(bool open);
     void OpenInlineReply(bool open);
+    void RebuildReadAttachmentsUi();
+    void DownloadAndSaveAttachment(const BurnMail::UiCommon::AttachmentItem& att);
+    void PickComposeAttachments();
+    void RebuildComposeAttachmentsUi();
     void UpdateComposePreview();
     void ScheduleComposeLspSync();
     void TriggerComposeCompletion();
@@ -148,6 +154,8 @@ private:
     QLabel*         lbl_read_sender_   = nullptr;
     QLabel*         lbl_read_email_    = nullptr;
     QLabel*         lbl_read_date_     = nullptr;
+    QScrollArea*    read_att_bar_      = nullptr;
+    QHBoxLayout*    read_att_layout_   = nullptr;
     QFrame*         inline_reply_card_ = nullptr;
     QLabel*         lbl_inline_reply_  = nullptr;
     QPlainTextEdit* te_inline_reply_   = nullptr;
@@ -157,12 +165,15 @@ private:
 
     // Compose widgets
     QPushButton*    btn_comp_send_    = nullptr;
+    QPushButton*    btn_comp_attach_  = nullptr;
     QPushButton*    btn_comp_md_      = nullptr;
     QPushButton*    btn_comp_write_   = nullptr;
     QPushButton*    btn_comp_preview_ = nullptr;
     QComboBox*      cb_comp_from_     = nullptr;
     QLineEdit*      le_comp_to_       = nullptr;
     QLineEdit*      le_comp_subj_     = nullptr;
+    QScrollArea*    comp_att_bar_     = nullptr;
+    QHBoxLayout*    comp_att_layout_  = nullptr;
     QStackedWidget* comp_body_stack_  = nullptr;
     QPlainTextEdit* te_comp_body_     = nullptr;
     QLabel*         lbl_comp_lsp_     = nullptr;
@@ -207,6 +218,8 @@ private:
     std::string           active_html_;
     bool                  active_is_plain_ = false;
     std::string           active_plain_;
+    std::vector<BurnMail::UiCommon::AttachmentItem>  active_attachments_;
+    std::vector<BurnMail::UiCommon::DraftAttachment> compose_attachments_;
 };
 
 } // namespace BurnMail::QtBreeze

@@ -5,6 +5,7 @@
 #include "HtmlRendererD2D.h"
 #include "../../Common/EditorLspController.h"
 #include "../../Common/OAuthVaultHelper.h"
+#include "../../Common/AttachmentHelper.h"
 #include "../Common/UiSwitcher.h"
 
 namespace BurnMail::Fluent1 {
@@ -99,6 +100,10 @@ private:
     void SyncCurrentViewAsync();
     void LoadAndShowMessage(const MsgEntry& msg);
     void RenderActiveBody();
+    void RebuildReadAttachmentsUi();
+    void DownloadAndSaveAttachment(const BurnMail::UiCommon::AttachmentItem& att);
+    void PickComposeAttachments();
+    void RebuildComposeAttachmentsUi();
     void UpdateActionBarState();
     void ToggleMessageFlag(const MsgEntry& msg, uint32_t flag);
 
@@ -228,6 +233,8 @@ private:
     winrt::Windows::UI::Xaml::Controls::TextBlock   read_sender_tb_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::TextBlock   read_email_tb_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::TextBlock   read_date_tb_{ nullptr };
+    winrt::Windows::UI::Xaml::Controls::ScrollViewer read_att_bar_{ nullptr };
+    winrt::Windows::UI::Xaml::Controls::StackPanel  read_att_panel_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::Border      inline_reply_card_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::TextBlock   inline_reply_lbl_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::TextBox     tb_inline_reply_{ nullptr };
@@ -240,12 +247,15 @@ private:
     winrt::Windows::UI::Xaml::Controls::Grid        compose_grid_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::Button      btn_comp_send_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::Button      btn_comp_discard_{ nullptr };
+    winrt::Windows::UI::Xaml::Controls::Button      btn_comp_attach_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::Button      btn_comp_md_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::Button      btn_comp_write_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::Button      btn_comp_preview_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::ComboBox    cb_comp_from_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::TextBox     tb_comp_to_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::TextBox     tb_comp_subj_{ nullptr };
+    winrt::Windows::UI::Xaml::Controls::ScrollViewer comp_att_bar_{ nullptr };
+    winrt::Windows::UI::Xaml::Controls::StackPanel  comp_att_panel_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::TextBox     tb_comp_body_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::ScrollViewer preview_scroller_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::Image       preview_image_{ nullptr };
@@ -317,6 +327,8 @@ private:
     std::string           active_html_;
     bool                  active_is_plain_ = false;
     std::string           active_plain_;
+    std::vector<BurnMail::UiCommon::AttachmentItem>  active_attachments_;
+    std::vector<BurnMail::UiCommon::DraftAttachment> compose_attachments_;
     HtmlRendererD2D       html_renderer_;
     HtmlRendererD2D       preview_renderer_;
 

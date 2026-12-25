@@ -357,14 +357,17 @@ void AeroApp::LayoutNativeControls() {
     float rx = fx + nav_width_ + list_width_ + 2.0f;
     float rw = std::max(220.0f, inner_r - rx);
     bool show_comp = compose_open_ && !overlay_open_;
+    float comp_att_off = compose_attachments_.empty() ? 0.0f : 38.0f;
     place(edit_compose_to_,   rx + 78.0f, top_h + 92.0f,  rw - 104.0f, 22.0f, show_comp);
     place(edit_compose_subj_, rx + 24.0f, top_h + 126.0f, rw - 48.0f,  26.0f, show_comp);
-    float body_h = std::max(80.0f, bot - (top_h + 178.0f));
-    place(edit_compose_body_, rx + 26.0f, top_h + 168.0f, rw - 52.0f,  body_h, show_comp && !compose_preview_);
+    float body_top = top_h + 168.0f + comp_att_off;
+    float body_h = std::max(80.0f, bot - (body_top + 10.0f));
+    place(edit_compose_body_, rx + 26.0f, body_top, rw - 52.0f,  body_h, show_comp && !compose_preview_);
 
     // Inline Reply box inside Reading Pane
     bool show_inline = !compose_open_ && inline_reply_open_ && !overlay_open_ && inline_reply_anim_.value > 0.85f;
-    place(edit_inline_reply_, rx + 32.0f, top_h + 150.0f, rw - 64.0f, 88.0f, show_inline);
+    float read_att_off = active_attachments_.empty() ? 0.0f : 36.0f;
+    place(edit_inline_reply_, rx + 32.0f, top_h + 150.0f + read_att_off, rw - 64.0f, 88.0f, show_inline);
 
     // Accounts & Glass overlay Add-Account fields
     bool show_ov_inputs = overlay_open_ && overlay_add_mode_ && overlay_anim_.value > 0.96f;
@@ -1228,11 +1231,12 @@ void AeroApp::DrawReadingOrCompose(const AeroGlassPreset& p, float rx, float rw,
 
         float bx = rx + 24.0f;
         float by = top_h + 7.0f;
-        compose_send_rect_    = D2D1::RectF(bx, by, bx + 84.0f,  by + 30.0f); bx += 92.0f;
-        compose_discard_rect_ = D2D1::RectF(bx, by, bx + 82.0f,  by + 30.0f); bx += 90.0f;
-        compose_md_rect_      = D2D1::RectF(bx, by, bx + 118.0f, by + 30.0f); bx += 130.0f;
-        compose_write_rect_   = D2D1::RectF(bx, by, bx + 62.0f,  by + 30.0f); bx += 68.0f;
-        compose_preview_rect_ = D2D1::RectF(bx, by, bx + 74.0f,  by + 30.0f);
+        compose_send_rect_    = D2D1::RectF(bx, by, bx + 80.0f,  by + 30.0f); bx += 86.0f;
+        compose_discard_rect_ = D2D1::RectF(bx, by, bx + 74.0f,  by + 30.0f); bx += 80.0f;
+        compose_attach_rect_  = D2D1::RectF(bx, by, bx + 86.0f,  by + 30.0f); bx += 92.0f;
+        compose_md_rect_      = D2D1::RectF(bx, by, bx + 114.0f, by + 30.0f); bx += 122.0f;
+        compose_write_rect_   = D2D1::RectF(bx, by, bx + 58.0f,  by + 30.0f); bx += 64.0f;
+        compose_preview_rect_ = D2D1::RectF(bx, by, bx + 70.0f,  by + 30.0f);
 
         auto draw_aero_btn = [&](const D2D1_RECT_F& r, const wchar_t* text, bool primary, bool active) {
             bool hov = PtIn(r, mouse_x_, mouse_y_);
@@ -1259,8 +1263,12 @@ void AeroApp::DrawReadingOrCompose(const AeroGlassPreset& p, float rx, float rw,
             rt_->DrawTextW(text, static_cast<UINT32>(wcslen(text)), tf_center_, r, brush_);
         };
 
+        std::wstring att_btn_lbl = compose_attachments_.empty()
+            ? L"Attach"
+            : (L"Attach (" + std::to_wstring(compose_attachments_.size()) + L")");
         draw_aero_btn(compose_send_rect_, sending_ ? L"Sending..." : L"Send", true, false);
         draw_aero_btn(compose_discard_rect_, L"Discard", false, false);
+        draw_aero_btn(compose_attach_rect_, att_btn_lbl.c_str(), false, !compose_attachments_.empty());
         draw_aero_btn(compose_md_rect_, compose_markdown_ ? L"Markdown: On" : L"Markdown: Off", false, compose_markdown_);
         draw_aero_btn(compose_write_rect_, L"Write", false, !compose_preview_);
         draw_aero_btn(compose_preview_rect_, L"Preview", false, compose_preview_);
@@ -1289,8 +1297,35 @@ void AeroApp::DrawReadingOrCompose(const AeroGlassPreset& p, float rx, float rw,
         rt_->FillRectangle(D2D1::RectF(rx + 24.0f, top_h + 120.0f, rx + rw - 24.0f, top_h + 121.0f), brush_);
         rt_->FillRectangle(D2D1::RectF(rx + 24.0f, top_h + 158.0f, rx + rw - 24.0f, top_h + 159.0f), brush_);
 
+        compose_att_rects_.clear();
+        float comp_att_off = 0.0f;
+        if (!compose_attachments_.empty()) {
+            comp_att_off = 38.0f;
+            float ax = rx + 24.0f;
+            float ay = top_h + 165.0f;
+            float max_ax = rx + rw - 24.0f;
+            for (const auto& att : compose_attachments_) {
+                std::wstring chip_txt = Utf8ToW(att.filename.c_str()) + L" (" + BurnMail::UiCommon::FormatByteSizeW(att.bytes.size()) + L")  \x00D7";
+                float cw_chip = std::clamp(22.0f + static_cast<float>(chip_txt.size()) * 6.5f, 84.0f, 240.0f);
+                if (ax + cw_chip > max_ax && ax > rx + 24.0f) break;
+                D2D1_RECT_F cr = D2D1::RectF(ax, ay, std::min(ax + cw_chip, max_ax), ay + 25.0f);
+                compose_att_rects_.push_back(cr);
+                bool hov = PtIn(cr, mouse_x_, mouse_y_);
+                DrawAeroGlossRect(rt_, brush_, cr, 3.0f,
+                    hov ? Hex(0xFFEFF0) : Hex(0xF6FAFF), hov ? Hex(0xFDDCDF) : Hex(0xE8F3FE),
+                    hov ? Hex(0xF9C6CB) : Hex(0xD8EAFC), hov ? Hex(0xFCD6DA) : Hex(0xE8F3FE),
+                    hov ? Hex(0xC94D58) : Hex(0x8BB2DB), D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.85f));
+                brush_->SetColor(hov ? Hex(0x8C1D28) : Hex(0x1B314A));
+                rt_->DrawTextW(chip_txt.c_str(), static_cast<UINT32>(chip_txt.size()), tf_caption_,
+                    D2D1::RectF(cr.left + 8.0f, cr.top + 4.5f, cr.right - 6.0f, cr.bottom - 2.0f), brush_);
+                ax = cr.right + 6.0f;
+            }
+            brush_->SetColor(Hex(0xDCE6F2));
+            rt_->FillRectangle(D2D1::RectF(rx + 24.0f, top_h + 196.0f, rx + rw - 24.0f, top_h + 197.0f), brush_);
+        }
+
         if (compose_preview_) {
-            D2D1_RECT_F pbox = D2D1::RectF(rx + 24.0f, top_h + 168.0f, rx + rw - 24.0f, bot - 14.0f);
+            D2D1_RECT_F pbox = D2D1::RectF(rx + 24.0f, top_h + 168.0f + comp_att_off, rx + rw - 24.0f, bot - 14.0f);
             brush_->SetColor(Hex(0xFFFFFF));
             rt_->FillRoundedRectangle(D2D1::RoundedRect(pbox, 3.0f, 3.0f), brush_);
             brush_->SetColor(Hex(0xC5D5E8));
@@ -1360,7 +1395,35 @@ void AeroApp::DrawReadingOrCompose(const AeroGlassPreset& p, float rx, float rw,
     rt_->DrawTextW(fdate.c_str(), static_cast<UINT32>(fdate.size()), tf_caption_,
         D2D1::RectF(hdr.right - 134.0f, hdr.top + 48.0f, hdr.right - 14.0f, hdr.top + 66.0f), brush_);
 
-    y = hdr.bottom + 10.0f;
+    y = hdr.bottom + 8.0f;
+
+    // Glossy Aero Attachment Chips Strip (click to download & save)
+    read_att_rects_.clear();
+    if (!active_attachments_.empty()) {
+        float ax = cx;
+        float max_ax = cx + cw;
+        for (const auto& att : active_attachments_) {
+            std::wstring chip_txt = Utf8ToW(att.filename.c_str()) + L" (" + BurnMail::UiCommon::FormatByteSizeW(att.size_bytes) + L")";
+            float cw_chip = std::clamp(22.0f + static_cast<float>(chip_txt.size()) * 6.5f, 92.0f, 250.0f);
+            if (ax + cw_chip > max_ax && ax > cx) break;
+            D2D1_RECT_F cr = D2D1::RectF(ax, y, std::min(ax + cw_chip, max_ax), y + 26.0f);
+            read_att_rects_.push_back({ att, cr });
+            bool hov = PtIn(cr, mouse_x_, mouse_y_);
+            DrawAeroGlossRect(rt_, brush_, cr, 3.0f,
+                hov ? Hex(0xEEF7FF, a) : Hex(0xFAFCFF, a),
+                hov ? Hex(0xD8ECFD, a) : Hex(0xEFF5FC, a),
+                hov ? Hex(0xBCE0FB, a) : Hex(0xE1ECF8, a),
+                hov ? Hex(0xD2EAFC, a) : Hex(0xEDF4FC, a),
+                hov ? Hex(0x3C7FB1, a) : Hex(0xAFC5DD, a),
+                D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.85f * a),
+                hov ? Hex(0x98E0FF, 0.45f * a) : D2D1::ColorF(0, 0, 0, 0));
+            brush_->SetColor(hov ? Hex(p.accent_dark, a) : Hex(0x1C3147, a));
+            rt_->DrawTextW(chip_txt.c_str(), static_cast<UINT32>(chip_txt.size()), tf_caption_,
+                D2D1::RectF(cr.left + 8.0f, cr.top + 5.0f, cr.right - 6.0f, cr.bottom - 2.0f), brush_);
+            ax = cr.right + 6.0f;
+        }
+        y += 36.0f;
+    }
 
     // Smoothly expanding Glossy Inline Reply Card above original email
     if (inline_reply_anim_.value > 0.01f) {
@@ -1735,7 +1798,7 @@ void AeroApp::OnMouseMove(float x, float y) {
     bool near_filter = (y >= top_h && y <= top_h + kListHdrH + 2.0f && x >= fx + nav_width_ && x <= fx + nav_width_ + list_width_);
     bool glow_changed = (hover_cap_ != new_cap) || (hover_cmd_id_ != new_cmd);
     bool other_changed = (hover_nav_idx_ != new_nav) || (hover_msg_idx_ != new_msg)
-                      || overlay_open_ || compose_open_ || inline_reply_open_ || near_sb || near_filter;
+                      || overlay_open_ || compose_open_ || inline_reply_open_ || !active_attachments_.empty() || near_sb || near_filter;
 
     hover_cap_ = new_cap;
     hover_cmd_id_ = new_cmd;
@@ -1961,6 +2024,15 @@ void AeroApp::OnLButtonUp(float x, float y) {
     // Compose mode buttons
     if (compose_open_) {
         if (PtIn(compose_discard_rect_, x, y)) { OpenCompose(false); return; }
+        if (PtIn(compose_attach_rect_, x, y)) { PickComposeAttachments(); return; }
+        for (size_t i = 0; i < compose_att_rects_.size() && i < compose_attachments_.size(); ++i) {
+            if (PtIn(compose_att_rects_[i], x, y)) {
+                compose_attachments_.erase(compose_attachments_.begin() + static_cast<ptrdiff_t>(i));
+                LayoutNativeControls();
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return;
+            }
+        }
         if (PtIn(compose_md_rect_, x, y)) {
             compose_markdown_ = !compose_markdown_;
             if (compose_preview_) UpdateComposePreview();
@@ -1999,6 +2071,16 @@ void AeroApp::OnLButtonUp(float x, float y) {
             SendMailAsync(active_msg_.account_id, active_msg_.from_email, subj,
                           GetEditUtf8(edit_inline_reply_), active_msg_.message_id, true, true);
             return;
+        }
+    }
+
+    // Received attachment chip click -> Save As & Download
+    if (has_active_msg_) {
+        for (const auto& pair : read_att_rects_) {
+            if (PtIn(pair.second, x, y)) {
+                DownloadAndSaveAttachment(pair.first);
+                return;
+            }
         }
     }
 
@@ -2308,8 +2390,11 @@ void AeroApp::LoadAndShowMessage(const MsgEntry& msg) {
     active_is_plain_ = true;
     active_plain_ = "Loading message...";
     active_html_.clear();
+    active_attachments_.clear();
+    read_att_rects_.clear();
     html_canvas_.ClearInlineAssets();
     reading_scroll_.JumpTo(0.0f);
+    LayoutNativeControls();
     float fx = FrameInset();
     RenderActiveBody(std::max(260.0f, client_w_ - fx * 2.0f - nav_width_ - list_width_ - 72.0f));
     InvalidateRect(hwnd_, nullptr, FALSE);
@@ -2358,16 +2443,19 @@ void AeroApp::LoadAndShowMessage(const MsgEntry& msg) {
                 inline_parts.emplace_back(att.part_id, att.content_id);
             }
         }
+        auto visible_atts = BurnMail::UiCommon::ExtractVisibleAttachments(detail);
         bm_message_detail_free(detail);
 
-        PostUiTask([this, alive, seq, loaded, is_plain, html_body, plain_body]() mutable {
+        PostUiTask([this, alive, seq, loaded, is_plain, html_body, plain_body, visible_atts = std::move(visible_atts)]() mutable {
             if (!alive->load(std::memory_order_acquire) || msg_load_seq_.load(std::memory_order_acquire) != seq) return;
             active_msg_ = std::move(loaded);
             has_active_msg_ = true;
             active_is_plain_ = is_plain;
             active_html_ = std::move(html_body);
             active_plain_ = std::move(plain_body);
+            active_attachments_ = std::move(visible_atts);
             reading_scroll_.JumpTo(0.0f);
+            LayoutNativeControls();
             float fx2 = FrameInset();
             RenderActiveBody(std::max(260.0f, client_w_ - fx2 * 2.0f - nav_width_ - list_width_ - 72.0f));
             reading_fade_anim_.Restart(0.0f, 1.0f, 0.24f);
@@ -2429,10 +2517,71 @@ void AeroApp::OpenCompose(bool open) {
         SetEditUtf8(edit_compose_to_, "");
         SetEditUtf8(edit_compose_subj_, "");
         SetEditUtf8(edit_compose_body_, "");
+        compose_attachments_.clear();
     }
     LayoutNativeControls();
     if (open && edit_compose_to_) SetFocus(edit_compose_to_);
     InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void AeroApp::DownloadAndSaveAttachment(const BurnMail::UiCommon::AttachmentItem& att) {
+    if (!client_ || !has_active_msg_) return;
+    std::string dest = BurnMail::UiCommon::PickSaveAttachmentPathWin(hwnd_, att.filename);
+    if (dest.empty()) return;
+
+    status_text_ = L"Downloading attachment...";
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    MsgEntry msg = active_msg_;
+    auto alive = alive_;
+    bm_client_t* cli = client_;
+    std::thread([this, alive, cli, msg, att, dest]() {
+        uint8_t* bytes = nullptr;
+        size_t len = 0;
+        bm_error_t* err = nullptr;
+        bm_status_t st = bm_fetch_attachment(cli, msg.account_id.c_str(), msg.folder_id.c_str(),
+                                             msg.uid.c_str(), att.part_id.c_str(), nullptr, &bytes, &len, &err);
+        std::string err_msg;
+        bool ok = false;
+        if (st == BM_OK) {
+            ok = BurnMail::UiCommon::WriteBytesToFile(dest, bytes, len, err_msg);
+        } else {
+            err_msg = (err && err->message) ? err->message : "Failed to download attachment.";
+        }
+        bm_bytes_free(bytes);
+        bm_error_free(err);
+        if (!alive->load(std::memory_order_acquire)) return;
+        PostUiTask([this, alive, ok, filename = att.filename, err_msg]() {
+            if (!alive->load(std::memory_order_acquire)) return;
+            if (ok) {
+                status_text_ = L"Attachment saved";
+                ShowToast(L"Attachment Saved", Utf8ToW(filename.c_str()));
+            } else {
+                status_text_ = L"Download failed";
+                ShowToast(L"Download Failed", Utf8ToW(err_msg.c_str()));
+            }
+        });
+    }).detach();
+}
+
+void AeroApp::PickComposeAttachments() {
+    auto paths = BurnMail::UiCommon::PickFilesToAttachWin(hwnd_);
+    if (paths.empty()) return;
+    std::string last_err;
+    int added = 0;
+    for (const auto& p : paths) {
+        BurnMail::UiCommon::DraftAttachment da;
+        if (BurnMail::UiCommon::ReadFileToDraftAttachment(p, da, last_err)) {
+            compose_attachments_.push_back(std::move(da));
+            ++added;
+        }
+    }
+    if (added > 0) {
+        LayoutNativeControls();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+    if (!last_err.empty()) {
+        ShowToast(L"Attachment Warning", Utf8ToW(last_err.c_str()));
+    }
 }
 
 void AeroApp::OpenInlineReply(bool open) {
@@ -2569,9 +2718,10 @@ void AeroApp::SendMailAsync(
     status_text_ = L"Sending...";
     InvalidateRect(hwnd_, nullptr, FALSE);
 
-    std::thread([this, from_account_id, to, subject, body, in_reply_to, is_inline, compile_markdown]() {
+    auto user_atts = is_inline ? std::vector<BurnMail::UiCommon::DraftAttachment>{} : compose_attachments_;
+    std::thread([this, from_account_id, to, subject, body, in_reply_to, is_inline, compile_markdown, user_atts = std::move(user_atts)]() {
         bm_compiled_markdown_t* compiled = nullptr;
-        std::vector<bm_attachment_input_t> inline_atts;
+        std::vector<bm_attachment_input_t> all_atts;
         if (compile_markdown) {
             bool is_typst = (body.rfind("#import", 0) == 0 || body.rfind("#include", 0) == 0 ||
                              body.rfind("#set ", 0) == 0 || body.rfind("#show ", 0) == 0 || body.rfind("// typst", 0) == 0);
@@ -2594,10 +2744,20 @@ void AeroApp::SendMailAsync(
             if (cst == BM_OK && compiled) {
                 for (size_t i = 0; i < compiled->inline_asset_count; ++i) {
                     const auto& a = compiled->inline_assets[i];
-                    inline_atts.push_back({ a.filename, a.mime_type, a.data, a.data_len, a.content_id, true });
+                    all_atts.push_back({ a.filename, a.mime_type, a.data, a.data_len, a.content_id, true });
                 }
             }
             bm_error_free(merr);
+        }
+        for (const auto& ua : user_atts) {
+            all_atts.push_back({
+                ua.filename.c_str(),
+                ua.mime_type.c_str(),
+                ua.bytes.empty() ? nullptr : ua.bytes.data(),
+                ua.bytes.size(),
+                nullptr,
+                false
+            });
         }
 
         bm_address_t to_addr{ nullptr, to.c_str() };
@@ -2608,7 +2768,7 @@ void AeroApp::SendMailAsync(
         draft.subject = subject.c_str();
         draft.body_plain = (compiled && compiled->plain_text) ? compiled->plain_text : body.c_str();
         if (compiled && compiled->html) draft.body_html = compiled->html;
-        if (!inline_atts.empty()) { draft.attachments = inline_atts.data(); draft.attachment_count = inline_atts.size(); }
+        if (!all_atts.empty()) { draft.attachments = all_atts.data(); draft.attachment_count = all_atts.size(); }
         if (!in_reply_to.empty()) { draft.in_reply_to = in_reply_to.c_str(); draft.references = in_reply_to.c_str(); }
 
         bm_error_t* err = nullptr;
@@ -2621,7 +2781,8 @@ void AeroApp::SendMailAsync(
             sending_ = false;
             if (st == BM_OK) {
                 status_text_ = L"Sent";
-                if (is_inline) OpenInlineReply(false); else OpenCompose(false);
+                if (is_inline) OpenInlineReply(false);
+                else { compose_attachments_.clear(); OpenCompose(false); }
                 ShowToast(L"Message Sent", L"Delivered via SMTP.");
             } else {
                 status_text_ = L"Send failed";

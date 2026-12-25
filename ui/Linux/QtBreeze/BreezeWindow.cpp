@@ -7,12 +7,14 @@
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDialog>
+#include <QFileDialog>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMetaObject>
 #include <QPainter>
+#include <QPointer>
 #include <QRadioButton>
 #include <QSettings>
 #include <QShortcut>
@@ -490,6 +492,22 @@ void BreezeWindow::BuildUi() {
     rh_vl->addLayout(meta_hl);
     read_vl->addWidget(read_header_card_);
 
+    // Received Attachments Chip Bar
+    read_att_bar_ = new QScrollArea(read_page);
+    read_att_bar_->setWidgetResizable(true);
+    read_att_bar_->setFrameShape(QFrame::NoFrame);
+    read_att_bar_->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    read_att_bar_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    read_att_bar_->setFixedHeight(38);
+    read_att_bar_->setVisible(false);
+    auto* read_att_inner = new QWidget(read_att_bar_);
+    read_att_layout_ = new QHBoxLayout(read_att_inner);
+    read_att_layout_->setContentsMargins(0, 2, 0, 2);
+    read_att_layout_->setSpacing(6);
+    read_att_layout_->addStretch(1);
+    read_att_bar_->setWidget(read_att_inner);
+    read_vl->addWidget(read_att_bar_);
+
     // Inline Quick Reply Card
     inline_reply_card_ = new QFrame(read_page);
     inline_reply_card_->setVisible(false);
@@ -546,6 +564,8 @@ void BreezeWindow::BuildUi() {
     btn_comp_send_->setProperty("breezePrimary", true);
     auto* btn_comp_disc = new QPushButton(QStringLiteral("Discard"), comp_page);
     btn_comp_disc->setProperty("breezeFlat", false);
+    btn_comp_attach_  = new QPushButton(QStringLiteral("Attach"), comp_page);
+    btn_comp_attach_->setProperty("breezeFlat", false);
     btn_comp_md_      = new QPushButton(QStringLiteral("Markdown: On"), comp_page);
     btn_comp_md_->setProperty("breezeChecked", true);
     btn_comp_write_   = new QPushButton(QStringLiteral("Write"), comp_page);
@@ -553,7 +573,8 @@ void BreezeWindow::BuildUi() {
     btn_comp_preview_ = new QPushButton(QStringLiteral("Preview"), comp_page);
     btn_comp_preview_->setProperty("breezeFlat", false);
 
-    connect(btn_comp_disc, &QPushButton::clicked, this, [this]() { OpenCompose(false); });
+    connect(btn_comp_disc,   &QPushButton::clicked, this, [this]() { OpenCompose(false); });
+    connect(btn_comp_attach_, &QPushButton::clicked, this, [this]() { PickComposeAttachments(); });
     connect(btn_comp_md_, &QPushButton::clicked, this, [this]() {
         compose_markdown_ = !compose_markdown_;
         btn_comp_md_->setText(compose_markdown_ ? QStringLiteral("Markdown: On") : QStringLiteral("Markdown: Off"));
@@ -588,6 +609,7 @@ void BreezeWindow::BuildUi() {
 
     comp_bar->addWidget(btn_comp_send_);
     comp_bar->addWidget(btn_comp_disc);
+    comp_bar->addWidget(btn_comp_attach_);
     comp_bar->addSpacing(8);
     comp_bar->addWidget(btn_comp_md_);
     comp_bar->addWidget(btn_comp_write_);
@@ -606,6 +628,22 @@ void BreezeWindow::BuildUi() {
     comp_form->addRow(QStringLiteral("To:"), le_comp_to_);
     comp_form->addRow(QStringLiteral("Subject:"), le_comp_subj_);
     comp_vl->addLayout(comp_form);
+
+    // Compose Attachments Chip Bar
+    comp_att_bar_ = new QScrollArea(comp_page);
+    comp_att_bar_->setWidgetResizable(true);
+    comp_att_bar_->setFrameShape(QFrame::NoFrame);
+    comp_att_bar_->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    comp_att_bar_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    comp_att_bar_->setFixedHeight(38);
+    comp_att_bar_->setVisible(false);
+    auto* comp_att_inner = new QWidget(comp_att_bar_);
+    comp_att_layout_ = new QHBoxLayout(comp_att_inner);
+    comp_att_layout_->setContentsMargins(0, 2, 0, 2);
+    comp_att_layout_->setSpacing(6);
+    comp_att_layout_->addStretch(1);
+    comp_att_bar_->setWidget(comp_att_inner);
+    comp_vl->addWidget(comp_att_bar_);
 
     comp_body_stack_ = new QStackedWidget(comp_page);
     te_comp_body_ = new QPlainTextEdit(comp_body_stack_);
@@ -1133,6 +1171,8 @@ void BreezeWindow::LoadAndShowMessage(const MsgEntry& msg) {
         active_html_.clear();
     }
     html_view_->ClearInlineAssets();
+    active_attachments_ = BurnMail::UiCommon::ExtractVisibleAttachments(detail);
+    RebuildReadAttachmentsUi();
     std::vector<std::pair<std::string, std::string>> inline_parts;
     for (size_t i = 0; i < detail->attachment_count; ++i) {
         const auto& att = detail->attachments[i];
@@ -1231,12 +1271,138 @@ void BreezeWindow::OpenCompose(bool open) {
         le_comp_to_->clear();
         le_comp_subj_->clear();
         te_comp_body_->clear();
+        compose_attachments_.clear();
+        RebuildComposeAttachmentsUi();
         comp_body_stack_->setCurrentIndex(0);
         right_stack_->setCurrentIndex(2);
         le_comp_to_->setFocus();
     } else {
         right_stack_->setCurrentIndex(has_active_msg_ ? 1 : 0);
     }
+}
+
+void BreezeWindow::RebuildReadAttachmentsUi() {
+    if (!read_att_bar_ || !read_att_layout_) return;
+    while (QLayoutItem* item = read_att_layout_->takeAt(0)) {
+        if (QWidget* w = item->widget()) w->deleteLater();
+        delete item;
+    }
+    if (active_attachments_.empty()) {
+        read_att_layout_->addStretch(1);
+        read_att_bar_->setVisible(false);
+        return;
+    }
+    for (const auto& att : active_attachments_) {
+        QString lbl = QStringLiteral("%1 (%2)")
+            .arg(QString::fromUtf8(att.filename.c_str()))
+            .arg(QString::fromStdString(BurnMail::UiCommon::FormatByteSize(att.size_bytes)));
+        auto* chip = new QPushButton(lbl, read_att_bar_->widget());
+        chip->setCursor(Qt::PointingHandCursor);
+        chip->setToolTip(QStringLiteral("Click to download & save attachment"));
+        connect(chip, &QPushButton::clicked, this, [this, att]() {
+            DownloadAndSaveAttachment(att);
+        });
+        read_att_layout_->addWidget(chip);
+    }
+    read_att_layout_->addStretch(1);
+    read_att_bar_->setVisible(true);
+}
+
+void BreezeWindow::DownloadAndSaveAttachment(const BurnMail::UiCommon::AttachmentItem& att) {
+    if (!client_ || !has_active_msg_) return;
+    QString suggested = QString::fromUtf8(BurnMail::UiCommon::SanitizeAttachmentFilename(att.filename).c_str());
+    QString dest = QFileDialog::getSaveFileName(this, QStringLiteral("Save Attachment As"), suggested);
+    if (dest.isEmpty()) return;
+
+    status_text_ = QStringLiteral("Downloading attachment...");
+    UpdateStatusBar();
+    MsgEntry msg = active_msg_;
+    bm_client_t* cli = client_;
+    QPointer<BreezeWindow> guard(this);
+    std::string dest_utf8 = dest.toUtf8().toStdString();
+
+    std::thread([guard, cli, msg, att, dest_utf8]() {
+        uint8_t* bytes = nullptr;
+        size_t len = 0;
+        bm_error_t* err = nullptr;
+        bm_status_t st = bm_fetch_attachment(cli, msg.account_id.c_str(), msg.folder_id.c_str(),
+                                             msg.uid.c_str(), att.part_id.c_str(), nullptr, &bytes, &len, &err);
+        std::string err_msg;
+        bool ok = false;
+        if (st == BM_OK) {
+            ok = BurnMail::UiCommon::WriteBytesToFile(dest_utf8, bytes, len, err_msg);
+        } else {
+            err_msg = (err && err->message) ? err->message : "Failed to download attachment.";
+        }
+        bm_bytes_free(bytes);
+        bm_error_free(err);
+        if (!guard) return;
+        QMetaObject::invokeMethod(guard, [guard, ok, filename = att.filename, err_msg]() {
+            if (!guard) return;
+            if (ok) {
+                guard->status_text_ = QStringLiteral("Attachment saved");
+                guard->ShowToast(QStringLiteral("Attachment Saved"), QString::fromUtf8(filename.c_str()));
+            } else {
+                guard->status_text_ = QStringLiteral("Download failed");
+                guard->ShowToast(QStringLiteral("Download Failed"), QString::fromUtf8(err_msg.c_str()));
+            }
+            guard->UpdateStatusBar();
+        }, Qt::QueuedConnection);
+    }).detach();
+}
+
+void BreezeWindow::PickComposeAttachments() {
+    QStringList files = QFileDialog::getOpenFileNames(this, QStringLiteral("Attach Files"));
+    if (files.isEmpty()) return;
+    std::string last_err;
+    int added = 0;
+    for (const QString& f : files) {
+        BurnMail::UiCommon::DraftAttachment da;
+        if (BurnMail::UiCommon::ReadFileToDraftAttachment(f.toUtf8().toStdString(), da, last_err)) {
+            compose_attachments_.push_back(std::move(da));
+            ++added;
+        }
+    }
+    if (added > 0) RebuildComposeAttachmentsUi();
+    if (!last_err.empty()) {
+        ShowToast(QStringLiteral("Attachment Warning"), QString::fromUtf8(last_err.c_str()));
+    }
+}
+
+void BreezeWindow::RebuildComposeAttachmentsUi() {
+    if (!comp_att_bar_ || !comp_att_layout_) return;
+    while (QLayoutItem* item = comp_att_layout_->takeAt(0)) {
+        if (QWidget* w = item->widget()) w->deleteLater();
+        delete item;
+    }
+    if (btn_comp_attach_) {
+        btn_comp_attach_->setText(compose_attachments_.empty()
+            ? QStringLiteral("Attach")
+            : QStringLiteral("Attach (%1)").arg(compose_attachments_.size()));
+    }
+    if (compose_attachments_.empty()) {
+        comp_att_layout_->addStretch(1);
+        comp_att_bar_->setVisible(false);
+        return;
+    }
+    for (size_t i = 0; i < compose_attachments_.size(); ++i) {
+        const auto& att = compose_attachments_[i];
+        QString lbl = QStringLiteral("%1 (%2)  ×")
+            .arg(QString::fromUtf8(att.filename.c_str()))
+            .arg(QString::fromStdString(BurnMail::UiCommon::FormatByteSize(att.bytes.size())));
+        auto* chip = new QPushButton(lbl, comp_att_bar_->widget());
+        chip->setCursor(Qt::PointingHandCursor);
+        chip->setToolTip(QStringLiteral("Click to remove attachment"));
+        connect(chip, &QPushButton::clicked, this, [this, idx = i]() {
+            if (idx < compose_attachments_.size()) {
+                compose_attachments_.erase(compose_attachments_.begin() + static_cast<ptrdiff_t>(idx));
+                RebuildComposeAttachmentsUi();
+            }
+        });
+        comp_att_layout_->addWidget(chip);
+    }
+    comp_att_layout_->addStretch(1);
+    comp_att_bar_->setVisible(true);
 }
 
 void BreezeWindow::OpenInlineReply(bool open) {
@@ -1398,9 +1564,10 @@ void BreezeWindow::SendMailAsync(
     btn_comp_send_->setText(QStringLiteral("Sending..."));
     UpdateStatusBar();
 
-    std::thread([this, from_account_id, to, subject, body, in_reply_to, is_inline, compile_markdown]() {
+    auto user_atts = is_inline ? std::vector<BurnMail::UiCommon::DraftAttachment>{} : compose_attachments_;
+    std::thread([this, from_account_id, to, subject, body, in_reply_to, is_inline, compile_markdown, user_atts = std::move(user_atts)]() {
         bm_compiled_markdown_t* compiled = nullptr;
-        std::vector<bm_attachment_input_t> inline_atts;
+        std::vector<bm_attachment_input_t> all_atts;
         if (compile_markdown) {
             bool is_typst = (body.rfind("#import", 0) == 0 || body.rfind("#include", 0) == 0 ||
                              body.rfind("#set ", 0) == 0 || body.rfind("#show ", 0) == 0 || body.rfind("// typst", 0) == 0);
@@ -1423,10 +1590,20 @@ void BreezeWindow::SendMailAsync(
             if (cst == BM_OK && compiled) {
                 for (size_t i = 0; i < compiled->inline_asset_count; ++i) {
                     const auto& a = compiled->inline_assets[i];
-                    inline_atts.push_back({ a.filename, a.mime_type, a.data, a.data_len, a.content_id, true });
+                    all_atts.push_back({ a.filename, a.mime_type, a.data, a.data_len, a.content_id, true });
                 }
             }
             bm_error_free(merr);
+        }
+        for (const auto& ua : user_atts) {
+            all_atts.push_back({
+                ua.filename.c_str(),
+                ua.mime_type.c_str(),
+                ua.bytes.empty() ? nullptr : ua.bytes.data(),
+                ua.bytes.size(),
+                nullptr,
+                false
+            });
         }
 
         bm_address_t to_addr{ nullptr, to.c_str() };
@@ -1437,7 +1614,7 @@ void BreezeWindow::SendMailAsync(
         draft.subject     = subject.c_str();
         draft.body_plain  = (compiled && compiled->plain_text) ? compiled->plain_text : body.c_str();
         if (compiled && compiled->html) draft.body_html = compiled->html;
-        if (!inline_atts.empty()) { draft.attachments = inline_atts.data(); draft.attachment_count = inline_atts.size(); }
+        if (!all_atts.empty()) { draft.attachments = all_atts.data(); draft.attachment_count = all_atts.size(); }
         if (!in_reply_to.empty()) { draft.in_reply_to = in_reply_to.c_str(); draft.references = in_reply_to.c_str(); }
 
         bm_error_t* err = nullptr;
@@ -1451,7 +1628,12 @@ void BreezeWindow::SendMailAsync(
             btn_comp_send_->setText(QStringLiteral("Send"));
             if (st == BM_OK) {
                 status_text_ = QStringLiteral("Sent");
-                if (is_inline) OpenInlineReply(false); else OpenCompose(false);
+                if (is_inline) OpenInlineReply(false);
+                else {
+                    compose_attachments_.clear();
+                    RebuildComposeAttachmentsUi();
+                    OpenCompose(false);
+                }
                 ShowToast(QStringLiteral("Message Sent"), QStringLiteral("Delivered via SMTP."));
             } else {
                 status_text_ = QStringLiteral("Send failed");

@@ -397,14 +397,17 @@ void MetroApp::LayoutNativeControls() {
 
         // Phone Compose inputs
         bool show_comp = (phone_view_ == PhoneView::Compose) && !blocked;
+        float p_comp_att_off = compose_attachments_.empty() ? 0.0f : 36.0f;
         place(edit_compose_to_,   64.0f, kTopChromeH + 80.0f,  client_w_ - 82.0f, 24.0f, show_comp);
         place(edit_compose_subj_, 18.0f, kTopChromeH + 116.0f, client_w_ - 36.0f, 28.0f, show_comp);
-        float pbody_h = std::max(80.0f, client_h_ - (kTopChromeH + 158.0f) - kPhoneAppBarH - 12.0f);
-        place(edit_compose_body_, 18.0f, kTopChromeH + 158.0f, client_w_ - 36.0f, pbody_h, show_comp && !compose_preview_);
+        float pbody_top = kTopChromeH + 158.0f + p_comp_att_off;
+        float pbody_h = std::max(80.0f, client_h_ - pbody_top - kPhoneAppBarH - 12.0f);
+        place(edit_compose_body_, 18.0f, pbody_top, client_w_ - 36.0f, pbody_h, show_comp && !compose_preview_);
 
         // Phone Inline Reply box inside Reading view
         bool show_inline = (phone_view_ == PhoneView::Reading) && inline_reply_open_ && !blocked && inline_reply_anim_.value > 0.85f;
-        place(edit_inline_reply_, 22.0f, kTopChromeH + 162.0f, client_w_ - 44.0f, 84.0f, show_inline);
+        float p_read_att_off = active_attachments_.empty() ? 0.0f : 36.0f;
+        place(edit_inline_reply_, 22.0f, kTopChromeH + 162.0f + p_read_att_off, client_w_ - 44.0f, 84.0f, show_inline);
     } else {
         // Search box in Message List pane
         float list_x = nav_width_;
@@ -414,14 +417,17 @@ void MetroApp::LayoutNativeControls() {
         float rx = nav_width_ + list_width_ + 1.0f;
         float rw = std::max(200.0f, client_w_ - rx);
         bool show_compose_inputs = compose_open_ && !flyout_open_;
+        float comp_att_off = compose_attachments_.empty() ? 0.0f : 40.0f;
         place(edit_compose_to_,   rx + 84.0f, kTopChromeH + 106.0f, rw - 116.0f, 24.0f, show_compose_inputs);
         place(edit_compose_subj_, rx + 28.0f, kTopChromeH + 144.0f, rw - 56.0f, 30.0f, show_compose_inputs);
-        float body_h = std::max(80.0f, client_h_ - (kTopChromeH + 200.0f) - (appbar_open_ ? kAppBarH + 12.0f : 28.0f));
-        place(edit_compose_body_, rx + 30.0f, kTopChromeH + 194.0f, rw - 60.0f, body_h, show_compose_inputs && !compose_preview_);
+        float body_top = kTopChromeH + 194.0f + comp_att_off;
+        float body_h = std::max(80.0f, client_h_ - (body_top + 6.0f) - (appbar_open_ ? kAppBarH + 12.0f : 28.0f));
+        place(edit_compose_body_, rx + 30.0f, body_top, rw - 60.0f, body_h, show_compose_inputs && !compose_preview_);
 
         // Inline reply box inside Reading Mode
         bool show_inline = !compose_open_ && inline_reply_open_ && !flyout_open_ && inline_reply_anim_.value > 0.85f;
-        place(edit_inline_reply_, rx + 36.0f, kTopChromeH + 206.0f, rw - 72.0f, 92.0f, show_inline);
+        float read_att_off = active_attachments_.empty() ? 0.0f : 38.0f;
+        place(edit_inline_reply_, rx + 36.0f, kTopChromeH + 206.0f + read_att_off, rw - 72.0f, 92.0f, show_inline);
     }
 
     // Settings Charm Flyout Add-Account fields (shown once flyout settles)
@@ -1357,11 +1363,12 @@ void MetroApp::DrawReadingOrComposePane(const MetroPalette& pal, float rx, float
         float bar_y = kTopChromeH + 12.0f;
         float bx = rx + 28.0f + dx;
 
-        compose_send_rect_    = D2D1::RectF(bx, bar_y, bx + 86.0f,  bar_y + 34.0f); bx += 96.0f;
-        compose_discard_rect_ = D2D1::RectF(bx, bar_y, bx + 88.0f,  bar_y + 34.0f); bx += 98.0f;
-        compose_md_rect_      = D2D1::RectF(bx, bar_y, bx + 126.0f, bar_y + 34.0f); bx += 140.0f;
-        compose_write_rect_   = D2D1::RectF(bx, bar_y, bx + 56.0f,  bar_y + 34.0f); bx += 64.0f;
-        compose_preview_rect_ = D2D1::RectF(bx, bar_y, bx + 72.0f,  bar_y + 34.0f);
+        compose_send_rect_    = D2D1::RectF(bx, bar_y, bx + 80.0f,  bar_y + 34.0f); bx += 88.0f;
+        compose_discard_rect_ = D2D1::RectF(bx, bar_y, bx + 80.0f,  bar_y + 34.0f); bx += 88.0f;
+        compose_attach_rect_  = D2D1::RectF(bx, bar_y, bx + 92.0f,  bar_y + 34.0f); bx += 100.0f;
+        compose_md_rect_      = D2D1::RectF(bx, bar_y, bx + 120.0f, bar_y + 34.0f); bx += 130.0f;
+        compose_write_rect_   = D2D1::RectF(bx, bar_y, bx + 54.0f,  bar_y + 34.0f); bx += 62.0f;
+        compose_preview_rect_ = D2D1::RectF(bx, bar_y, bx + 70.0f,  bar_y + 34.0f);
 
         auto draw_flat_btn = [&](const D2D1_RECT_F& r, const wchar_t* text, bool accent_fill, bool active) {
             bool hov = PtIn(r, mouse_x_, mouse_y_);
@@ -1381,8 +1388,12 @@ void MetroApp::DrawReadingOrComposePane(const MetroPalette& pal, float rx, float
             rt_->DrawTextW(text, static_cast<UINT32>(wcslen(text)), tf_btn_center_, r, brush_);
         };
 
+        std::wstring att_lbl = compose_attachments_.empty()
+            ? L"Attach"
+            : (L"Attach (" + std::to_wstring(compose_attachments_.size()) + L")");
         draw_flat_btn(compose_send_rect_, sending_ ? L"Sending..." : L"Send", true, false);
         draw_flat_btn(compose_discard_rect_, L"Discard", false, false);
+        draw_flat_btn(compose_attach_rect_, att_lbl.c_str(), false, !compose_attachments_.empty());
         draw_flat_btn(compose_md_rect_, compose_markdown_ ? L"Markdown: On" : L"Markdown: Off", false, compose_markdown_);
 
         // Write / Preview Pivot tabs (centered vertically)
@@ -1430,8 +1441,35 @@ void MetroApp::DrawReadingOrComposePane(const MetroPalette& pal, float rx, float
         rt_->FillRectangle(D2D1::RectF(rx + 28.0f, kTopChromeH + 136.0f, rx + rw - 28.0f, kTopChromeH + 137.0f), brush_);
         rt_->FillRectangle(D2D1::RectF(rx + 28.0f, kTopChromeH + 182.0f, rx + rw - 28.0f, kTopChromeH + 183.0f), brush_);
 
+        compose_att_rects_.clear();
+        float comp_att_off = 0.0f;
+        if (!compose_attachments_.empty()) {
+            comp_att_off = 40.0f;
+            float ax = rx + 28.0f;
+            float ay = kTopChromeH + 190.0f;
+            float max_ax = rx + rw - 28.0f;
+            for (const auto& att : compose_attachments_) {
+                std::wstring chip_txt = Utf8ToW(att.filename.c_str()) + L" (" + BurnMail::UiCommon::FormatByteSizeW(att.bytes.size()) + L")  \x00D7";
+                float cw_chip = std::clamp(22.0f + static_cast<float>(chip_txt.size()) * 6.8f, 88.0f, 250.0f);
+                if (ax + cw_chip > max_ax && ax > rx + 28.0f) break;
+                D2D1_RECT_F cr = D2D1::RectF(ax, ay, std::min(ax + cw_chip, max_ax), ay + 26.0f);
+                compose_att_rects_.push_back(cr);
+                bool hov = PtIn(cr, mouse_x_, mouse_y_);
+                brush_->SetColor(hov ? HexColor(0xD83B01, 0.18f) : pal.list_selected);
+                rt_->FillRectangle(cr, brush_);
+                brush_->SetColor(hov ? HexColor(0xD83B01) : pal.accent);
+                rt_->DrawRectangle(cr, brush_, 1.2f);
+                brush_->SetColor(pal.text_primary);
+                rt_->DrawTextW(chip_txt.c_str(), static_cast<UINT32>(chip_txt.size()), tf_caption_,
+                    D2D1::RectF(cr.left + 8.0f, cr.top + 5.0f, cr.right - 6.0f, cr.bottom - 2.0f), brush_);
+                ax = cr.right + 6.0f;
+            }
+            brush_->SetColor(pal.list_divider);
+            rt_->FillRectangle(D2D1::RectF(rx + 28.0f, kTopChromeH + 222.0f, rx + rw - 28.0f, kTopChromeH + 223.0f), brush_);
+        }
+
         if (compose_preview_) {
-            D2D1_RECT_F prev_box = D2D1::RectF(rx + 28.0f, kTopChromeH + 194.0f, rx + rw - 28.0f, H - 28.0f);
+            D2D1_RECT_F prev_box = D2D1::RectF(rx + 28.0f, kTopChromeH + 194.0f + comp_att_off, rx + rw - 28.0f, H - 28.0f);
             brush_->SetColor(pal.paper_bg);
             rt_->FillRectangle(prev_box, brush_);
             brush_->SetColor(pal.list_divider);
@@ -1533,6 +1571,30 @@ void MetroApp::DrawReadingOrComposePane(const MetroPalette& pal, float rx, float
         D2D1::RectF(content_x + content_w - 126.0f, y + 4.0f, content_x + content_w, y + 24.0f), brush_);
 
     y += 52.0f;
+
+    // Sharp 0px Metro Attachment Chips Strip (click to download & save)
+    read_att_rects_.clear();
+    if (!active_attachments_.empty()) {
+        float ax = content_x;
+        float max_ax = content_x + content_w;
+        for (const auto& att : active_attachments_) {
+            std::wstring chip_txt = Utf8ToW(att.filename.c_str()) + L" (" + BurnMail::UiCommon::FormatByteSizeW(att.size_bytes) + L")";
+            float cw_chip = std::clamp(22.0f + static_cast<float>(chip_txt.size()) * 6.8f, 92.0f, 260.0f);
+            if (ax + cw_chip > max_ax && ax > content_x) break;
+            D2D1_RECT_F cr = D2D1::RectF(ax, y, std::min(ax + cw_chip, max_ax), y + 28.0f);
+            read_att_rects_.push_back({ att, cr });
+            bool hov = PtIn(cr, mouse_x_, mouse_y_);
+            brush_->SetColor(hov ? pal.accent : pal.list_bg);
+            rt_->FillRectangle(cr, brush_);
+            brush_->SetColor(hov ? pal.accent : pal.list_divider);
+            rt_->DrawRectangle(cr, brush_, 1.2f);
+            brush_->SetColor(hov ? HexColor(0xFFFFFF, alpha) : D2D1::ColorF(pal.text_primary.r, pal.text_primary.g, pal.text_primary.b, alpha));
+            rt_->DrawTextW(chip_txt.c_str(), static_cast<UINT32>(chip_txt.size()), tf_caption_,
+                D2D1::RectF(cr.left + 8.0f, cr.top + 6.0f, cr.right - 6.0f, cr.bottom - 2.0f), brush_);
+            ax = cr.right + 6.0f;
+        }
+        y += 38.0f;
+    }
 
     // Smoothly expanding Inline Reply Card right above original email
     if (inline_reply_anim_.value > 0.01f) {
@@ -2171,6 +2233,30 @@ void MetroApp::DrawPhoneReadingScreen(const MetroPalette& pal, float W, float H)
         D2D1::RectF(cx + cw - 78.0f, y + 4.0f, cx + cw, y + 22.0f), brush_);
     y += 48.0f;
 
+    // Phone Attachment Chips Strip
+    read_att_rects_.clear();
+    if (!active_attachments_.empty()) {
+        float ax = cx;
+        float max_ax = cx + cw;
+        for (const auto& att : active_attachments_) {
+            std::wstring chip_txt = Utf8ToW(att.filename.c_str()) + L" (" + BurnMail::UiCommon::FormatByteSizeW(att.size_bytes) + L")";
+            float cw_chip = std::clamp(20.0f + static_cast<float>(chip_txt.size()) * 6.5f, 84.0f, cw);
+            if (ax + cw_chip > max_ax && ax > cx) break;
+            D2D1_RECT_F cr = D2D1::RectF(ax, y, std::min(ax + cw_chip, max_ax), y + 26.0f);
+            read_att_rects_.push_back({ att, cr });
+            bool hov = PtIn(cr, mouse_x_, mouse_y_);
+            brush_->SetColor(hov ? pal.accent : pal.list_bg);
+            rt_->FillRectangle(cr, brush_);
+            brush_->SetColor(hov ? pal.accent : pal.list_divider);
+            rt_->DrawRectangle(cr, brush_, 1.2f);
+            brush_->SetColor(hov ? HexColor(0xFFFFFF, a) : D2D1::ColorF(pal.text_primary.r, pal.text_primary.g, pal.text_primary.b, a));
+            rt_->DrawTextW(chip_txt.c_str(), static_cast<UINT32>(chip_txt.size()), tf_caption_,
+                D2D1::RectF(cr.left + 8.0f, cr.top + 5.0f, cr.right - 6.0f, cr.bottom - 2.0f), brush_);
+            ax = cr.right + 6.0f;
+        }
+        y += 36.0f;
+    }
+
     // Collapsible Inline Quick Reply card
     if (inline_reply_anim_.value > 0.01f) {
         float rh = 136.0f * inline_reply_anim_.value;
@@ -2222,14 +2308,23 @@ void MetroApp::DrawPhoneComposeScreen(const MetroPalette& pal, float W, float H)
     brush_->SetColor(pal.reading_bg);
     rt_->FillRectangle(D2D1::RectF(0.0f, kTopChromeH, W, content_bot), brush_);
 
-    // Giant WP compose header + mode badge
+    // Giant WP compose header + Attach button
     brush_->SetColor(D2D1::ColorF(pal.text_primary.r, pal.text_primary.g, pal.text_primary.b, a));
-    rt_->DrawTextW(L"New Mail", 8, tf_page_title_, D2D1::RectF(16.0f + dx, kTopChromeH + 4.0f, W - 120.0f, kTopChromeH + 42.0f), brush_);
+    rt_->DrawTextW(L"New Mail", 8, tf_page_title_, D2D1::RectF(16.0f + dx, kTopChromeH + 4.0f, W - 116.0f, kTopChromeH + 42.0f), brush_);
 
-    std::wstring badge = compose_preview_ ? L"Preview" : (compose_markdown_ ? L"Markdown / Typst" : L"Plain Text");
-    brush_->SetColor(pal.accent);
-    rt_->DrawTextW(badge.c_str(), static_cast<UINT32>(badge.size()), tf_wp_app_hdr_,
-        D2D1::RectF(W - 110.0f, kTopChromeH + 18.0f, W - 16.0f, kTopChromeH + 36.0f), brush_);
+    compose_attach_rect_ = D2D1::RectF(W - 108.0f, kTopChromeH + 10.0f, W - 16.0f, kTopChromeH + 36.0f);
+    {
+        bool hatt = PtIn(compose_attach_rect_, mouse_x_, mouse_y_);
+        brush_->SetColor(hatt ? pal.accent_hover : (!compose_attachments_.empty() ? pal.list_selected : pal.list_bg));
+        rt_->FillRectangle(compose_attach_rect_, brush_);
+        brush_->SetColor(pal.accent);
+        rt_->DrawRectangle(compose_attach_rect_, brush_, 1.2f);
+        std::wstring albl = compose_attachments_.empty()
+            ? L"Attach"
+            : (L"Attach (" + std::to_wstring(compose_attachments_.size()) + L")");
+        brush_->SetColor(hatt ? HexColor(0xFFFFFF) : pal.text_primary);
+        rt_->DrawTextW(albl.c_str(), static_cast<UINT32>(albl.size()), tf_btn_center_, compose_attach_rect_, brush_);
+    }
 
     // From row (tap to switch account)
     brush_->SetColor(pal.text_muted);
@@ -2254,8 +2349,35 @@ void MetroApp::DrawPhoneComposeScreen(const MetroPalette& pal, float W, float H)
     rt_->FillRectangle(D2D1::RectF(18.0f, kTopChromeH + 108.0f, W - 18.0f, kTopChromeH + 109.0f), brush_);
     rt_->FillRectangle(D2D1::RectF(18.0f, kTopChromeH + 148.0f, W - 18.0f, kTopChromeH + 149.0f), brush_);
 
+    compose_att_rects_.clear();
+    float p_comp_att_off = 0.0f;
+    if (!compose_attachments_.empty()) {
+        p_comp_att_off = 36.0f;
+        float ax = 18.0f;
+        float ay = kTopChromeH + 154.0f;
+        float max_ax = W - 18.0f;
+        for (const auto& att : compose_attachments_) {
+            std::wstring chip_txt = Utf8ToW(att.filename.c_str()) + L" (" + BurnMail::UiCommon::FormatByteSizeW(att.bytes.size()) + L")  \x00D7";
+            float cw_chip = std::clamp(20.0f + static_cast<float>(chip_txt.size()) * 6.5f, 84.0f, max_ax - 18.0f);
+            if (ax + cw_chip > max_ax && ax > 18.0f) break;
+            D2D1_RECT_F cr = D2D1::RectF(ax, ay, std::min(ax + cw_chip, max_ax), ay + 24.0f);
+            compose_att_rects_.push_back(cr);
+            bool hov = PtIn(cr, mouse_x_, mouse_y_);
+            brush_->SetColor(hov ? HexColor(0xD83B01, 0.18f) : pal.list_selected);
+            rt_->FillRectangle(cr, brush_);
+            brush_->SetColor(hov ? HexColor(0xD83B01) : pal.accent);
+            rt_->DrawRectangle(cr, brush_, 1.2f);
+            brush_->SetColor(pal.text_primary);
+            rt_->DrawTextW(chip_txt.c_str(), static_cast<UINT32>(chip_txt.size()), tf_caption_,
+                D2D1::RectF(cr.left + 8.0f, cr.top + 4.0f, cr.right - 6.0f, cr.bottom - 2.0f), brush_);
+            ax = cr.right + 6.0f;
+        }
+        brush_->SetColor(pal.list_divider);
+        rt_->FillRectangle(D2D1::RectF(18.0f, kTopChromeH + 184.0f, W - 18.0f, kTopChromeH + 185.0f), brush_);
+    }
+
     if (compose_preview_) {
-        D2D1_RECT_F pbox = D2D1::RectF(18.0f, kTopChromeH + 158.0f, W - 18.0f, content_bot - 10.0f);
+        D2D1_RECT_F pbox = D2D1::RectF(18.0f, kTopChromeH + 158.0f + p_comp_att_off, W - 18.0f, content_bot - 10.0f);
         brush_->SetColor(pal.paper_bg);
         rt_->FillRectangle(pbox, brush_);
         brush_->SetColor(pal.list_divider);
@@ -2645,8 +2767,20 @@ bool MetroApp::HandlePhoneLButtonUp(float x, float y) {
         return true;
     }
 
-    // 5. Compose View: From switcher
+    // 5. Compose View: Attach, Attachment Chips, & From switcher
     if (phone_view_ == PhoneView::Compose) {
+        if (PtIn(compose_attach_rect_, x, y)) {
+            PickComposeAttachments();
+            return true;
+        }
+        for (size_t i = 0; i < compose_att_rects_.size() && i < compose_attachments_.size(); ++i) {
+            if (PtIn(compose_att_rects_[i], x, y)) {
+                compose_attachments_.erase(compose_attachments_.begin() + static_cast<ptrdiff_t>(i));
+                LayoutNativeControls();
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return true;
+            }
+        }
         if (!accounts_.empty() && PtIn(compose_from_rect_, x, y)) {
             compose_from_idx_ = (compose_from_idx_ + 1) % static_cast<int>(accounts_.size());
             InvalidateRect(hwnd_, nullptr, FALSE);
@@ -2654,7 +2788,15 @@ bool MetroApp::HandlePhoneLButtonUp(float x, float y) {
         return true;
     }
 
-    // 6. Reading View: Inline Reply & HTML links
+    // 6. Reading View: Attachment chips, Inline Reply & HTML links
+    if (has_active_msg_) {
+        for (const auto& pair : read_att_rects_) {
+            if (PtIn(pair.second, x, y)) {
+                DownloadAndSaveAttachment(pair.first);
+                return true;
+            }
+        }
+    }
     if (inline_reply_open_) {
         if (PtIn(inline_discard_rect_, x, y)) { OpenInlineReply(false); return true; }
         if (PtIn(inline_send_rect_, x, y) && !sending_ && has_active_msg_) {
@@ -2738,7 +2880,7 @@ void MetroApp::OnMouseMove(float x, float y) {
     bool changed = (hover_cap_btn_ != new_cap) || (hover_nav_idx_ != new_nav)
                 || (hover_msg_idx_ != new_msg) || (hover_appbar_id_ != new_appbar)
                 || (hover_cmd_id_ != new_cmd)
-                || flyout_open_ || compose_open_ || inline_reply_open_
+                || flyout_open_ || compose_open_ || inline_reply_open_ || !active_attachments_.empty()
                 || PtIn(nav_new_btn_rect_, x, y) || PtIn(nav_settings_rect_, x, y)
                 || PtIn(nav_appbar_rect_, x, y) || PtIn(sync_btn_rect_, x, y)
                 || PtIn(peek_bar_rect_, x, y);
@@ -3041,6 +3183,15 @@ void MetroApp::OnLButtonUp(float x, float y) {
     // Compose mode buttons
     if (compose_open_) {
         if (PtIn(compose_discard_rect_, x, y)) { OpenCompose(false); return; }
+        if (PtIn(compose_attach_rect_, x, y)) { PickComposeAttachments(); return; }
+        for (size_t i = 0; i < compose_att_rects_.size() && i < compose_attachments_.size(); ++i) {
+            if (PtIn(compose_att_rects_[i], x, y)) {
+                compose_attachments_.erase(compose_attachments_.begin() + static_cast<ptrdiff_t>(i));
+                LayoutNativeControls();
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return;
+            }
+        }
         if (PtIn(compose_md_rect_, x, y)) {
             compose_markdown_ = !compose_markdown_;
             if (compose_preview_) UpdateComposePreview();
@@ -3097,6 +3248,16 @@ void MetroApp::OnLButtonUp(float x, float y) {
             SendMailAsync(active_msg_.account_id, active_msg_.from_email, subj,
                           GetEditUtf8(edit_inline_reply_), active_msg_.message_id, true, true);
             return;
+        }
+    }
+
+    // Received attachment chip click -> Save As & Download
+    if (has_active_msg_) {
+        for (const auto& pair : read_att_rects_) {
+            if (PtIn(pair.second, x, y)) {
+                DownloadAndSaveAttachment(pair.first);
+                return;
+            }
         }
     }
 
@@ -3511,6 +3672,8 @@ void MetroApp::LoadAndShowMessage(const MsgEntry& msg) {
         active_html_.clear();
     }
     html_canvas_.ClearInlineAssets();
+    active_attachments_ = BurnMail::UiCommon::ExtractVisibleAttachments(detail);
+    read_att_rects_.clear();
     std::vector<std::pair<std::string, std::string>> inline_parts;
     for (size_t i = 0; i < detail->attachment_count; ++i) {
         const auto& att = detail->attachments[i];
@@ -3519,6 +3682,7 @@ void MetroApp::LoadAndShowMessage(const MsgEntry& msg) {
         }
     }
     bm_message_detail_free(detail);
+    LayoutNativeControls();
 
     uint64_t seq = msg_load_seq_.fetch_add(1, std::memory_order_acq_rel) + 1;
     if (!inline_parts.empty()) {
@@ -3603,6 +3767,7 @@ void MetroApp::OpenCompose(bool open) {
         SetEditUtf8(edit_compose_to_, "");
         SetEditUtf8(edit_compose_subj_, "");
         SetEditUtf8(edit_compose_body_, "");
+        compose_attachments_.clear();
         if (IsPhoneMode()) {
             SetPhoneView(PhoneView::Compose, true);
         } else {
@@ -3615,6 +3780,66 @@ void MetroApp::OpenCompose(bool open) {
     LayoutNativeControls();
     if (open && edit_compose_to_) SetFocus(edit_compose_to_);
     InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MetroApp::DownloadAndSaveAttachment(const BurnMail::UiCommon::AttachmentItem& att) {
+    if (!client_ || !has_active_msg_) return;
+    std::string dest = BurnMail::UiCommon::PickSaveAttachmentPathWin(hwnd_, att.filename);
+    if (dest.empty()) return;
+
+    status_text_ = L"Downloading attachment...";
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    MsgEntry msg = active_msg_;
+    auto alive = alive_;
+    bm_client_t* cli = client_;
+    std::thread([this, alive, cli, msg, att, dest]() {
+        uint8_t* bytes = nullptr;
+        size_t len = 0;
+        bm_error_t* err = nullptr;
+        bm_status_t st = bm_fetch_attachment(cli, msg.account_id.c_str(), msg.folder_id.c_str(),
+                                             msg.uid.c_str(), att.part_id.c_str(), nullptr, &bytes, &len, &err);
+        std::string err_msg;
+        bool ok = false;
+        if (st == BM_OK) {
+            ok = BurnMail::UiCommon::WriteBytesToFile(dest, bytes, len, err_msg);
+        } else {
+            err_msg = (err && err->message) ? err->message : "Failed to download attachment.";
+        }
+        bm_bytes_free(bytes);
+        bm_error_free(err);
+        if (!alive->load(std::memory_order_acquire)) return;
+        PostUiTask([this, alive, ok, filename = att.filename, err_msg]() {
+            if (!alive->load(std::memory_order_acquire)) return;
+            if (ok) {
+                status_text_ = L"Attachment saved";
+                ShowToast(L"Attachment Saved", Utf8ToW(filename.c_str()));
+            } else {
+                status_text_ = L"Download failed";
+                ShowToast(L"Download Failed", Utf8ToW(err_msg.c_str()));
+            }
+        });
+    }).detach();
+}
+
+void MetroApp::PickComposeAttachments() {
+    auto paths = BurnMail::UiCommon::PickFilesToAttachWin(hwnd_);
+    if (paths.empty()) return;
+    std::string last_err;
+    int added = 0;
+    for (const auto& p : paths) {
+        BurnMail::UiCommon::DraftAttachment da;
+        if (BurnMail::UiCommon::ReadFileToDraftAttachment(p, da, last_err)) {
+            compose_attachments_.push_back(std::move(da));
+            ++added;
+        }
+    }
+    if (added > 0) {
+        LayoutNativeControls();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+    if (!last_err.empty()) {
+        ShowToast(L"Attachment Warning", Utf8ToW(last_err.c_str()));
+    }
 }
 
 void MetroApp::OpenInlineReply(bool open) {
@@ -3762,9 +3987,10 @@ void MetroApp::SendMailAsync(
     status_text_ = L"Sending...";
     InvalidateRect(hwnd_, nullptr, FALSE);
 
-    std::thread([this, from_account_id, to, subject, body, in_reply_to, is_inline, compile_markdown]() {
+    auto user_atts = is_inline ? std::vector<BurnMail::UiCommon::DraftAttachment>{} : compose_attachments_;
+    std::thread([this, from_account_id, to, subject, body, in_reply_to, is_inline, compile_markdown, user_atts = std::move(user_atts)]() {
         bm_compiled_markdown_t* compiled = nullptr;
-        std::vector<bm_attachment_input_t> inline_atts;
+        std::vector<bm_attachment_input_t> all_atts;
         if (compile_markdown) {
             bool is_typst = (body.rfind("#import", 0) == 0 || body.rfind("#include", 0) == 0 ||
                              body.rfind("#set ", 0) == 0 || body.rfind("#show ", 0) == 0 || body.rfind("// typst", 0) == 0);
@@ -3794,10 +4020,20 @@ void MetroApp::SendMailAsync(
                     att.data_len = a.data_len;
                     att.content_id = a.content_id;
                     att.is_inline = true;
-                    inline_atts.push_back(att);
+                    all_atts.push_back(att);
                 }
             }
             bm_error_free(merr);
+        }
+        for (const auto& ua : user_atts) {
+            bm_attachment_input_t att{};
+            att.filename  = ua.filename.c_str();
+            att.mime_type = ua.mime_type.c_str();
+            att.data      = ua.bytes.empty() ? nullptr : ua.bytes.data();
+            att.data_len  = ua.bytes.size();
+            att.content_id = nullptr;
+            att.is_inline  = false;
+            all_atts.push_back(att);
         }
 
         bm_address_t to_addr{ nullptr, to.c_str() };
@@ -3808,9 +4044,9 @@ void MetroApp::SendMailAsync(
         draft.subject = subject.c_str();
         draft.body_plain = (compiled && compiled->plain_text) ? compiled->plain_text : body.c_str();
         if (compiled && compiled->html) draft.body_html = compiled->html;
-        if (!inline_atts.empty()) {
-            draft.attachments = inline_atts.data();
-            draft.attachment_count = inline_atts.size();
+        if (!all_atts.empty()) {
+            draft.attachments = all_atts.data();
+            draft.attachment_count = all_atts.size();
         }
         if (!in_reply_to.empty()) {
             draft.in_reply_to = in_reply_to.c_str();
@@ -3828,7 +4064,7 @@ void MetroApp::SendMailAsync(
             if (st == BM_OK) {
                 status_text_ = L"Sent";
                 if (is_inline) OpenInlineReply(false);
-                else OpenCompose(false);
+                else { compose_attachments_.clear(); OpenCompose(false); }
                 ShowToast(L"Message Sent", L"Delivered via SMTP.");
             } else {
                 status_text_ = L"Send failed";

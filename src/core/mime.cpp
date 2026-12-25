@@ -253,6 +253,113 @@ namespace bm
 			return trim_sv(header_val.substr(val_start, end - val_start));
 		}
 
+		std::string percent_decode(std::string_view s)
+		{
+			auto hex = [](char c) -> int
+			{
+				if (c >= '0' && c <= '9') return c - '0';
+				if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+				if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+				return -1;
+			};
+			std::string out;
+			out.reserve(s.size());
+			for (size_t i = 0; i < s.size(); ++i)
+			{
+				if (s[i] == '%' && i + 2 < s.size())
+				{
+					int hi = hex(s[i + 1]);
+					int lo = hex(s[i + 2]);
+					if (hi >= 0 && lo >= 0)
+					{
+						out.push_back(static_cast<char>((hi << 4) | lo));
+						i += 2;
+						continue;
+					}
+				}
+				out.push_back(s[i]);
+			}
+			return out;
+		}
+
+		std::string percent_encode_rfc2231(std::string_view s)
+		{
+			static constexpr char kHex[] = "0123456789ABCDEF";
+			std::string out;
+			out.reserve(s.size() * 2);
+			for (unsigned char c : s)
+			{
+				bool safe = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+					|| c == '-' || c == '_' || c == '.' || c == '~';
+				if (safe)
+				{
+					out.push_back(static_cast<char>(c));
+				}
+				else
+				{
+					out.push_back('%');
+					out.push_back(kHex[(c >> 4) & 0x0F]);
+					out.push_back(kHex[c & 0x0F]);
+				}
+			}
+			return out;
+		}
+
+		std::string decode_rfc2231_value(std::string_view raw)
+		{
+			// Format: charset'language'percent-encoded-value (e.g. UTF-8''%E6%B5%8B%E8%AF%95.pdf)
+			size_t q1 = raw.find('\'');
+			if (q1 != std::string_view::npos)
+			{
+				size_t q2 = raw.find('\'', q1 + 1);
+				if (q2 != std::string_view::npos)
+				{
+					return percent_decode(raw.substr(q2 + 1));
+				}
+			}
+			return percent_decode(raw);
+		}
+
+		std::string extract_filename_param(std::string_view header_val, std::string_view base_name)
+		{
+			// 1. RFC 2231 single extended param: filename*=UTF-8''...
+			std::string star_val = extract_header_param(header_val, std::string(base_name) + "*");
+			if (!star_val.empty())
+			{
+				return decode_rfc2231_value(star_val);
+			}
+
+			// 2. RFC 2231 continuation params: filename*0*=...; filename*1*=... (or filename*0=...)
+			std::string joined;
+			bool        any_encoded = false;
+			for (int idx = 0; idx < 32; ++idx)
+			{
+				std::string k_enc = std::string(base_name) + "*" + std::to_string(idx) + "*";
+				std::string v = extract_header_param(header_val, k_enc);
+				if (!v.empty())
+				{
+					any_encoded = true;
+					joined += v;
+					continue;
+				}
+				std::string k_plain = std::string(base_name) + "*" + std::to_string(idx);
+				v = extract_header_param(header_val, k_plain);
+				if (!v.empty())
+				{
+					joined += v;
+					continue;
+				}
+				break;
+			}
+			if (!joined.empty())
+			{
+				return any_encoded ? decode_rfc2231_value(joined) : decode_rfc2047(joined);
+			}
+
+			// 3. Standard quoted/RFC 2047 param: filename="..."
+			return decode_rfc2047(extract_header_param(header_val, base_name));
+		}
+
 		AddressRecord parse_single_address(std::string_view raw)
 		{
 			AddressRecord rec;
@@ -463,10 +570,10 @@ namespace bm
 				return;
 			}
 
-			std::string filename = decode_rfc2047(extract_header_param(cd, "filename"));
+			std::string filename = extract_filename_param(cd, "filename");
 			if (filename.empty())
 			{
-				filename = decode_rfc2047(extract_header_param(ct_full, "name"));
+				filename = extract_filename_param(ct_full, "name");
 			}
 			bool is_attachment = cd_lower.rfind("attachment", 0) == 0 || !filename.
 					empty();
@@ -831,15 +938,26 @@ namespace bm
 			std::string mime_type = (att.mime_type && att.mime_type[0] != '\0')
 				                        ? att.mime_type
 				                        : "application/octet-stream";
-			std::string fname = (att.filename && att.filename[0] != '\0')
-				                    ? encode_header_utf8(att.filename)
-				                    : ("attachment-" + std::to_string(idx + 1));
+			std::string raw_fname = (att.filename && att.filename[0] != '\0')
+				                        ? std::string(att.filename)
+				                        : ("attachment-" + std::to_string(idx + 1));
+			std::string fname_hdr = encode_header_utf8(raw_fname);
+			bool has_non_ascii = false;
+			for (unsigned char c : raw_fname)
+			{
+				if (c >= 0x80 || c == '"' || c == '\\' || c == ';') { has_non_ascii = true; break; }
+			}
 
 			target += "--" + boundary + "\r\n";
-			target += "Content-Type: " + mime_type + "; name=\"" + fname + "\"\r\n";
+			target += "Content-Type: " + mime_type + "; name=\"" + fname_hdr + "\"\r\n";
 			target += "Content-Transfer-Encoding: base64\r\n";
 			target += std::string("Content-Disposition: ") + (att.is_inline ? "inline" : "attachment")
-					+ "; filename=\"" + fname + "\"\r\n";
+					+ "; filename=\"" + fname_hdr + "\"";
+			if (has_non_ascii)
+			{
+				target += "; filename*=UTF-8''" + percent_encode_rfc2231(raw_fname);
+			}
+			target += "\r\n";
 			if (att.content_id && att.content_id[0] != '\0')
 			{
 				target += "Content-ID: <" + std::string(att.content_id) + ">\r\n";

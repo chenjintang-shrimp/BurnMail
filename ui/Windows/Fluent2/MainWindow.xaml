@@ -352,6 +352,13 @@
                                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                         </Border>
                                     </Grid>
+
+                                    <!-- Received Attachments Bar (Click any chip to download & save) -->
+                                    <ScrollViewer x:Name="ReadAttachmentsBar" Visibility="Collapsed"
+                                                  HorizontalScrollBarVisibility="Auto"
+                                                  VerticalScrollBarVisibility="Disabled">
+                                        <StackPanel x:Name="ReadAttachmentsPanel" Orientation="Horizontal" Spacing="8" />
+                                    </ScrollViewer>
                                 </StackPanel>
 
                                 <!-- Inline Reply Composer (Windows 10 Mail / Apple Mail style, right above original message!) -->
@@ -461,6 +468,14 @@
                                         <TextBlock Text="Discard" />
                                     </StackPanel>
                                 </Button>
+                                <Button x:Name="ComposeAttachBtn"
+                                        CornerRadius="6" Padding="12,6"
+                                        ToolTipService.ToolTip="Attach files">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <FontIcon Glyph="&#xE723;" FontSize="13" />
+                                        <TextBlock Text="Attach" />
+                                    </StackPanel>
+                                </Button>
                                 <ToggleButton x:Name="ComposeMarkdownToggle"
                                               IsChecked="True"
                                               CornerRadius="6" Padding="10,6"
@@ -523,13 +538,18 @@
 
                         <Border Grid.Row="5" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="20,0,20,0" />
 
-                        <!-- Subject row -->
-                        <Grid Grid.Row="6" Padding="20,8,20,8">
+                        <!-- Subject row + Compose Attachments Strip -->
+                        <StackPanel Grid.Row="6" Padding="20,8,20,8" Spacing="6">
                             <TextBox x:Name="ComposeSubjectBox"
                                      PlaceholderText="Add a subject"
                                      FontSize="18" FontWeight="SemiBold"
                                      BorderThickness="0" Background="Transparent" />
-                        </Grid>
+                            <ScrollViewer x:Name="ComposeAttachmentsBar" Visibility="Collapsed"
+                                          HorizontalScrollBarVisibility="Auto"
+                                          VerticalScrollBarVisibility="Disabled">
+                                <StackPanel x:Name="ComposeAttachmentsPanel" Orientation="Horizontal" Spacing="8" />
+                            </ScrollViewer>
+                        </StackPanel>
 
                         <Border Grid.Row="7" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="20,0,20,0" />
 
