@@ -829,13 +829,25 @@ namespace bm
 							bool is_dark_mode = (std::strcmp(t.bg, kDarkTheme.bg) == 0);
 							if (ctx.math_is_display)
 							{
-								ctx.out() += "<div style=\"text-align:center;margin:12px 0;padding:10px 14px;background:";
-								ctx.out() += t.math_bg;
-								ctx.out() += ";border:1px solid ";
-								ctx.out() += t.border;
-								ctx.out() += ";border-radius:6px;\"><img src=\"cid:" + asset.content_id + "\" alt=\"";
-								append_escaped_html(ctx.out(), ctx.math_buf);
-								ctx.out() += "\"" + dim_attrs + " style=\"" + img_style + "\"/></div>";
+								if (is_dark_mode)
+								{
+									ctx.out() += "<div style=\"text-align:center;margin:12px 0;padding:10px 14px;background:";
+									ctx.out() += t.math_bg;
+									ctx.out() += ";border:1px solid ";
+									ctx.out() += t.border;
+									ctx.out() += ";border-radius:6px;\"><img src=\"cid:" + asset.content_id + "\" alt=\"";
+									append_escaped_html(ctx.out(), ctx.math_buf);
+									ctx.out() += "\"" + dim_attrs + " style=\"" + img_style + "\"/></div>";
+								}
+								else
+								{
+									// Protective white matte keeps dark formula ink legible in forced dark-mode recipients
+									ctx.out() += "<div style=\"text-align:center;margin:12px 0;\">"
+									             "<span style=\"display:inline-block;background:#ffffff;border:1px solid #d0d7de;padding:8px 14px;border-radius:6px;\">"
+									             "<img src=\"cid:" + asset.content_id + "\" alt=\"";
+									append_escaped_html(ctx.out(), ctx.math_buf);
+									ctx.out() += "\"" + dim_attrs + " style=\"" + img_style + "\"/></span></div>";
+								}
 							}
 							else if (is_dark_mode)
 							{
@@ -845,9 +857,11 @@ namespace bm
 							}
 							else
 							{
-								ctx.out() += "<img src=\"cid:" + asset.content_id + "\" alt=\"";
+								// Protective white pill matte prevents black-on-black invisible formulas in dark-mode email clients
+								ctx.out() += "<span style=\"display:inline-block;background:#ffffff;padding:1px 4px;border-radius:3px;\">"
+								             "<img src=\"cid:" + asset.content_id + "\" alt=\"";
 								append_escaped_html(ctx.out(), ctx.math_buf);
-								ctx.out() += "\"" + dim_attrs + " style=\"" + img_style + "\"/>";
+								ctx.out() += "\"" + dim_attrs + " style=\"" + img_style + "\"/></span>";
 							}
 
 							ctx.assets.push_back(std::move(asset));

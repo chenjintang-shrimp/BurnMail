@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <thread>
@@ -381,6 +383,60 @@ int main(int argc, char **argv)
 
 		CHECK(bm_lsp_did_close(lsp, "file:///draft.typ", &err) == BM_OK);
 		bm_lsp_session_stop(lsp);
+	}
+
+	// 8. Test Typst compiler with cross-workspace external template #import (when typst CLI is installed)
+	{
+		if (bm_typst_is_available(nullptr))
+		{
+			namespace fs = std::filesystem;
+			std::error_code ec;
+			fs::path base_tmp = fs::temp_directory_path(ec);
+			fs::path ext_tpl_dir = base_tmp / "burnmail_ext_tpl_ws";
+			fs::path draft_ws    = base_tmp / "burnmail_draft_ws";
+			fs::create_directories(ext_tpl_dir, ec);
+			fs::create_directories(draft_ws, ec);
+
+			fs::path tpl_file = ext_tpl_dir / "letter_tpl.typ";
+			{
+				std::ofstream ofs(tpl_file, std::ios::binary | std::ios::trunc);
+				ofs << "#let greet(who) = [*Hello, #who!*]\n";
+			}
+
+			// Reference external template from a completely separate workspace directory via relative `../` path!
+			const std::string typ_src =
+				"#import \"../burnmail_ext_tpl_ws/letter_tpl.typ\": greet\n"
+				"= BurnMail Typst Cross-Workspace Test\n"
+				"#greet[BurnMail]\n"
+				"$ -2/4 = -1/2, quad sum_(k=1)^oo 1/k^2 = pi^2/6 $\n";
+
+			bm_typst_options_t topts{};
+			topts.struct_size = sizeof(topts);
+			topts.flags       = BM_TYPST_DEFAULT; // Cross-workspace templates enabled by default
+			std::string wd    = draft_ws.string();
+			topts.working_dir = wd.c_str();
+
+			bm_compiled_markdown_t *res = nullptr;
+			bm_error_t             *err = nullptr;
+			CHECK(bm_typst_compile(typ_src.c_str(), typ_src.size(), &topts, &res, &err) == BM_OK);
+			CHECK(err == nullptr);
+			CHECK(res != nullptr);
+			CHECK(res->html != nullptr);
+			// Prose & template output MUST be real selectable HTML, NOT a full-page screenshot!
+			CHECK(std::strstr(res->html, "BurnMail Typst Cross-Workspace Test") != nullptr);
+			CHECK(std::strstr(res->html, "<strong>Hello, BurnMail!</strong>") != nullptr);
+			// ONLY the math equation is embedded as a crisp PNG with protective white matte for dark-mode clients!
+			CHECK(res->inline_asset_count == 1);
+			CHECK(std::strcmp(res->inline_assets[0].content_id, "typst-math-1@burnmail") == 0);
+			CHECK(res->inline_assets[0].data_len > 64);
+			CHECK(res->inline_assets[0].data[0] == 0x89 && res->inline_assets[0].data[1] == 'P');
+			CHECK(std::strstr(res->html, "cid:typst-math-1@burnmail") != nullptr);
+			CHECK(std::strstr(res->html, "background:#ffffff") != nullptr);
+			bm_compiled_markdown_free(res);
+
+			fs::remove_all(ext_tpl_dir, ec);
+			fs::remove_all(draft_ws, ec);
+		}
 	}
 
 	bm_global_cleanup();

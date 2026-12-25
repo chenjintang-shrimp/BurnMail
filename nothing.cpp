@@ -11,3 +11,4 @@
 #include "burnmail/markdown.h"
 #include "burnmail/oauth.h"
 #include "burnmail/types.h"
+#include "burnmail/typst.h"

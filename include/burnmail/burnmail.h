@@ -9,6 +9,7 @@
 #include "burnmail/mail.h"
 #include "burnmail/html_render.h"
 #include "burnmail/markdown.h"
+#include "burnmail/typst.h"
 #include "burnmail/lsp.h"
 
 #endif /* BURNMAIL_H */
