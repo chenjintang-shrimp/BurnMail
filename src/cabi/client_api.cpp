@@ -1,0 +1,1097 @@
+#include "burnmail/burnmail.h"
+
+#include "core/account.hpp"
+#include "core/cancel_token.hpp"
+#include "core/curl_session.hpp"
+#include "core/error_util.hpp"
+#include "imap/imap_client.hpp"
+#include "oauth/oauth.hpp"
+#include "smtp/smtp_client.hpp"
+#include "storage/storage.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <mutex>
+#include <new>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+struct bm_client
+{
+	bm::CurlCommonOptions curl_opts;
+	bm_token_refreshed_cb on_token_refreshed = nullptr;
+	void *                user_data          = nullptr;
+
+	bm::Storage                                      storage;
+	std::mutex                                       accounts_mutex;
+	std::unordered_map<std::string, bm::AccountData> accounts;
+};
+
+struct bm_watch_handle
+{
+	bm_client_t *      client = nullptr;
+	std::string        account_id;
+	std::string        folder_id;
+	bm_watch_event_cb  on_event  = nullptr;
+	void *             user_data = nullptr;
+	bm_cancel_token_t *cancel    = nullptr;
+	std::thread        worker;
+};
+
+namespace bm
+{
+	namespace
+	{
+		int64_t now_utc_ms()
+		{
+			using namespace std::chrono;
+			return duration_cast<milliseconds>(
+				system_clock::now().time_since_epoch()).count();
+		}
+
+		Result<AccountData> get_account_with_fresh_token(
+				bm_client_t *      client,
+				std::string_view   account_id,
+				bm_cancel_token_t *cancel
+			)
+		{
+			if (!client)
+			{
+				return Error::make(BM_ERR_INVALID_ARG, "client is NULL");
+			}
+			if (account_id.empty())
+			{
+				return Error::make(BM_ERR_INVALID_ARG, "account_id is empty");
+			}
+
+			AccountData acc;
+			{
+				std::lock_guard<std::mutex> lock(client->accounts_mutex);
+				auto it = client->accounts.find(std::string(account_id));
+				if (it == client->accounts.end())
+				{
+					return Error::make(
+						BM_ERR_NOT_FOUND,
+						"Account not found: " + std::string(account_id));
+				}
+				acc = it->second;
+			}
+
+			// Automatically refresh OAuth2 access token if within 60s of expiry
+			if (acc.auth_kind == BM_AUTH_OAUTH2_XOAUTH2
+				&& acc.oauth.has_value()
+				&& !acc.refresh_token.empty()
+				&& acc.token_expires_at_ms > 0
+				&& now_utc_ms() + 60000 >= acc.token_expires_at_ms)
+			{
+				OAuthConfigData oauth_cfg = *acc.oauth;
+				if (oauth_cfg.ca_bundle_path.empty())
+				{
+					oauth_cfg.ca_bundle_path = client->curl_opts.ca_bundle_path;
+				}
+				if (oauth_cfg.proxy.mode == BM_PROXY_SYSTEM && client->curl_opts.proxy.
+					mode != BM_PROXY_SYSTEM)
+				{
+					oauth_cfg.proxy = client->curl_opts.proxy;
+				}
+
+				auto refreshed = oauth_refresh_token(
+					oauth_cfg,
+					acc.refresh_token,
+					cancel);
+				if (!refreshed)
+				{
+					return refreshed.error();
+				}
+
+				acc.access_token = refreshed.value().access_token;
+				if (!refreshed.value().refresh_token.empty())
+				{
+					acc.refresh_token = refreshed.value().refresh_token;
+				}
+				acc.token_expires_at_ms = refreshed.value().expires_at_ms;
+
+				{
+					std::lock_guard<std::mutex> lock(client->accounts_mutex);
+					auto it = client->accounts.find(acc.account_id);
+					if (it != client->accounts.end())
+					{
+						it->second.access_token        = acc.access_token;
+						it->second.refresh_token       = acc.refresh_token;
+						it->second.token_expires_at_ms = acc.token_expires_at_ms;
+					}
+				}
+
+				if (client->on_token_refreshed)
+				{
+					bm_oauth_tokens_t *c_tokens = to_c_oauth_tokens(refreshed.value());
+					if (c_tokens)
+					{
+						client->on_token_refreshed(
+							acc.account_id.c_str(),
+							c_tokens,
+							client->user_data);
+						bm_oauth_tokens_free(c_tokens);
+					}
+				}
+			}
+
+			return acc;
+		}
+
+		void fill_c_address(bm_address_t &dst, const AddressRecord &src)
+		{
+			dst.display_name = dup_cstr_optional(src.display_name);
+			dst.email        = dup_cstr(src.email);
+		}
+
+		void free_c_address(bm_address_t &addr)
+		{
+			delete[] const_cast<char *>(addr.display_name);
+			delete[] const_cast<char *>(addr.email);
+		}
+
+		bm_address_t *alloc_c_address_array(
+			const std::vector<AddressRecord> &src,
+			size_t &                          out_count)
+		{
+			out_count = src.size();
+			if (src.empty()) return nullptr;
+			auto *arr = new(std::nothrow) bm_address_t[src.size()]{};
+			if (!arr)
+			{
+				out_count = 0;
+				return nullptr;
+			}
+			for (size_t i = 0; i < src.size(); ++i)
+			{
+				fill_c_address(arr[i], src[i]);
+			}
+			return arr;
+		}
+
+		void fill_c_summary(bm_message_summary_t &dst, const MessageRecord &src)
+		{
+			dst.message_uid = dup_cstr(src.message_uid);
+			dst.message_id  = dup_cstr_optional(src.message_id);
+			dst.thread_id   = dup_cstr_optional(src.thread_id);
+			dst.subject     = dup_cstr_optional(src.subject);
+			dst.snippet     = dup_cstr_optional(src.snippet);
+			fill_c_address(dst.from, src.from);
+			dst.to              = alloc_c_address_array(src.to, dst.to_count);
+			dst.date_ms         = src.date_ms;
+			dst.flags           = src.flags;
+			dst.size_bytes      = src.size_bytes;
+			dst.has_attachments = src.has_attachments;
+		}
+
+		void free_c_summary_fields(bm_message_summary_t &s)
+		{
+			delete[] s.message_uid;
+			delete[] s.message_id;
+			delete[] s.thread_id;
+			delete[] s.subject;
+			delete[] s.snippet;
+			free_c_address(s.from);
+			if (s.to)
+			{
+				for (size_t i = 0; i < s.to_count; ++i) free_c_address(s.to[i]);
+				delete[] s.to;
+			}
+		}
+	} // namespace
+}     // namespace bm
+
+extern "C"
+{
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_client_create(
+			const bm_client_options_t *options,
+			bm_client_t **             out_client,
+			bm_error_t **              out_error
+		)
+	{
+		bm::clear_out_error(out_error);
+		if (!out_client)
+		{
+			return bm::set_out_error(
+				out_error,
+				bm::Error::make(BM_ERR_INVALID_ARG, "out_client is NULL"));
+		}
+		*out_client = nullptr;
+		if (!options || options->struct_size != sizeof(bm_client_options_t))
+		{
+			return bm::set_out_error(
+				out_error,
+				bm::Error::make(BM_ERR_INVALID_ARG, "Invalid bm_client_options_t"));
+		}
+
+		auto *client = new(std::nothrow) bm_client{};
+		if (!client)
+		{
+			return bm::set_out_error(
+				out_error,
+				bm::Error::make(BM_ERR_OUT_OF_MEMORY, "Out of memory"));
+		}
+
+		if (options->ca_bundle_path) client->curl_opts.ca_bundle_path = options->
+				ca_bundle_path;
+		if (options->connect_timeout_ms > 0) client->curl_opts.connect_timeout_ms =
+				options->connect_timeout_ms;
+		if (options->request_timeout_ms > 0) client->curl_opts.request_timeout_ms =
+				options->request_timeout_ms;
+		client->curl_opts.proxy    = bm::ProxySettings::from_c(options->proxy);
+		client->on_token_refreshed = options->on_token_refreshed;
+		client->user_data          = options->user_data;
+
+		std::string db_path = options->db_path ? options->db_path : ":memory:";
+		auto        db_res  = client->storage.open(db_path);
+		if (!db_res)
+		{
+			delete client;
+			return bm::set_out_error(out_error, db_res.error());
+		}
+
+		*out_client = client;
+		return BM_OK;
+	}
+
+BURNMAIL_API void BURNMAIL_CALL bm_client_destroy(bm_client_t *client)
+	{
+		if (!client) return;
+		client->storage.close();
+		delete client;
+	}
+
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_account_upsert(
+			bm_client_t *              client,
+			const bm_account_config_t *config,
+			bm_error_t **              out_error
+		)
+	{
+		bm::clear_out_error(out_error);
+		if (!client || !config || config->struct_size != sizeof(bm_account_config_t))
+		{
+			return bm::set_out_error(
+				out_error,
+				bm::Error::make(
+					BM_ERR_INVALID_ARG,
+					"Invalid client or bm_account_config_t"));
+		}
+		if (!config->account_id || config->account_id[0] == '\0' || !config->email ||
+			config->email[0] == '\0')
+		{
+			return bm::set_out_error(
+				out_error,
+				bm::Error::make(BM_ERR_INVALID_ARG, "account_id and email are required"));
+		}
+		if (config->provider == BM_PROVIDER_JMAP)
+		{
+			return bm::set_out_error(
+				out_error,
+				bm::Error::make(
+					BM_ERR_UNSUPPORTED,
+					"JMAP backend is not implemented yet"));
+		}
+
+		bm::AccountData acc;
+		acc.account_id = config->account_id;
+		acc.email      = config->email;
+		if (config->display_name) acc.display_name = config->display_name;
+		acc.provider  = config->provider;
+		acc.auth_kind = config->auth_kind;
+
+		if (config->imap.host) acc.imap.host = config->imap.host;
+		acc.imap.port     = config->imap.port;
+		acc.imap.security = config->imap.security;
+
+		if (config->smtp.host) acc.smtp.host = config->smtp.host;
+		acc.smtp.port     = config->smtp.port;
+		acc.smtp.security = config->smtp.security;
+
+		if (config->username) acc.username = config->username;
+		if (config->password) acc.password = config->password;
+		if (config->access_token) acc.access_token = config->access_token;
+		if (config->refresh_token) acc.refresh_token = config->refresh_token;
+		acc.token_expires_at_ms = config->token_expires_at_ms;
+
+		if (config->oauth)
+		{
+			auto oauth_res = bm::OAuthConfigData::from_c(config->oauth);
+			if (!oauth_res) return bm::set_out_error(out_error, oauth_res.error());
+			acc.oauth = std::move(oauth_res.value());
+		}
+
+		acc.apply_provider_defaults();
+
+		auto db_res = client->storage.upsert_account_meta(
+				acc.account_id,
+				acc.email,
+				acc.display_name,
+				acc.provider,
+				acc.auth_kind
+			);
+		if (!db_res) return bm::set_out_error(out_error, db_res.error());
+
+		{
+			std::lock_guard<std::mutex> lock(client->accounts_mutex);
+			client->accounts[acc.account_id] = std::move(acc);
+		}
+		return BM_OK;
+	}
+
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_account_remove(
+			bm_client_t *client,
+			const char * account_id,
+			bm_error_t **out_error
+		)
+	{
+		bm::clear_out_error(out_error);
+		if (!client || !account_id || account_id[0] == '\0')
+		{
+			return bm::set_out_error(
+				out_error,
+				bm::Error::make(BM_ERR_INVALID_ARG, "Invalid client or account_id"));
+		}
+		{
+			std::lock_guard<std::mutex> lock(client->accounts_mutex);
+			client->accounts.erase(account_id);
+		}
+		auto db_res = client->storage.remove_account(account_id);
+		if (!db_res) return bm::set_out_error(out_error, db_res.error());
+		return BM_OK;
+	}
+
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_account_update_tokens(
+			bm_client_t *client,
+			const char * account_id,
+			const char * access_token,
+			const char * refresh_token,
+			int64_t      expires_at_ms,
+			bm_error_t **out_error
+		)
+	{
+		bm::clear_out_error(out_error);
+		if (!client || !account_id || account_id[0] == '\0' || !access_token)
+		{
+			return bm::set_out_error(
+				out_error,
+				bm::Error::make(BM_ERR_INVALID_ARG, "Invalid arguments"));
+		}
+		std::lock_guard<std::mutex> lock(client->accounts_mutex);
+		auto                        it = client->accounts.find(account_id);
+		if (it == client->accounts.end())
+		{
+			return bm::set_out_error(
+				out_error,
+				bm::Error::make(BM_ERR_NOT_FOUND, "Account not found"));
+		}
+		it->second.access_token = access_token;
+		if (refresh_token) it->second.refresh_token = refresh_token;
+		it->second.token_expires_at_ms = expires_at_ms;
+		return BM_OK;
+	}
+
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_account_test_connection(
+			bm_client_t *      client,
+			const char *       account_id,
+			bm_cancel_token_t *cancel,
+			bm_error_t **      out_error
+		)
+	{
+		bm::clear_out_error(out_error);
+		auto acc = bm::get_account_with_fresh_token(
+			client,
+			account_id ? account_id : "",
+			cancel);
+		if (!acc) return bm::set_out_error(out_error, acc.error());
+
+		auto imap_res = bm::imap_test_connection(acc.value(), client->curl_opts, cancel);
+		if (!imap_res) return bm::set_out_error(out_error, imap_res.error());
+
+		auto smtp_res = bm::smtp_test_connection(acc.value(), client->curl_opts, cancel);
+		if (!smtp_res) return bm::set_out_error(out_error, smtp_res.error());
+
+		return BM_OK;
+	}
+
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_list_folders(
+			bm_client_t *      client,
+			const char *       account_id,
+			bool               refresh_remote,
+			bm_cancel_token_t *cancel,
+			bm_folder_list_t **out_folders,
+			bm_error_t **      out_error
+		)
+	{
+		bm::clear_out_error(out_error);
+		if (!out_folders)
+		{
+			return bm::set_out_error(
+				out_error,
+				bm::Error::make(BM_ERR_INVALID_ARG, "out_folders is NULL"));
+		}
+		*out_folders = nullptr;
+
+		auto acc = bm::get_account_with_fresh_token(
+			client,
+			account_id ? account_id : "",
+			cancel);
+		if (!acc) return bm::set_out_error(out_error, acc.error());
+
+		std::vector<bm::FolderRecord> folders;
+		if (refresh_remote)
+		{
+			auto remote = bm::imap_list_folders(acc.value(), client->curl_opts, cancel);
+			if (!remote) return bm::set_out_error(out_error, remote.error());
+			folders   = std::move(remote.value());
+			auto save = client->storage.upsert_folders(acc.value().account_id, folders);
+			if (!save) return bm::set_out_error(out_error, save.error());
+		}
+		else
+		{
+			auto local = client->storage.list_folders(acc.value().account_id);
+			if (!local) return bm::set_out_error(out_error, local.error());
+			folders = std::move(local.value());
+		}
+
+		auto *list = new(std::nothrow) bm_folder_list_t{};
+		if (!list) return bm::set_out_error(
+			out_error,
+			bm::Error::make(BM_ERR_OUT_OF_MEMORY, "Out of memory"));
+
+		list->count = folders.size();
+		if (!folders.empty())
+		{
+			list->items = new(std::nothrow) bm_folder_t[folders.size()]{};
+			if (!list->items)
+			{
+				delete list;
+				return bm::set_out_error(
+					out_error,
+					bm::Error::make(BM_ERR_OUT_OF_MEMORY, "Out of memory"));
+			}
+			for (size_t i = 0; i < folders.size(); ++i)
+			{
+				list->items[i].folder_id    = bm::dup_cstr(folders[i].folder_id);
+				list->items[i].display_name = bm::dup_cstr(folders[i].display_name);
+				list->items[i].delimiter    = bm::dup_cstr_optional(folders[i].delimiter);
+				list->items[i].role         = folders[i].role;
+				list->items[i].total_count  = folders[i].total_count;
+				list->items[i].unread_count = folders[i].unread_count;
+				list->items[i].uid_validity = folders[i].uid_validity;
+			}
+		}
+
+		*out_folders = list;
+		return BM_OK;
+	}
+
+BURNMAIL_API void BURNMAIL_CALL bm_folder_list_free(bm_folder_list_t *list)
+	{
+		if (!list) return;
+		if (list->items)
+		{
+			for (size_t i = 0; i < list->count; ++i)
+			{
+				delete[] list->items[i].folder_id;
+				delete[] list->items[i].display_name;
+				delete[] list->items[i].delimiter;
+			}
+			delete[] list->items;
+		}
+		delete list;
+	}
+
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_sync_folder(
+			bm_client_t *       client,
+			const char *        account_id,
+			const char *        folder_id,
+			uint32_t            max_initial_fetch,
+			bm_sync_progress_cb on_progress,
+			void *              user_data,
+			bm_cancel_token_t * cancel,
+			bm_error_t **       out_error
+		)
+	{
+		bm::clear_out_error(out_error);
+		if (!folder_id || folder_id[0] == '\0')
+		{
+			return bm::set_out_error(
+				out_error,
+				bm::Error::make(BM_ERR_INVALID_ARG, "folder_id is required"));
+		}
+
+		auto acc = bm::get_account_with_fresh_token(
+			client,
+			account_id ? account_id : "",
+			cancel);
+		if (!acc) return bm::set_out_error(out_error, acc.error());
+
+		auto st_res = bm::imap_folder_status(
+			acc.value(),
+			folder_id,
+			client->curl_opts,
+			cancel);
+		if (!st_res) return bm::set_out_error(out_error, st_res.error());
+
+		uint64_t last_uid = 0;
+		auto local_folder = client->storage.get_folder(acc.value().account_id, folder_id);
+		if (local_folder && local_folder.value().has_value())
+		{
+			if (local_folder.value()->uid_validity == st_res.value().uid_validity)
+			{
+				last_uid = local_folder.value()->last_synced_uid;
+			}
+		}
+
+		auto uids_res = bm::imap_search_uids(
+			acc.value(),
+			folder_id,
+			last_uid > 0 ? last_uid + 1 : 0,
+			client->curl_opts,
+			cancel);
+		if (!uids_res) return bm::set_out_error(out_error, uids_res.error());
+
+		auto &uids = uids_res.value();
+		if (last_uid == 0 && max_initial_fetch > 0 && uids.size() > max_initial_fetch)
+		{
+			uids.erase(
+				uids.begin(),
+				uids.end() - static_cast<ptrdiff_t>(max_initial_fetch));
+		}
+
+		uint32_t total       = static_cast<uint32_t>(uids.size());
+		uint32_t fetched     = 0;
+		uint64_t highest_uid = last_uid;
+
+		for (uint64_t uid: uids)
+		{
+			if (bm::is_cancelled(cancel))
+			{
+				return bm::set_out_error(
+					out_error,
+					bm::Error::make(BM_ERR_CANCELLED, "Sync cancelled"));
+			}
+			auto msg_res = bm::imap_fetch_message(
+				acc.value(),
+				folder_id,
+				std::to_string(uid),
+				client->curl_opts,
+				cancel);
+			if (!msg_res) return bm::set_out_error(out_error, msg_res.error());
+
+			auto up = client->storage.upsert_message(
+				acc.value().account_id,
+				folder_id,
+				msg_res.value().record);
+			if (!up) return bm::set_out_error(out_error, up.error());
+
+			if (uid > highest_uid) highest_uid = uid;
+			++fetched;
+			if (on_progress)
+			{
+				bm_sync_progress_t prog{fetched, total};
+				on_progress(&prog, user_data);
+			}
+		}
+
+		auto save_st = client->storage.update_folder_sync_state(
+				acc.value().account_id,
+				folder_id,
+				st_res.value().uid_validity,
+				highest_uid
+			);
+		if (!save_st) return bm::set_out_error(out_error, save_st.error());
+		return BM_OK;
+	}
+
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_query_messages(
+			bm_client_t *               client,
+			const char *                account_id,
+			const char *                folder_id,
+			const char *                search_query,
+			uint32_t                    offset,
+			uint32_t                    limit,
+			bm_message_summary_list_t **out_messages,
+			bm_error_t **               out_error
+		)
+	{
+		bm::clear_out_error(out_error);
+		if (!client || !account_id || !folder_id || !out_messages)
+		{
+			return bm::set_out_error(
+				out_error,
+				bm::Error::make(BM_ERR_INVALID_ARG, "Invalid arguments"));
+		}
+		*out_messages = nullptr;
+
+		auto res = client->storage.query_messages(
+				account_id,
+				folder_id,
+				search_query ? search_query : "",
+				offset,
+				limit
+			);
+		if (!res) return bm::set_out_error(out_error, res.error());
+
+		auto *list = new(std::nothrow) bm_message_summary_list_t{};
+		if (!list) return bm::set_out_error(
+			out_error,
+			bm::Error::make(BM_ERR_OUT_OF_MEMORY, "Out of memory"));
+
+		list->count = res.value().size();
+		if (!res.value().empty())
+		{
+			list->items = new(std::nothrow) bm_message_summary_t[res.value().size()]{};
+			if (!list->items)
+			{
+				delete list;
+				return bm::set_out_error(
+					out_error,
+					bm::Error::make(BM_ERR_OUT_OF_MEMORY, "Out of memory"));
+			}
+			for (size_t i = 0; i < res.value().size(); ++i)
+			{
+				bm::fill_c_summary(list->items[i], res.value()[i]);
+			}
+		}
+		*out_messages = list;
+		return BM_OK;
+	}
+
+BURNMAIL_API void BURNMAIL_CALL bm_message_summary_list_free(
+		bm_message_summary_list_t *list)
+	{
+		if (!list) return;
+		if (list->items)
+		{
+			for (size_t i = 0; i < list->count; ++i)
+			{
+				bm::free_c_summary_fields(list->items[i]);
+			}
+			delete[] list->items;
+		}
+		delete list;
+	}
+
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_fetch_message(
+			bm_client_t *         client,
+			const char *          account_id,
+			const char *          folder_id,
+			const char *          message_uid,
+			bm_cancel_token_t *   cancel,
+			bm_message_detail_t **out_detail,
+			bm_error_t **         out_error
+		)
+	{
+		bm::clear_out_error(out_error);
+		if (!client || !account_id || !folder_id || !message_uid || !out_detail)
+		{
+			return bm::set_out_error(
+				out_error,
+				bm::Error::make(BM_ERR_INVALID_ARG, "Invalid arguments"));
+		}
+		*out_detail = nullptr;
+
+		bm::MessageRecord rec;
+		bool have_local = false;
+		auto local = client->storage.get_message(account_id, folder_id, message_uid);
+		if (local && local.value().has_value() && local.value()->body_fetched)
+		{
+			rec        = std::move(*local.value());
+			have_local = true;
+		}
+
+		if (!have_local)
+		{
+			auto acc = bm::get_account_with_fresh_token(client, account_id, cancel);
+			if (!acc) return bm::set_out_error(out_error, acc.error());
+
+			auto remote = bm::imap_fetch_message(
+				acc.value(),
+				folder_id,
+				message_uid,
+				client->curl_opts,
+				cancel);
+			if (!remote) return bm::set_out_error(out_error, remote.error());
+			rec = std::move(remote.value().record);
+			(void) client->storage.upsert_message(account_id, folder_id, rec);
+		}
+
+		auto *detail = new(std::nothrow) bm_message_detail_t{};
+		if (!detail) return bm::set_out_error(
+			out_error,
+			bm::Error::make(BM_ERR_OUT_OF_MEMORY, "Out of memory"));
+
+		bm::fill_c_summary(detail->summary, rec);
+		detail->cc       = bm::alloc_c_address_array(rec.cc, detail->cc_count);
+		detail->reply_to = bm::alloc_c_address_array(
+			rec.reply_to,
+			detail->reply_to_count);
+		detail->body_plain       = bm::dup_cstr_optional(rec.body_plain);
+		detail->body_html        = bm::dup_cstr_optional(rec.body_html);
+		detail->attachment_count = rec.attachments.size();
+		if (!rec.attachments.empty())
+		{
+			detail->attachments = new(std::nothrow) bm_attachment_meta_t[rec.attachments.
+				size()]{};
+			if (detail->attachments)
+			{
+				for (size_t i = 0; i < rec.attachments.size(); ++i)
+				{
+					detail->attachments[i].part_id = bm::dup_cstr(
+						rec.attachments[i].part_id);
+					detail->attachments[i].filename = bm::dup_cstr(
+						rec.attachments[i].filename);
+					detail->attachments[i].mime_type = bm::dup_cstr(
+						rec.attachments[i].mime_type);
+					detail->attachments[i].content_id = bm::dup_cstr_optional(
+						rec.attachments[i].content_id);
+					detail->attachments[i].size_bytes = rec.attachments[i].size_bytes;
+					detail->attachments[i].is_inline  = rec.attachments[i].is_inline;
+				}
+			}
+			else
+			{
+				detail->attachment_count = 0;
+			}
+		}
+
+		*out_detail = detail;
+		return BM_OK;
+	}
+
+BURNMAIL_API void BURNMAIL_CALL bm_message_detail_free(bm_message_detail_t *detail)
+	{
+		if (!detail) return;
+		bm::free_c_summary_fields(detail->summary);
+		if (detail->cc)
+		{
+			for (size_t i = 0; i < detail->cc_count; ++i) bm::free_c_address(
+				detail->cc[i]);
+			delete[] detail->cc;
+		}
+		if (detail->reply_to)
+		{
+			for (size_t i = 0; i < detail->reply_to_count; ++i) bm::free_c_address(
+				detail->reply_to[i]);
+			delete[] detail->reply_to;
+		}
+		delete[] detail->body_plain;
+		delete[] detail->body_html;
+		if (detail->attachments)
+		{
+			for (size_t i = 0; i < detail->attachment_count; ++i)
+			{
+				delete[] detail->attachments[i].part_id;
+				delete[] detail->attachments[i].filename;
+				delete[] detail->attachments[i].mime_type;
+				delete[] detail->attachments[i].content_id;
+			}
+			delete[] detail->attachments;
+		}
+		delete detail;
+	}
+
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_fetch_attachment(
+			bm_client_t *      client,
+			const char *       account_id,
+			const char *       folder_id,
+			const char *       message_uid,
+			const char *       part_id,
+			bm_cancel_token_t *cancel,
+			uint8_t **         out_bytes,
+			size_t *           out_len,
+			bm_error_t **      out_error
+		)
+	{
+		bm::clear_out_error(out_error);
+		if (!client || !account_id || !folder_id || !message_uid || !part_id || !out_bytes
+			|| !out_len)
+		{
+			return bm::set_out_error(
+				out_error,
+				bm::Error::make(BM_ERR_INVALID_ARG, "Invalid arguments"));
+		}
+		*out_bytes = nullptr;
+		*out_len   = 0;
+
+		auto acc = bm::get_account_with_fresh_token(client, account_id, cancel);
+		if (!acc) return bm::set_out_error(out_error, acc.error());
+
+		auto remote = bm::imap_fetch_message(
+			acc.value(),
+			folder_id,
+			message_uid,
+			client->curl_opts,
+			cancel);
+		if (!remote) return bm::set_out_error(out_error, remote.error());
+
+		auto it = remote.value().attachment_payloads.find(part_id);
+		if (it == remote.value().attachment_payloads.end())
+		{
+			return bm::set_out_error(
+				out_error,
+				bm::Error::make(BM_ERR_NOT_FOUND, "Attachment part not found"));
+		}
+
+		const auto &bytes = it->second;
+		if (!bytes.empty())
+		{
+			auto *buf = new(std::nothrow) uint8_t[bytes.size()];
+			if (!buf) return bm::set_out_error(
+				out_error,
+				bm::Error::make(BM_ERR_OUT_OF_MEMORY, "Out of memory"));
+			std::memcpy(buf, bytes.data(), bytes.size());
+			*out_bytes = buf;
+			*out_len   = bytes.size();
+		}
+		return BM_OK;
+	}
+
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_set_message_flags(
+			bm_client_t *      client,
+			const char *       account_id,
+			const char *       folder_id,
+			const char *const* message_uids,
+			size_t             uid_count,
+			uint32_t           add_flags,
+			uint32_t           remove_flags,
+			bm_cancel_token_t *cancel,
+			bm_error_t **      out_error
+		)
+	{
+		bm::clear_out_error(out_error);
+		if (!client || !account_id || !folder_id || (!message_uids && uid_count > 0))
+		{
+			return bm::set_out_error(
+				out_error,
+				bm::Error::make(BM_ERR_INVALID_ARG, "Invalid arguments"));
+		}
+
+		auto acc = bm::get_account_with_fresh_token(client, account_id, cancel);
+		if (!acc) return bm::set_out_error(out_error, acc.error());
+
+		std::vector<std::string> uids;
+		uids.reserve(uid_count);
+		for (size_t i = 0; i < uid_count; ++i)
+		{
+			if (message_uids[i]) uids.emplace_back(message_uids[i]);
+		}
+
+		auto res = bm::imap_set_flags(
+			acc.value(),
+			folder_id,
+			uids,
+			add_flags,
+			remove_flags,
+			client->curl_opts,
+			cancel);
+		if (!res) return bm::set_out_error(out_error, res.error());
+
+		(void) client->storage.update_message_flags(
+			account_id,
+			folder_id,
+			uids,
+			add_flags,
+			remove_flags);
+		return BM_OK;
+	}
+
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_move_messages(
+			bm_client_t *      client,
+			const char *       account_id,
+			const char *       src_folder_id,
+			const char *       dst_folder_id,
+			const char *const* message_uids,
+			size_t             uid_count,
+			bm_cancel_token_t *cancel,
+			bm_error_t **      out_error
+		)
+	{
+		bm::clear_out_error(out_error);
+		if (!client || !account_id || !src_folder_id || !dst_folder_id || (!message_uids
+			&& uid_count > 0))
+		{
+			return bm::set_out_error(
+				out_error,
+				bm::Error::make(BM_ERR_INVALID_ARG, "Invalid arguments"));
+		}
+
+		auto acc = bm::get_account_with_fresh_token(client, account_id, cancel);
+		if (!acc) return bm::set_out_error(out_error, acc.error());
+
+		std::vector<std::string> uids;
+		uids.reserve(uid_count);
+		for (size_t i = 0; i < uid_count; ++i)
+		{
+			if (message_uids[i]) uids.emplace_back(message_uids[i]);
+		}
+
+		auto res = bm::imap_move_messages(
+			acc.value(),
+			src_folder_id,
+			dst_folder_id,
+			uids,
+			client->curl_opts,
+			cancel);
+		if (!res) return bm::set_out_error(out_error, res.error());
+
+		(void) client->storage.delete_messages(account_id, src_folder_id, uids);
+		return BM_OK;
+	}
+
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_send_message(
+			bm_client_t *      client,
+			const char *       account_id,
+			const bm_draft_t * draft,
+			bm_cancel_token_t *cancel,
+			bm_error_t **      out_error
+		)
+	{
+		bm::clear_out_error(out_error);
+		if (!client || !account_id || !draft || draft->struct_size != sizeof(bm_draft_t))
+		{
+			return bm::set_out_error(
+				out_error,
+				bm::Error::make(BM_ERR_INVALID_ARG, "Invalid arguments"));
+		}
+
+		auto acc = bm::get_account_with_fresh_token(client, account_id, cancel);
+		if (!acc) return bm::set_out_error(out_error, acc.error());
+
+		auto res = bm::smtp_send_message(acc.value(), *draft, client->curl_opts, cancel);
+		if (!res) return bm::set_out_error(out_error, res.error());
+		return BM_OK;
+	}
+
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_folder_watch_start(
+			bm_client_t *       client,
+			const char *        account_id,
+			const char *        folder_id,
+			bm_watch_event_cb   on_event,
+			void *              user_data,
+			bm_watch_handle_t **out_watch,
+			bm_error_t **       out_error
+		)
+	{
+		bm::clear_out_error(out_error);
+		if (!client || !account_id || !folder_id || !on_event || !out_watch)
+		{
+			return bm::set_out_error(
+				out_error,
+				bm::Error::make(BM_ERR_INVALID_ARG, "Invalid arguments"));
+		}
+		*out_watch = nullptr;
+
+		auto *watch = new(std::nothrow) bm_watch_handle{};
+		if (!watch) return bm::set_out_error(
+			out_error,
+			bm::Error::make(BM_ERR_OUT_OF_MEMORY, "Out of memory"));
+
+		watch->client     = client;
+		watch->account_id = account_id;
+		watch->folder_id  = folder_id;
+		watch->on_event   = on_event;
+		watch->user_data  = user_data;
+		watch->cancel     = bm_cancel_token_create();
+
+		watch->worker = std::thread(
+			[watch]()
+			{
+				uint64_t last_uid_next = 0;
+				uint32_t last_unseen   = 0;
+				bool     initialized   = false;
+
+				while (!bm::is_cancelled(watch->cancel))
+				{
+					auto acc = bm::get_account_with_fresh_token(
+						watch->client,
+						watch->account_id,
+						watch->cancel);
+					if (!acc)
+					{
+						if (!bm::is_cancelled(watch->cancel))
+						{
+							watch->on_event(
+								watch->account_id.c_str(),
+								watch->folder_id.c_str(),
+								BM_WATCH_DISCONNECTED,
+								watch->user_data);
+						}
+					}
+					else
+					{
+						auto st = bm::imap_folder_status(
+							acc.value(),
+							watch->folder_id,
+							watch->client->curl_opts,
+							watch->cancel);
+						if (!st)
+						{
+							if (!bm::is_cancelled(watch->cancel))
+							{
+								watch->on_event(
+									watch->account_id.c_str(),
+									watch->folder_id.c_str(),
+									BM_WATCH_DISCONNECTED,
+									watch->user_data);
+							}
+						}
+						else
+						{
+							if (!initialized)
+							{
+								last_uid_next = st.value().uid_next;
+								last_unseen   = st.value().unseen;
+								initialized   = true;
+							}
+							else if (st.value().uid_next > last_uid_next)
+							{
+								last_uid_next = st.value().uid_next;
+								last_unseen   = st.value().unseen;
+								watch->on_event(
+									watch->account_id.c_str(),
+									watch->folder_id.c_str(),
+									BM_WATCH_NEW_MAIL,
+									watch->user_data);
+							}
+							else if (st.value().unseen != last_unseen)
+							{
+								last_unseen = st.value().unseen;
+								watch->on_event(
+									watch->account_id.c_str(),
+									watch->folder_id.c_str(),
+									BM_WATCH_FLAGS_CHANGED,
+									watch->user_data);
+							}
+						}
+					}
+
+					// Sleep 15s in 250ms slices for responsive stop
+					for (int i = 0; i < 60 && !bm::is_cancelled(watch->cancel); ++i)
+					{
+						std::this_thread::sleep_for(std::chrono::milliseconds(250));
+					}
+				}
+			});
+
+		*out_watch = watch;
+		return BM_OK;
+	}
+
+BURNMAIL_API void BURNMAIL_CALL bm_folder_watch_stop(bm_watch_handle_t *watch)
+	{
+		if (!watch) return;
+		bm_cancel_token_cancel(watch->cancel);
+		if (watch->worker.joinable())
+		{
+			watch->worker.join();
+		}
+		bm_cancel_token_destroy(watch->cancel);
+		delete watch;
+	}
+} // extern "C"
