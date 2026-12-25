@@ -66,20 +66,8 @@ void HtmlRendererD2D::ClearInlineAssets() {
     inline_assets_.clear();
 }
 
-const std::vector<uint8_t>* HtmlRendererD2D::ResolveImageBytes(const std::string& src) {
-    if (src.empty()) return nullptr;
-    if (src.rfind("cid:", 0) == 0) {
-        auto it = inline_assets_.find(src.substr(4));
-        return (it != inline_assets_.end() && !it->second.empty()) ? &it->second : nullptr;
-    }
-    if (src.rfind("data:image/png;base64,", 0) == 0) {
-        auto it = decoded_b64_.find(src);
-        if (it == decoded_b64_.end()) {
-            it = decoded_b64_.emplace(src, WinCommon::detail::DecodeBase64(src.substr(22))).first;
-        }
-        return !it->second.empty() ? &it->second : nullptr;
-    }
-    return nullptr;
+UiCommon::EmailImageCache::BytesPtr HtmlRendererD2D::ResolveImageBytes(const std::string& src, const std::string& baseurl) {
+    return UiCommon::EmailImageCache::Instance().Resolve(src, baseurl, inline_assets_, decoded_b64_);
 }
 
 uintptr_t BURNMAIL_CALL HtmlRendererD2D::CreateFontCb(
@@ -187,14 +175,23 @@ float BURNMAIL_CALL HtmlRendererD2D::MeasureTextCb(
     return 0.0f;
 }
 
-void BURNMAIL_CALL HtmlRendererD2D::GetImageSizeCb(const char* src, const char*, float* out_w, float* out_h, void* user_data) {
+void BURNMAIL_CALL HtmlRendererD2D::LoadImageCb(const char* src, const char* baseurl, bool, void* user_data) {
+    auto* self = static_cast<HtmlRendererD2D*>(user_data);
+    if (!self || !src || !src[0]) return;
+    std::string url = UiCommon::ResolveRemoteImageUrl(src, baseurl ? baseurl : "");
+    if (!url.empty()) {
+        UiCommon::EmailImageCache::Instance().RequestRemote(url, self->direct_proxy_, self->on_image_ready_);
+    }
+}
+
+void BURNMAIL_CALL HtmlRendererD2D::GetImageSizeCb(const char* src, const char* baseurl, float* out_w, float* out_h, void* user_data) {
     auto* self = static_cast<HtmlRendererD2D*>(user_data);
     if (out_w) *out_w = 0.0f;
     if (out_h) *out_h = 0.0f;
     if (!self || !src || !src[0]) return;
-    if (const auto* bytes = self->ResolveImageBytes(src)) {
+    if (auto bytes = self->ResolveImageBytes(src, baseurl ? baseurl : "")) {
         uint32_t pw = 0, ph = 0;
-        if (WinCommon::detail::ParsePngDims(bytes->data(), bytes->size(), pw, ph)) {
+        if (UiCommon::ParseImageDims(bytes->data(), bytes->size(), pw, ph)) {
             float scale = (std::strncmp(src, "cid:math-", 9) == 0 || std::strncmp(src, "cid:typst-", 10) == 0) ? 2.0f : 1.0f;
             if (out_w) *out_w = static_cast<float>(pw) / scale;
             if (out_h) *out_h = static_cast<float>(ph) / scale;
@@ -216,6 +213,7 @@ bool HtmlRendererD2D::LoadHtml(const std::string& html_utf8, float viewport_widt
     host.create_font = &HtmlRendererD2D::CreateFontCb;
     host.delete_font = &HtmlRendererD2D::DeleteFontCb;
     host.measure_text = &HtmlRendererD2D::MeasureTextCb;
+    host.load_image = &HtmlRendererD2D::LoadImageCb;
     host.get_image_size = &HtmlRendererD2D::GetImageSizeCb;
     host.user_data = this;
 
@@ -384,7 +382,7 @@ bool HtmlRendererD2D::RenderToBitmap(
                     if (bit != pass_bmps.end()) {
                         bmp = bit->second;
                     } else {
-                        if (const auto* bytes = ResolveImageBytes(key)) {
+                        if (auto bytes = ResolveImageBytes(key, cmd.baseurl ? cmd.baseurl : "")) {
                             bmp = WinCommon::detail::DecodeImageBytesToD2DBitmap(wic_factory_.get(), rt.get(), bytes->data(), bytes->size());
                         }
                         pass_bmps[key] = bmp;

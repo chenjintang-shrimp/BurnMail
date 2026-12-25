@@ -1,11 +1,14 @@
 #pragma once
 
 #include <burnmail/burnmail.h>
+#include "../../Common/EmailImageCache.h"
 #include <cairo/cairo.h>
 #include <gtk/gtk.h>
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -32,6 +35,7 @@ public:
     void Relayout(float viewport_width);
     void Clear();
     void SetDarkBackground(bool dark);
+    void SetDirectProxy(bool direct) { direct_proxy_ = direct; }
     bool HasDocument() const { return doc_ != nullptr; }
 
 private:
@@ -45,18 +49,22 @@ private:
     static void BURNMAIL_CALL LoadImageCb(const char* src, const char* baseurl, bool redraw_on_ready, void* user_data);
     static void BURNMAIL_CALL GetImageSizeCb(const char* src, const char* baseurl, float* out_w, float* out_h, void* user_data);
 
-    cairo_surface_t* ResolveImageSurface(const std::string& src);
+    cairo_surface_t* ResolveImageSurface(const std::string& src, const std::string& baseurl = {});
     void FreeImageCache();
 
-    GtkWidget*      drawing_area_ = nullptr;
-    bm_html_doc_t*  doc_          = nullptr;
-    bm_draw_list_t* draw_list_    = nullptr;
-    float           content_w_    = 300.0f;
-    float           content_h_    = 120.0f;
-    bool            dark_bg_      = false;
+    GtkWidget*      drawing_area_    = nullptr;
+    bm_html_doc_t*  doc_             = nullptr;
+    bm_draw_list_t* draw_list_       = nullptr;
+    float           last_viewport_w_ = 300.0f;
+    float           content_w_       = 300.0f;
+    float           content_h_       = 120.0f;
+    bool            dark_bg_         = false;
+    bool            direct_proxy_    = false;
     std::function<void(const std::string&)> on_link_;
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
 
     std::unordered_map<std::string, std::vector<uint8_t>> inline_assets_;
+    std::unordered_map<std::string, UiCommon::EmailImageCache::BytesPtr> decoded_b64_;
     std::unordered_map<std::string, cairo_surface_t*>     image_cache_;
 };
 

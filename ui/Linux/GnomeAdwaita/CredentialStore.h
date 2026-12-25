@@ -16,6 +16,15 @@ struct SavedAccount {
     std::string smtp_host;
     uint16_t    smtp_port = 465;
     bool        direct_proxy = false;
+
+    // OAuth 2.0 (XOAUTH2) fields
+    int         auth_kind = 0;
+    int         provider  = 0;
+    std::string oauth_client_id;
+    std::string oauth_tenant;
+    std::string access_token;
+    std::string refresh_token;
+    int64_t     token_expires_at_ms = 0;
 };
 
 // Shares $XDG_CONFIG_HOME/burnmail/accounts.tsv (0600) with BurnMail Linux QtBreeze.

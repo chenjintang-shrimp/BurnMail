@@ -3,6 +3,7 @@
 
 #include "burnmail/error.h"
 #include "burnmail/export.h"
+#include "burnmail/types.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -221,6 +222,23 @@ BURNMAIL_API char * BURNMAIL_CALL bm_html_doc_hit_test_link(
 		);
 
 BURNMAIL_API void BURNMAIL_CALL bm_html_doc_destroy(bm_html_doc_t *doc);
+
+	/**
+	 * Fetches a remote http(s):// resource (such as an HTML email image) using
+	 * BurnMail's libcurl stack with OS system proxy auto-detection and native root CAs.
+	 * Free *out_bytes with bm_bytes_free() and *out_mime_type with bm_string_free().
+	 */
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_http_fetch_url(
+			const char *              url,
+			const bm_proxy_config_t * proxy,
+			uint32_t                  max_bytes,
+			uint32_t                  timeout_ms,
+			bm_cancel_token_t *       cancel,
+			uint8_t **                out_bytes,
+			size_t *                  out_len,
+			char **                   out_mime_type,
+			bm_error_t **             out_error
+		);
 
 	#ifdef __cplusplus
 }

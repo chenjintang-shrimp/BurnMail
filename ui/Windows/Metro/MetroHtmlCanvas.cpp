@@ -77,23 +77,11 @@ void MetroHtmlCanvas::ClearInlineAssets() {
     inline_assets_.clear();
 }
 
-const std::vector<uint8_t>* MetroHtmlCanvas::ResolveImageBytes(const std::string& src) {
-    if (src.empty()) return nullptr;
-    if (src.rfind("cid:", 0) == 0) {
-        auto it = inline_assets_.find(src.substr(4));
-        return (it != inline_assets_.end() && !it->second.empty()) ? &it->second : nullptr;
-    }
-    if (src.rfind("data:image/png;base64,", 0) == 0) {
-        auto it = decoded_b64_.find(src);
-        if (it == decoded_b64_.end()) {
-            it = decoded_b64_.emplace(src, WinCommon::detail::DecodeBase64(src.substr(22))).first;
-        }
-        return !it->second.empty() ? &it->second : nullptr;
-    }
-    return nullptr;
+UiCommon::EmailImageCache::BytesPtr MetroHtmlCanvas::ResolveImageBytes(const std::string& src, const std::string& baseurl) {
+    return UiCommon::EmailImageCache::Instance().Resolve(src, baseurl, inline_assets_, decoded_b64_);
 }
 
-ID2D1Bitmap* MetroHtmlCanvas::ResolveBitmap(ID2D1RenderTarget* rt, const std::string& src) {
+ID2D1Bitmap* MetroHtmlCanvas::ResolveBitmap(ID2D1RenderTarget* rt, const std::string& src, const std::string& baseurl) {
     if (!rt || src.empty()) return nullptr;
     if (cached_rt_ != rt) {
         ClearBitmapCache();
@@ -106,10 +94,10 @@ ID2D1Bitmap* MetroHtmlCanvas::ResolveBitmap(ID2D1RenderTarget* rt, const std::st
         CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic_));
     }
     ID2D1Bitmap* bmp = nullptr;
-    if (const auto* bytes = ResolveImageBytes(src)) {
+    if (auto bytes = ResolveImageBytes(src, baseurl)) {
         bmp = WinCommon::detail::DecodeImageBytesToD2DBitmap(wic_, rt, bytes->data(), bytes->size());
+        if (bmp) bitmap_cache_[src] = bmp;
     }
-    bitmap_cache_[src] = bmp;
     return bmp;
 }
 
@@ -209,14 +197,23 @@ float BURNMAIL_CALL MetroHtmlCanvas::CbMeasureText(const char* text_utf8, uintpt
     return tm.widthIncludingTrailingWhitespace;
 }
 
-void BURNMAIL_CALL MetroHtmlCanvas::CbGetImageSize(const char* src, const char*, float* out_w, float* out_h, void* ud) {
+void BURNMAIL_CALL MetroHtmlCanvas::CbLoadImage(const char* src, const char* baseurl, bool, void* ud) {
+    auto* self = static_cast<MetroHtmlCanvas*>(ud);
+    if (!self || !src || !src[0]) return;
+    std::string url = UiCommon::ResolveRemoteImageUrl(src, baseurl ? baseurl : "");
+    if (!url.empty()) {
+        UiCommon::EmailImageCache::Instance().RequestRemote(url, self->direct_proxy_, self->on_image_ready_);
+    }
+}
+
+void BURNMAIL_CALL MetroHtmlCanvas::CbGetImageSize(const char* src, const char* baseurl, float* out_w, float* out_h, void* ud) {
     auto* self = static_cast<MetroHtmlCanvas*>(ud);
     if (out_w) *out_w = 0.0f;
     if (out_h) *out_h = 0.0f;
     if (!self || !src || !src[0]) return;
-    if (const auto* bytes = self->ResolveImageBytes(src)) {
+    if (auto bytes = self->ResolveImageBytes(src, baseurl ? baseurl : "")) {
         uint32_t pw = 0, ph = 0;
-        if (WinCommon::detail::ParsePngDims(bytes->data(), bytes->size(), pw, ph)) {
+        if (UiCommon::ParseImageDims(bytes->data(), bytes->size(), pw, ph)) {
             float scale = (std::strncmp(src, "cid:math-", 9) == 0 || std::strncmp(src, "cid:typst-", 10) == 0) ? 2.0f : 1.0f;
             if (out_w) *out_w = static_cast<float>(pw) / scale;
             if (out_h) *out_h = static_cast<float>(ph) / scale;
@@ -237,6 +234,7 @@ bool MetroHtmlCanvas::LoadHtml(const std::string& html, float viewport_width) {
     host.create_font = &MetroHtmlCanvas::CbCreateFont;
     host.delete_font = &MetroHtmlCanvas::CbDeleteFont;
     host.measure_text = &MetroHtmlCanvas::CbMeasureText;
+    host.load_image = &MetroHtmlCanvas::CbLoadImage;
     host.get_image_size = &MetroHtmlCanvas::CbGetImageSize;
 
     bm_error_t* err = nullptr;
@@ -245,14 +243,14 @@ bool MetroHtmlCanvas::LoadHtml(const std::string& html, float viewport_width) {
         return false;
     }
 
-    Layout(viewport_width);
+    Layout(viewport_width, true);
     return true;
 }
 
-void MetroHtmlCanvas::Layout(float viewport_width) {
+void MetroHtmlCanvas::Layout(float viewport_width, bool force) {
     if (!doc_) return;
     float w = std::max(260.0f, viewport_width);
-    if (std::fabs(w - layout_w_) < 1.0f && draw_list_) return;
+    if (!force && std::fabs(w - layout_w_) < 1.0f && draw_list_) return;
     layout_w_ = w;
 
     float cw = 0.0f, ch = 0.0f;
@@ -383,7 +381,7 @@ void MetroHtmlCanvas::Draw(
             case BM_DRAW_IMAGE:
             {
                 if (cmd.src && cmd.src[0] && w > 0.5f && h > 0.5f) {
-                    if (ID2D1Bitmap* bmp = ResolveBitmap(rt, cmd.src)) {
+                    if (ID2D1Bitmap* bmp = ResolveBitmap(rt, cmd.src, cmd.baseurl ? cmd.baseurl : "")) {
                         rt->DrawBitmap(bmp, D2D1::RectF(x, y, x + w, y + h), alpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
                         break;
                     }

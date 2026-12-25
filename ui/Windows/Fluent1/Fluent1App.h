@@ -4,6 +4,7 @@
 #include "CredentialStore.h"
 #include "HtmlRendererD2D.h"
 #include "../../Common/EditorLspController.h"
+#include "../../Common/OAuthVaultHelper.h"
 #include "../Common/UiSwitcher.h"
 
 namespace BurnMail::Fluent1 {
@@ -89,6 +90,9 @@ private:
 
     bool EnsureClientOpen(bool direct_proxy);
     bool RegisterAccountInCore(const SavedAccount& acc);
+    static void BURNMAIL_CALL OnTokenRefreshedStatic(const char* account_id, const bm_oauth_tokens_t* new_tokens, void* user_data);
+    void ConfigureAutoRefreshTimer(int minutes, bool persist);
+    void StartOutlookOAuthFlow(bool direct_proxy, const std::string& hint_email);
     void RebuildNavList();
     void RefreshAccountFoldersAsync(const std::string& account_id, bool refresh_remote);
     void RefreshMessageList();
@@ -257,6 +261,8 @@ private:
     winrt::Windows::UI::Xaml::Controls::StackPanel  accent_swatches_panel_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::ComboBox    cb_ui_era_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::Button      btn_ui_switch_{ nullptr };
+    winrt::Windows::UI::Xaml::Controls::ComboBox    cb_auto_refresh_{ nullptr };
+    winrt::Windows::UI::Xaml::Controls::Button      btn_acc_ms_oauth_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::Button      btn_acc_add_toggle_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::StackPanel  acc_list_panel_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::StackPanel  acc_add_form_{ nullptr };
@@ -273,6 +279,9 @@ private:
     winrt::Windows::UI::Xaml::Controls::TextBlock   toast_title_tb_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::TextBlock   toast_body_tb_{ nullptr };
     winrt::Windows::UI::Xaml::DispatcherTimer       toast_timer_{ nullptr };
+    winrt::Windows::UI::Xaml::DispatcherTimer       auto_refresh_timer_{ nullptr };
+    int                                             auto_refresh_minutes_ = BurnMail::UiCommon::kDefaultAutoRefreshMinutes;
+    bool                                            oauth_in_progress_ = false;
 
     // Style & layout state
     bool   dark_mode_        = false;
@@ -313,6 +322,8 @@ private:
 
     std::mutex                         ui_mutex_;
     std::vector<std::function<void()>> ui_tasks_;
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
+    std::atomic<uint64_t>              msg_load_seq_{ 0 };
     BurnMail::UiCommon::EditorLspController lsp_;
     std::atomic<uint64_t>                   lsp_seq_{ 0 };
 };

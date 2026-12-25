@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CredentialStore.h"
+#include "../../Common/OAuthVaultHelper.h"
 #include "../Common/UiSwitcher.h"
 #include "../../Common/EditorLspController.h"
 #include "MetroAnim.h"
@@ -130,6 +131,9 @@ private:
     // Mail core actions
     bool EnsureClientOpen(bool direct_proxy);
     bool RegisterAccountInCore(const SavedAccount& acc);
+    static void BURNMAIL_CALL OnTokenRefreshedStatic(const char* account_id, const bm_oauth_tokens_t* new_tokens, void* user_data);
+    void ConfigureAutoRefreshTimer(int minutes, bool persist);
+    void StartOutlookOAuthFlow(bool direct_proxy, const std::string& hint_email);
     void RebuildNavItems();
     void RefreshAccountFoldersAsync(const std::string& account_id, bool refresh_remote);
     void RefreshMessageList();
@@ -326,9 +330,14 @@ private:
     D2D1_RECT_F             flyout_accent_rects_[kAccentPresetCount]{};
     D2D1_RECT_F             flyout_era_rects_[BurnMail::Windows::kUiEraCount]{};
     D2D1_RECT_F             flyout_add_toggle_rect_{};
+    D2D1_RECT_F             flyout_ms_oauth_rect_{};
+    D2D1_RECT_F             flyout_refresh_rect_{};
     D2D1_RECT_F             flyout_proxy_rect_{};
     D2D1_RECT_F             flyout_save_rect_{};
     D2D1_RECT_F             flyout_phone_rect_{};
+
+    int                     auto_refresh_minutes_ = BurnMail::UiCommon::kDefaultAutoRefreshMinutes;
+    bool                    oauth_in_progress_    = false;
     D2D1_RECT_F             phone_back_rect_{};
     D2D1_RECT_F             phone_folder_hdr_rect_{};
     D2D1_RECT_F             phone_ellipsis_rect_{};
@@ -340,6 +349,8 @@ private:
     // Thread-safe UI task queue
     std::mutex                        ui_mutex_;
     std::vector<std::function<void()>> ui_tasks_;
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
+    std::atomic<uint64_t>              msg_load_seq_{ 0 };
     BurnMail::UiCommon::EditorLspController lsp_;
     std::atomic<uint64_t>                   lsp_seq_{ 0 };
 };

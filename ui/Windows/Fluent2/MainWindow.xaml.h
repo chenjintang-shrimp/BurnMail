@@ -4,6 +4,7 @@
 #include "HtmlRendererD2D.h"
 #include "CredentialStore.h"
 #include "../../Common/EditorLspController.h"
+#include "../../Common/OAuthVaultHelper.h"
 
 #include <string>
 #include <unordered_map>
@@ -94,6 +95,10 @@ namespace winrt::BurnMailFluent2::implementation
 
         bool EnsureClientOpen(bool direct_proxy);
         bool RegisterAccountInCore(const BurnMail::Fluent2::SavedAccount& acc);
+        static void BURNMAIL_CALL OnTokenRefreshedStatic(const char* account_id, const bm_oauth_tokens_t* new_tokens, void* user_data);
+        void StartOutlookOAuthFlow(bool direct_proxy, const std::string& hint_email);
+        void ConfigureAutoRefreshTimer(int minutes, bool persist);
+        void TriggerBackgroundAutoRefresh();
         void RebuildNavigationTree();
         void RefreshAccountFoldersAsync(const std::string& account_id, bool refresh_remote);
         void UpdateAccountsFooterAndCompose();
@@ -162,6 +167,12 @@ namespace winrt::BurnMailFluent2::implementation
         BurnMail::Fluent2::HtmlRendererD2D compose_preview_renderer_;
         BurnMail::UiCommon::EditorLspController lsp_;
         std::atomic<uint64_t>                   lsp_seq_{ 0 };
+        std::shared_ptr<std::atomic<bool>>      alive_ = std::make_shared<std::atomic<bool>>(true);
+        std::atomic<uint64_t>                   msg_load_seq_{ 0 };
+        winrt::Microsoft::UI::Xaml::DispatcherTimer auto_refresh_timer_{ nullptr };
+        int  auto_refresh_minutes_ = BurnMail::UiCommon::kDefaultAutoRefreshMinutes;
+        bool syncing_ = false;
+        bool oauth_in_progress_ = false;
     };
 }
 

@@ -40,11 +40,13 @@ QtHtmlWidget::~QtHtmlWidget() {
 
 void QtHtmlWidget::SetInlineAssets(std::unordered_map<std::string, std::vector<uint8_t>> assets) {
     image_cache_.clear();
+    decoded_b64_.clear();
     inline_assets_ = std::move(assets);
 }
 
 void QtHtmlWidget::ClearInlineAssets() {
     image_cache_.clear();
+    decoded_b64_.clear();
     inline_assets_.clear();
 }
 
@@ -61,36 +63,49 @@ void QtHtmlWidget::Clear() {
     update();
 }
 
-const QImage* QtHtmlWidget::ResolveImage(const std::string& src) {
+const QImage* QtHtmlWidget::ResolveImage(const std::string& src, const std::string& baseurl) {
     if (src.empty()) return nullptr;
     auto it = image_cache_.find(src);
-    if (it != image_cache_.end()) return it->second.isNull() ? nullptr : &it->second;
+    if (it != image_cache_.end() && !it->second.isNull()) return &it->second;
 
-    QImage img;
-    if (src.rfind("cid:", 0) == 0) {
-        std::string cid = src.substr(4);
-        auto ait = inline_assets_.find(cid);
-        if (ait != inline_assets_.end() && !ait->second.empty()) {
-            img.loadFromData(ait->second.data(), static_cast<int>(ait->second.size()), "PNG");
+    if (auto bytes = UiCommon::EmailImageCache::Instance().Resolve(src, baseurl, inline_assets_, decoded_b64_)) {
+        QImage img;
+        // Auto-detect PNG / JPEG / GIF / WebP / BMP
+        if (img.loadFromData(bytes->data(), static_cast<int>(bytes->size())) && !img.isNull()) {
+            auto [ins_it, _] = image_cache_.insert_or_assign(src, std::move(img));
+            return &ins_it->second;
         }
-    } else if (src.rfind("data:image/png;base64,", 0) == 0) {
-        QByteArray raw = QByteArray::fromBase64(QByteArray::fromStdString(src.substr(22)));
-        if (!raw.isEmpty()) img.loadFromData(raw, "PNG");
     }
-
-    auto [ins_it, _] = image_cache_.emplace(src, std::move(img));
-    return ins_it->second.isNull() ? nullptr : &ins_it->second;
+    return nullptr;
 }
 
-void BURNMAIL_CALL QtHtmlWidget::LoadImageCb(const char* src, const char*, bool, void* user_data) {
-    auto* self = static_cast<QtHtmlWidget*>(user_data);
-    if (self && src && src[0]) self->ResolveImage(src);
-}
-
-void BURNMAIL_CALL QtHtmlWidget::GetImageSizeCb(const char* src, const char*, float* out_w, float* out_h, void* user_data) {
+void BURNMAIL_CALL QtHtmlWidget::LoadImageCb(const char* src, const char* baseurl, bool, void* user_data) {
     auto* self = static_cast<QtHtmlWidget*>(user_data);
     if (!self || !src || !src[0]) return;
-    if (const QImage* img = self->ResolveImage(src)) {
+    std::string bu = baseurl ? baseurl : "";
+    if (self->ResolveImage(src, bu)) return;
+
+    std::string url = UiCommon::ResolveRemoteImageUrl(src, bu);
+    if (!url.empty()) {
+        QPointer<QtHtmlWidget> guard(self);
+        UiCommon::EmailImageCache::Instance().RequestRemote(url, self->direct_proxy_, [guard]() {
+            if (!guard) return;
+            QMetaObject::invokeMethod(guard, [guard]() {
+                if (guard && guard->doc_) {
+                    guard->Relayout(guard->last_viewport_w_);
+                }
+            }, Qt::QueuedConnection);
+        });
+    }
+}
+
+void BURNMAIL_CALL QtHtmlWidget::GetImageSizeCb(const char* src, const char* baseurl, float* out_w, float* out_h, void* user_data) {
+    auto* self = static_cast<QtHtmlWidget*>(user_data);
+    if (out_w) *out_w = 0.0f;
+    if (out_h) *out_h = 0.0f;
+    if (!self || !src || !src[0]) return;
+    std::string bu = baseurl ? baseurl : "";
+    if (const QImage* img = self->ResolveImage(src, bu)) {
         float scale = (std::strncmp(src, "cid:math-", 9) == 0 || std::strncmp(src, "cid:typst-", 10) == 0) ? 2.0f : 1.0f;
         if (out_w) *out_w = static_cast<float>(img->width()) / scale;
         if (out_h) *out_h = static_cast<float>(img->height()) / scale;
@@ -176,6 +191,7 @@ bool QtHtmlWidget::LoadHtml(const std::string& html_utf8, float viewport_width) 
 
 void QtHtmlWidget::Relayout(float viewport_width) {
     if (!doc_) return;
+    last_viewport_w_ = viewport_width;
     if (draw_list_) { bm_draw_list_free(draw_list_); draw_list_ = nullptr; }
 
     float layout_w = std::max(260.0f, viewport_width - 28.0f);
@@ -266,7 +282,7 @@ void QtHtmlWidget::paintEvent(QPaintEvent*) {
                 if (clip_depth > 0) { p.restore(); --clip_depth; }
                 break;
             case BM_DRAW_IMAGE: {
-                if (const QImage* img = (cmd.src && cmd.src[0]) ? ResolveImage(cmd.src) : nullptr) {
+                if (const QImage* img = (cmd.src && cmd.src[0]) ? ResolveImage(cmd.src, cmd.baseurl ? cmd.baseurl : "") : nullptr) {
                     p.save();
                     if (cmd.radius.top_left_x > 0.2f) {
                         QPainterPath clip_path;

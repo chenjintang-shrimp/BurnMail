@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <mutex>
 #include <new>
@@ -28,7 +29,47 @@ struct bm_client
 	bm::Storage                                      storage;
 	std::mutex                                       accounts_mutex;
 	std::unordered_map<std::string, bm::AccountData> accounts;
+
+	// Safe lifecycle coordination so bm_client_destroy never UAFs active worker threads
+	std::mutex              lifecycle_mutex;
+	std::condition_variable lifecycle_cv;
+	int                     active_ops = 0;
+	std::atomic<bool>       closing{false};
 };
+
+namespace
+{
+	struct ClientOpGuard
+	{
+		bm_client *client = nullptr;
+		bool       acquired = false;
+
+		explicit ClientOpGuard(bm_client *c) : client(c)
+		{
+			if (!client) return;
+			std::lock_guard<std::mutex> lock(client->lifecycle_mutex);
+			if (!client->closing.load(std::memory_order_acquire))
+			{
+				++client->active_ops;
+				acquired = true;
+			}
+		}
+
+		~ClientOpGuard()
+		{
+			if (!acquired || !client) return;
+			std::lock_guard<std::mutex> lock(client->lifecycle_mutex);
+			--client->active_ops;
+			if (client->active_ops == 0)
+			{
+				client->lifecycle_cv.notify_all();
+			}
+		}
+
+		ClientOpGuard(const ClientOpGuard &) = delete;
+		ClientOpGuard &operator=(const ClientOpGuard &) = delete;
+	};
+} // namespace
 
 struct bm_watch_handle
 {
@@ -265,6 +306,14 @@ BURNMAIL_API bm_status_t BURNMAIL_CALL bm_client_create(
 BURNMAIL_API void BURNMAIL_CALL bm_client_destroy(bm_client_t *client)
 	{
 		if (!client) return;
+		{
+			std::unique_lock<std::mutex> lock(client->lifecycle_mutex);
+			client->closing.store(true, std::memory_order_release);
+			client->lifecycle_cv.wait_for(
+				lock,
+				std::chrono::seconds(10),
+				[client]() { return client->active_ops == 0; });
+		}
 		client->storage.close();
 		delete client;
 	}
@@ -438,6 +487,13 @@ BURNMAIL_API bm_status_t BURNMAIL_CALL bm_list_folders(
 				bm::Error::make(BM_ERR_INVALID_ARG, "out_folders is NULL"));
 		}
 		*out_folders = nullptr;
+		ClientOpGuard guard(client);
+		if (!guard.acquired)
+		{
+			return bm::set_out_error(
+				out_error,
+				bm::Error::make(BM_ERR_CANCELLED, "Client is closing"));
+		}
 
 		auto acc = bm::get_account_with_fresh_token(
 			client,
@@ -527,6 +583,13 @@ BURNMAIL_API bm_status_t BURNMAIL_CALL bm_sync_folder(
 				out_error,
 				bm::Error::make(BM_ERR_INVALID_ARG, "folder_id is required"));
 		}
+		ClientOpGuard guard(client);
+		if (!guard.acquired)
+		{
+			return bm::set_out_error(
+				out_error,
+				bm::Error::make(BM_ERR_CANCELLED, "Client is closing"));
+		}
 
 		auto acc = bm::get_account_with_fresh_token(
 			client,
@@ -573,7 +636,7 @@ BURNMAIL_API bm_status_t BURNMAIL_CALL bm_sync_folder(
 
 		for (uint64_t uid: uids)
 		{
-			if (bm::is_cancelled(cancel))
+			if (bm::is_cancelled(cancel) || client->closing.load(std::memory_order_acquire))
 			{
 				return bm::set_out_error(
 					out_error,
@@ -751,6 +814,13 @@ BURNMAIL_API bm_status_t BURNMAIL_CALL bm_fetch_message(
 				bm::Error::make(BM_ERR_INVALID_ARG, "Invalid arguments"));
 		}
 		*out_detail = nullptr;
+		ClientOpGuard guard(client);
+		if (!guard.acquired)
+		{
+			return bm::set_out_error(
+				out_error,
+				bm::Error::make(BM_ERR_CANCELLED, "Client is closing"));
+		}
 
 		bm::MessageRecord rec;
 		bool have_local = false;

@@ -4,6 +4,7 @@
 #include "CredentialStore.h"
 #include "QtHtmlWidget.h"
 #include "../../Common/EditorLspController.h"
+#include "../../Common/OAuthVaultHelper.h"
 
 #include <burnmail/burnmail.h>
 
@@ -81,6 +82,9 @@ private:
 
     bool EnsureClientOpen(bool direct_proxy);
     bool RegisterAccountInCore(const SavedAccount& acc);
+    static void BURNMAIL_CALL OnTokenRefreshedStatic(const char* account_id, const bm_oauth_tokens_t* new_tokens, void* user_data);
+    void ConfigureAutoRefreshTimer(int minutes, bool persist);
+    void StartOutlookOAuthFlow(bool direct_proxy, const std::string& hint_email);
     void RebuildNavTree();
     void RefreshAccountFoldersAsync(const std::string& account_id, bool refresh_remote);
     void RefreshMessageList();
@@ -165,6 +169,7 @@ private:
     QTimer*         lsp_debounce_     = nullptr;
     BurnMail::UiCommon::EditorLspController lsp_;
     std::atomic<uint64_t> lsp_seq_{ 0 };
+    std::atomic<uint64_t> msg_load_seq_{ 0 };
     QScrollArea*    preview_scroll_   = nullptr;
     QtHtmlWidget*   preview_view_     = nullptr;
 
@@ -174,7 +179,10 @@ private:
     QFrame*  toast_frame_      = nullptr;
     QLabel*  lbl_toast_title_  = nullptr;
     QLabel*  lbl_toast_body_   = nullptr;
-    QTimer*  toast_timer_      = nullptr;
+    QTimer*  toast_timer_        = nullptr;
+    QTimer*  auto_refresh_timer_ = nullptr;
+    int      auto_refresh_minutes_ = BurnMail::UiCommon::kDefaultAutoRefreshMinutes;
+    bool     oauth_in_progress_    = false;
 
     // Core & App state
     bm_client_t* client_               = nullptr;

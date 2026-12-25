@@ -154,6 +154,22 @@ MainWindow::MainWindow()
     UpdateAccountsFooterAndCompose();
     RebuildNavigationTree();
 
+    auto_refresh_timer_ = DispatcherTimer();
+    auto_refresh_timer_.Tick([this](auto const&, auto const&) { TriggerBackgroundAutoRefresh(); });
+    ConfigureAutoRefreshTimer(BurnMail::UiCommon::LoadAutoRefreshMinutes(), false);
+
+    {
+        auto dq = DispatcherQueue();
+        auto alive = alive_;
+        html_renderer_.SetOnImageReady([this, dq, alive]() {
+            if (!alive->load(std::memory_order_acquire)) return;
+            dq.TryEnqueue([this, alive]() {
+                if (!alive->load(std::memory_order_acquire) || !has_active_msg_ || compose_mode_) return;
+                RenderCurrentHtml();
+            });
+        });
+    }
+
     if (!accounts_.empty()) {
         SetStatus(L"Loading mailboxes...");
         for (const auto& acc : accounts_) {
@@ -169,11 +185,100 @@ MainWindow::MainWindow()
 
 MainWindow::~MainWindow()
 {
+    alive_->store(false, std::memory_order_release);
+    if (auto_refresh_timer_) {
+        auto_refresh_timer_.Stop();
+    }
     lsp_.Stop();
     if (client_) {
         bm_client_destroy(client_);
         client_ = nullptr;
     }
+}
+
+void BURNMAIL_CALL MainWindow::OnTokenRefreshedStatic(const char* account_id, const bm_oauth_tokens_t* new_tokens, void* user_data)
+{
+    BurnMail::UiCommon::PersistRefreshedTokensToVault<BurnMail::Fluent2::SavedAccount>(account_id, new_tokens);
+    auto* self = static_cast<MainWindow*>(user_data);
+    if (!self || !account_id || !new_tokens) return;
+    std::string aid = account_id;
+    std::string at = (new_tokens->access_token) ? new_tokens->access_token : "";
+    std::string rt = (new_tokens->refresh_token) ? new_tokens->refresh_token : "";
+    int64_t exp = new_tokens->expires_at_ms;
+    self->DispatcherQueue().TryEnqueue([self, aid, at, rt, exp]() {
+        for (auto& a : self->accounts_) {
+            if (a.account_id == aid) {
+                if (!at.empty()) a.access_token = at;
+                if (!rt.empty()) a.refresh_token = rt;
+                if (exp > 0) a.token_expires_at_ms = exp;
+                break;
+            }
+        }
+    });
+}
+
+void MainWindow::ConfigureAutoRefreshTimer(int minutes, bool persist)
+{
+    auto_refresh_minutes_ = BurnMail::UiCommon::NormalizeAutoRefreshMinutes(minutes);
+    if (persist) {
+        BurnMail::UiCommon::SaveAutoRefreshMinutes(auto_refresh_minutes_);
+    }
+    if (!auto_refresh_timer_) return;
+    auto_refresh_timer_.Stop();
+    if (auto_refresh_minutes_ > 0) {
+        auto_refresh_timer_.Interval(std::chrono::minutes(auto_refresh_minutes_));
+        auto_refresh_timer_.Start();
+    }
+}
+
+void MainWindow::TriggerBackgroundAutoRefresh()
+{
+    if (syncing_ || !client_ || accounts_.empty()) return;
+    OnSyncClick(nullptr, nullptr);
+}
+
+void MainWindow::StartOutlookOAuthFlow(bool direct_proxy, const std::string& hint_email)
+{
+    if (oauth_in_progress_) {
+        ShowToast(L"Microsoft Sign-In", L"Sign-in is already waiting in your browser.", InfoBarSeverity::Informational);
+        return;
+    }
+    oauth_in_progress_ = true;
+    SetStatus(L"Waiting for Microsoft sign-in...");
+    ShowToast(L"Sign in with Microsoft", L"Complete sign-in in your browser to connect Outlook.", InfoBarSeverity::Informational);
+
+    auto dq = DispatcherQueue();
+    std::thread([this, dq, direct_proxy, hint_email]() {
+        auto res = BurnMail::UiCommon::RunOutlookOAuthSignIn<BurnMail::Fluent2::SavedAccount>(direct_proxy, hint_email);
+        dq.TryEnqueue([this, res = std::move(res)]() mutable {
+            oauth_in_progress_ = false;
+            if (!res.ok) {
+                SetStatus(L"Sign-in failed");
+                ShowToast(L"Microsoft Sign-In Failed", Utf8ToW(res.error.c_str()), InfoBarSeverity::Error);
+                return;
+            }
+            if (!EnsureClientOpen(res.account.direct_proxy)) return;
+            for (const auto& ex : accounts_) RegisterAccountInCore(ex);
+            if (!RegisterAccountInCore(res.account)) return;
+
+            BurnMail::Fluent2::SaveAccountToVault(res.account);
+            bool updated = false;
+            for (auto& ex : accounts_) {
+                if (ex.account_id == res.account.account_id) {
+                    ex = res.account;
+                    updated = true;
+                    break;
+                }
+            }
+            if (!updated) accounts_.push_back(res.account);
+
+            UpdateAccountsFooterAndCompose();
+            RebuildNavigationTree();
+            RefreshAccountFoldersAsync(res.account.account_id, true);
+            ShowToast(L"Outlook Connected", Utf8ToW(res.account.email.c_str()), InfoBarSeverity::Success);
+            OnSyncClick(nullptr, nullptr);
+        });
+    }).detach();
 }
 
 bool MainWindow::EnsureClientOpen(bool direct_proxy)
@@ -189,6 +294,8 @@ bool MainWindow::EnsureClientOpen(bool direct_proxy)
     opts.struct_size = sizeof(opts);
     opts.db_path = "burnmail_fluent2.db";
     opts.proxy.mode = direct_proxy ? BM_PROXY_DIRECT : BM_PROXY_SYSTEM;
+    opts.on_token_refreshed = &MainWindow::OnTokenRefreshedStatic;
+    opts.user_data = this;
     bm_error_t* err = nullptr;
     if (bm_client_create(&opts, &client_, &err) != BM_OK) {
         ShowToast(L"Core Error", Utf8ToW(err ? err->message : "Failed to open cache"), InfoBarSeverity::Error);
@@ -196,34 +303,16 @@ bool MainWindow::EnsureClientOpen(bool direct_proxy)
         return false;
     }
     current_direct_proxy_ = direct_proxy;
+    html_renderer_.SetDirectProxy(direct_proxy);
+    compose_preview_renderer_.SetDirectProxy(direct_proxy);
     return true;
 }
 
 bool MainWindow::RegisterAccountInCore(const BurnMail::Fluent2::SavedAccount& acc)
 {
     if (!client_) return false;
-    bm_account_config_t cfg{};
-    cfg.struct_size = sizeof(cfg);
-    cfg.account_id = acc.account_id.c_str();
-    cfg.email = acc.email.c_str();
-    cfg.display_name = acc.display_name.empty() ? nullptr : acc.display_name.c_str();
-    cfg.provider = BM_PROVIDER_IMAP_SMTP;
-    cfg.auth_kind = BM_AUTH_PASSWORD;
-    cfg.imap = {
-        acc.imap_host.c_str(),
-        acc.imap_port,
-        acc.imap_port == 143 ? BM_SECURITY_STARTTLS : BM_SECURITY_IMPLICIT_TLS
-    };
-    cfg.smtp = {
-        acc.smtp_host.c_str(),
-        acc.smtp_port,
-        acc.smtp_port == 587 ? BM_SECURITY_STARTTLS : BM_SECURITY_IMPLICIT_TLS
-    };
-    cfg.username = acc.email.c_str();
-    cfg.password = acc.password.c_str();
-
     bm_error_t* err = nullptr;
-    if (bm_account_upsert(client_, &cfg, &err) != BM_OK) {
+    if (BurnMail::UiCommon::UpsertAccountToClient(client_, acc, &err) != BM_OK) {
         ShowToast(L"Account Error", Utf8ToW(err ? err->message : "Account setup failed"), InfoBarSeverity::Error);
         bm_error_free(err);
         return false;
@@ -614,14 +703,39 @@ void MainWindow::OnAccountSetupClick(IInspectable const&, RoutedEventArgs const&
     eraRow.Children().Append(switchBtn);
     panel.Children().Append(eraRow);
 
+    // Auto-Refresh Inbox Interval (default 15 min, shared across UIs)
+    TextBlock refreshTitle;
+    refreshTitle.Text(L"Auto-Refresh Inbox");
+    refreshTitle.FontWeight(Microsoft::UI::Text::FontWeights::SemiBold());
+    panel.Children().Append(refreshTitle);
+
+    ComboBox refreshCombo;
+    refreshCombo.HorizontalAlignment(HorizontalAlignment::Stretch);
+    for (int m : BurnMail::UiCommon::kAutoRefreshPresets) {
+        refreshCombo.Items().Append(box_value(BurnMail::UiCommon::FormatAutoRefreshLabelW(m)));
+    }
+    refreshCombo.SelectedIndex(BurnMail::UiCommon::AutoRefreshPresetIndex(auto_refresh_minutes_));
+    refreshCombo.SelectionChanged([this, refreshCombo](auto const&, auto const&) {
+        int idx = std::clamp(refreshCombo.SelectedIndex(), 0, static_cast<int>(BurnMail::UiCommon::kAutoRefreshPresets.size()) - 1);
+        int mins = BurnMail::UiCommon::kAutoRefreshPresets[static_cast<size_t>(idx)];
+        ConfigureAutoRefreshTimer(mins, true);
+        SetStatus(L"Auto-Refresh: " + BurnMail::UiCommon::FormatAutoRefreshLabelW(mins));
+    });
+    panel.Children().Append(refreshCombo);
+
     Border sep;
     sep.Height(1);
     sep.Margin(ThicknessHelper::FromLengths(0, 4, 0, 2));
     sep.Background(Application::Current().Resources().Lookup(box_value(L"DividerStrokeColorDefaultBrush")).as<Brush>());
     panel.Children().Append(sep);
 
+    Button msSignInBtn;
+    msSignInBtn.Content(box_value(L"Sign in with Microsoft (Outlook)"));
+    msSignInBtn.HorizontalAlignment(HorizontalAlignment::Stretch);
+    panel.Children().Append(msSignInBtn);
+
     TextBlock accTitle;
-    accTitle.Text(L"Connected accounts");
+    accTitle.Text(L"Connected Accounts");
     accTitle.FontWeight(Microsoft::UI::Text::FontWeights::SemiBold());
     panel.Children().Append(accTitle);
 
@@ -650,7 +764,9 @@ void MainWindow::OnAccountSetupClick(IInspectable const&, RoutedEventArgs const&
         em.Text(Utf8ToW(acc.email.c_str()));
         em.FontWeight(Microsoft::UI::Text::FontWeights::SemiBold());
         TextBlock srv;
-        srv.Text(Utf8ToW((acc.imap_host + ":" + std::to_string(acc.imap_port)).c_str()));
+        std::string srv_meta = acc.imap_host + ":" + std::to_string(acc.imap_port);
+        if (acc.auth_kind == BM_AUTH_OAUTH2_XOAUTH2) srv_meta += "  (OAuth 2.0)";
+        srv.Text(Utf8ToW(srv_meta.c_str()));
         srv.FontSize(11);
         srv.Opacity(0.65);
         info.Children().Append(em);
@@ -694,6 +810,11 @@ void MainWindow::OnAccountSetupClick(IInspectable const&, RoutedEventArgs const&
     dlg.CloseButtonText(L"Done");
     dlg.DefaultButton(ContentDialogButton::Primary);
 
+    msSignInBtn.Click([this, dlg](auto const&, auto const&) {
+        dlg.Hide();
+        StartOutlookOAuthFlow(current_direct_proxy_, {});
+    });
+
     switchBtn.Click([this, eraCombo, dlg](auto const&, auto const&) {
         int idx = std::clamp(eraCombo.SelectedIndex(), 0, BurnMail::Windows::kUiEraCount - 1);
         auto era = static_cast<BurnMail::Windows::UiEra>(idx);
@@ -722,6 +843,17 @@ void MainWindow::OpenAddAccountDialog()
     StackPanel panel;
     panel.Spacing(10);
     panel.MinWidth(380);
+
+    Button msQuickBtn;
+    msQuickBtn.Content(box_value(L"Sign in with Microsoft (Outlook)"));
+    msQuickBtn.HorizontalAlignment(HorizontalAlignment::Stretch);
+    panel.Children().Append(msQuickBtn);
+
+    TextBlock manualLbl;
+    manualLbl.Text(L"Or configure IMAP / SMTP manually");
+    manualLbl.FontSize(12);
+    manualLbl.Opacity(0.7);
+    panel.Children().Append(manualLbl);
 
     TextBox emailBox;
     emailBox.Header(box_value(L"Email"));
@@ -800,6 +932,13 @@ void MainWindow::OpenAddAccountDialog()
     dlg.CloseButtonText(L"Cancel");
     dlg.DefaultButton(ContentDialogButton::Primary);
 
+    msQuickBtn.Click([this, dlg, emailBox, directProxyBox](auto const&, auto const&) {
+        bool direct = directProxyBox.IsChecked() && directProxyBox.IsChecked().Value();
+        std::string hint = WToUtf8(emailBox.Text());
+        dlg.Hide();
+        StartOutlookOAuthFlow(direct, hint);
+    });
+
     auto op = dlg.ShowAsync();
     op.Completed([this, emailBox, passBox, imapHostBox, imapPortBox, smtpHostBox, smtpPortBox, directProxyBox, rememberBox](auto const& asyncOp, auto) {
         if (asyncOp.GetResults() != ContentDialogResult::Primary) return;
@@ -853,11 +992,13 @@ void MainWindow::OpenAddAccountDialog()
 
 void MainWindow::OnSyncClick(IInspectable const&, RoutedEventArgs const&)
 {
+    if (syncing_) return;
     if (!client_ || accounts_.empty()) {
         ShowToast(L"No Account", L"Add a mail account first.", InfoBarSeverity::Informational);
         return;
     }
 
+    syncing_ = true;
     SyncProgressBar().Visibility(Visibility::Visible);
     SyncButton().IsEnabled(false);
     SetStatus(active_nav_.is_unified_inbox ? L"Syncing all inboxes..." : L"Syncing...");
@@ -884,6 +1025,7 @@ void MainWindow::OnSyncClick(IInspectable const&, RoutedEventArgs const&)
         }
 
         dq.TryEnqueue([this, first_err]() {
+            syncing_ = false;
             SyncProgressBar().Visibility(Visibility::Collapsed);
             SyncButton().IsEnabled(true);
             if (!first_err.empty()) {
@@ -1171,7 +1313,32 @@ void MainWindow::LoadAndRenderMessage(const MsgEntry& msg)
         current_plain_text_ = "(empty message)";
         current_html_.clear();
     }
+    html_renderer_.ClearInlineAssets();
+    std::vector<std::pair<std::string, std::string>> inline_parts;
+    for (size_t i = 0; i < detail->attachment_count; ++i) {
+        const auto& att = detail->attachments[i];
+        if (att.part_id && att.part_id[0] && att.content_id && att.content_id[0]) {
+            inline_parts.emplace_back(att.part_id, att.content_id);
+        }
+    }
     bm_message_detail_free(detail);
+
+    uint64_t seq = msg_load_seq_.fetch_add(1, std::memory_order_acq_rel) + 1;
+    if (!inline_parts.empty()) {
+        auto dq = DispatcherQueue();
+        auto alive = alive_;
+        bm_client_t* cli = client_;
+        std::thread([this, dq, alive, cli, msg, seq, inline_parts = std::move(inline_parts)]() {
+            auto assets = BurnMail::UiCommon::FetchInlineCidAttachments(cli, msg.account_id, msg.folder_id, msg.uid, inline_parts);
+            if (!assets.empty() && alive->load(std::memory_order_acquire)) {
+                dq.TryEnqueue([this, alive, seq, assets = std::move(assets)]() mutable {
+                    if (!alive->load(std::memory_order_acquire) || msg_load_seq_.load(std::memory_order_acquire) != seq) return;
+                    html_renderer_.SetInlineAssets(std::move(assets));
+                    RenderCurrentHtml();
+                });
+            }
+        }).detach();
+    }
 
     RenderCurrentHtml();
     PlayEntranceAnimation(ReadingContentPanel(), ReadingTransform());

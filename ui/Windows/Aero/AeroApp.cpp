@@ -15,6 +15,7 @@ namespace BurnMail::Aero {
 namespace {
 
 constexpr UINT WM_APP_UITASK = WM_APP + 1;
+constexpr UINT_PTR kAutoRefreshTimerId = 2001;
 
 constexpr float kGlassBarH   = 29.0f;
 constexpr float kStatusBarH  = 22.0f;
@@ -152,6 +153,7 @@ AeroApp::AeroApp() {
 }
 
 AeroApp::~AeroApp() {
+    alive_->store(false, std::memory_order_release);
     if (client_) { bm_client_destroy(client_); client_ = nullptr; }
     DiscardDeviceResources();
     SafeRelease(tf_title_);
@@ -429,6 +431,17 @@ bool AeroApp::Initialize(HINSTANCE hinst, int show_cmd) {
     EnsureClientOpen(direct);
     for (const auto& acc : accounts_) RegisterAccountInCore(acc);
     RebuildNavItems();
+    ConfigureAutoRefreshTimer(BurnMail::UiCommon::LoadAutoRefreshMinutes(), false);
+
+    html_canvas_.SetOnImageReady([this, alive = alive_]() {
+        if (!alive->load(std::memory_order_acquire)) return;
+        PostUiTask([this, alive]() {
+            if (!alive->load(std::memory_order_acquire) || !has_active_msg_ || compose_open_) return;
+            float fx = FrameInset();
+            html_canvas_.Layout(std::max(260.0f, client_w_ - fx * 2.0f - nav_width_ - list_width_ - 72.0f), true);
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        });
+    });
 
     ShowWindow(hwnd_, show_cmd);
     UpdateWindow(hwnd_);
@@ -687,6 +700,15 @@ LRESULT AeroApp::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
             }
             break;
 
+        case WM_TIMER:
+            if (wp == kAutoRefreshTimerId) {
+                if (!syncing_ && client_ && !accounts_.empty()) {
+                    SyncCurrentViewAsync();
+                }
+                return 0;
+            }
+            break;
+
         case WM_APP_UITASK:
             DrainUiTasks();
             InvalidateRect(hwnd_, nullptr, FALSE);
@@ -722,6 +744,7 @@ LRESULT AeroApp::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_DESTROY:
+            KillTimer(hwnd_, kAutoRefreshTimerId);
             SaveSettingsToRegistry();
             PostQuitMessage(0);
             return 0;
@@ -1507,9 +1530,22 @@ void AeroApp::DrawAccountsOverlay(const AeroGlassPreset& p, float W, float H) {
         y += 40.0f;
     }
 
-    // 2. Shared Multi-Account Manager
+    // 2. Shared Multi-Account Manager + Configurable Auto-Refresh Cycle Pill
     brush_->SetColor(Hex(0x2B4259));
-    rt_->DrawTextW(L"Connected Accounts", 18, tf_sender_b_, D2D1::RectF(ox + 22.0f, y, ox + kOverlayW - 22.0f, y + 20.0f), brush_);
+    rt_->DrawTextW(L"Connected Accounts", 18, tf_sender_b_, D2D1::RectF(ox + 22.0f, y, ox + 178.0f, y + 22.0f), brush_);
+
+    overlay_refresh_rect_ = D2D1::RectF(ox + 184.0f, y - 3.0f, ox + kOverlayW - 22.0f, y + 21.0f);
+    {
+        bool hrf = PtIn(overlay_refresh_rect_, mouse_x_, mouse_y_);
+        DrawAeroGlossRect(rt_, brush_, overlay_refresh_rect_, 3.0f,
+            hrf ? Hex(0xEFF8FF) : Hex(0xFCFDFF), hrf ? Hex(0xD9EEFC) : Hex(0xEFF3F8),
+            hrf ? Hex(0xBBE2FB) : Hex(0xDDE5EF), hrf ? Hex(0xD0ECFC) : Hex(0xEAEFF6),
+            hrf ? Hex(0x3C7FB1) : Hex(0x9FB2C7), D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.85f),
+            hrf ? Hex(0x98E0FF, 0.45f) : D2D1::ColorF(0, 0, 0, 0));
+        std::wstring rf_lbl = L"Refresh: " + BurnMail::UiCommon::FormatAutoRefreshLabelW(auto_refresh_minutes_);
+        brush_->SetColor(Hex(0x1C2B3B));
+        rt_->DrawTextW(rf_lbl.c_str(), static_cast<UINT32>(rf_lbl.size()), tf_center_, overlay_refresh_rect_, brush_);
+    }
     y += 26.0f;
 
     overlay_add_toggle_rect_ = D2D1::RectF(ox + 22.0f, y, ox + 156.0f, y + 30.0f);
@@ -1522,6 +1558,19 @@ void AeroApp::DrawAccountsOverlay(const AeroGlassPreset& p, float W, float H) {
     brush_->SetColor(Hex(0xFFFFFF));
     const wchar_t* atxt = overlay_add_mode_ ? L"Back to List" : L"+ Add Account";
     rt_->DrawTextW(atxt, static_cast<UINT32>(wcslen(atxt)), tf_center_, overlay_add_toggle_rect_, brush_);
+
+    overlay_ms_oauth_rect_ = D2D1::RectF(ox + 164.0f, y, ox + kOverlayW - 22.0f, y + 30.0f);
+    {
+        bool hms = PtIn(overlay_ms_oauth_rect_, mouse_x_, mouse_y_);
+        DrawAeroGlossRect(rt_, brush_, overlay_ms_oauth_rect_, 3.0f,
+            hms ? Hex(0x70D290) : Hex(0x52BE78), hms ? Hex(0x2EA65C) : Hex(0x249450),
+            hms ? Hex(0x168040) : Hex(0x127038), hms ? Hex(0x289854) : Hex(0x1E8448),
+            Hex(0x0E522A), D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.5f),
+            Hex(0x98FFBA, hms ? 0.75f : 0.42f));
+        brush_->SetColor(Hex(0xFFFFFF));
+        const wchar_t* mstxt = oauth_in_progress_ ? L"Waiting..." : L"Sign in with Outlook";
+        rt_->DrawTextW(mstxt, static_cast<UINT32>(wcslen(mstxt)), tf_center_, overlay_ms_oauth_rect_, brush_);
+    }
     y += 42.0f;
 
     overlay_remove_rects_.clear();
@@ -1531,7 +1580,9 @@ void AeroApp::DrawAccountsOverlay(const AeroGlassPreset& p, float W, float H) {
             DrawAeroGlossRect(rt_, brush_, card, 3.0f,
                 Hex(0xFFFFFF), Hex(0xF8FBFF), Hex(0xEFF5FC), Hex(0xF6FAFE), Hex(0xC5D6E8), D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.8f));
             std::wstring em = Utf8ToW(acc.email.c_str());
-            std::wstring hs = Utf8ToW(acc.imap_host.c_str());
+            std::string host_meta = acc.imap_host;
+            if (acc.auth_kind == BM_AUTH_OAUTH2_XOAUTH2) host_meta += "  (OAuth 2.0)";
+            std::wstring hs = Utf8ToW(host_meta.c_str());
             brush_->SetColor(Hex(0x162433));
             rt_->DrawTextW(em.c_str(), static_cast<UINT32>(em.size()), tf_sender_,
                 D2D1::RectF(card.left + 10.0f, card.top + 6.0f, card.right - 74.0f, card.top + 25.0f), brush_);
@@ -1772,6 +1823,18 @@ void AeroApp::OnLButtonUp(float x, float y) {
                 }
                 return;
             }
+        }
+        if (PtIn(overlay_refresh_rect_, x, y)) {
+            int next_mins = BurnMail::UiCommon::NextAutoRefreshPreset(auto_refresh_minutes_);
+            ConfigureAutoRefreshTimer(next_mins, true);
+            ShowToast(L"Auto-Refresh Inbox", L"Interval: " + BurnMail::UiCommon::FormatAutoRefreshLabelW(next_mins));
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return;
+        }
+        if (PtIn(overlay_ms_oauth_rect_, x, y)) {
+            StartOutlookOAuthFlow(overlay_add_mode_ ? overlay_direct_proxy_ : current_direct_proxy_,
+                                  overlay_add_mode_ ? GetEditUtf8(edit_acc_email_) : std::string());
+            return;
         }
         if (PtIn(overlay_add_toggle_rect_, x, y)) {
             overlay_add_mode_ = !overlay_add_mode_;
@@ -2017,6 +2080,78 @@ void AeroApp::ShowToast(const std::wstring& title, const std::wstring& body) {
     EnsureAnimLoop();
 }
 
+void BURNMAIL_CALL AeroApp::OnTokenRefreshedStatic(const char* account_id, const bm_oauth_tokens_t* new_tokens, void* user_data) {
+    BurnMail::UiCommon::PersistRefreshedTokensToVault<SavedAccount>(account_id, new_tokens);
+    auto* self = static_cast<AeroApp*>(user_data);
+    if (!self || !account_id || !new_tokens) return;
+    std::string aid = account_id;
+    std::string at = (new_tokens->access_token) ? new_tokens->access_token : "";
+    std::string rt = (new_tokens->refresh_token) ? new_tokens->refresh_token : "";
+    int64_t exp = new_tokens->expires_at_ms;
+    self->PostUiTask([self, aid, at, rt, exp]() {
+        for (auto& a : self->accounts_) {
+            if (a.account_id == aid) {
+                if (!at.empty()) a.access_token = at;
+                if (!rt.empty()) a.refresh_token = rt;
+                if (exp > 0) a.token_expires_at_ms = exp;
+                break;
+            }
+        }
+    });
+}
+
+void AeroApp::ConfigureAutoRefreshTimer(int minutes, bool persist) {
+    auto_refresh_minutes_ = BurnMail::UiCommon::NormalizeAutoRefreshMinutes(minutes);
+    if (persist) {
+        BurnMail::UiCommon::SaveAutoRefreshMinutes(auto_refresh_minutes_);
+    }
+    if (!hwnd_) return;
+    KillTimer(hwnd_, kAutoRefreshTimerId);
+    if (auto_refresh_minutes_ > 0) {
+        SetTimer(hwnd_, kAutoRefreshTimerId, static_cast<UINT>(auto_refresh_minutes_) * 60000u, nullptr);
+    }
+}
+
+void AeroApp::StartOutlookOAuthFlow(bool direct_proxy, const std::string& hint_email) {
+    if (oauth_in_progress_) {
+        ShowToast(L"Microsoft Sign-In", L"Sign-in is already waiting in your browser.");
+        return;
+    }
+    oauth_in_progress_ = true;
+    status_text_ = L"Waiting for Microsoft sign-in...";
+    ShowToast(L"Sign in with Microsoft", L"Complete sign-in in your browser to connect Outlook.");
+    InvalidateRect(hwnd_, nullptr, FALSE);
+
+    std::thread([this, direct_proxy, hint_email]() {
+        auto res = BurnMail::UiCommon::RunOutlookOAuthSignIn<SavedAccount>(direct_proxy, hint_email);
+        PostUiTask([this, res = std::move(res)]() mutable {
+            oauth_in_progress_ = false;
+            if (!res.ok) {
+                status_text_ = L"Sign-in failed";
+                ShowToast(L"Microsoft Sign-In Failed", Utf8ToW(res.error.c_str()));
+                return;
+            }
+            if (!EnsureClientOpen(res.account.direct_proxy)) return;
+            for (const auto& ex : accounts_) RegisterAccountInCore(ex);
+            if (!RegisterAccountInCore(res.account)) return;
+
+            SaveAccountToVault(res.account);
+            bool found = false;
+            for (auto& ex : accounts_) {
+                if (ex.account_id == res.account.account_id) { ex = res.account; found = true; break; }
+            }
+            if (!found) accounts_.push_back(res.account);
+
+            overlay_add_mode_ = false;
+            LayoutNativeControls();
+            RebuildNavItems();
+            RefreshAccountFoldersAsync(res.account.account_id, true);
+            SyncCurrentViewAsync();
+            ShowToast(L"Outlook Connected", Utf8ToW(res.account.email.c_str()));
+        });
+    }).detach();
+}
+
 bool AeroApp::EnsureClientOpen(bool direct_proxy) {
     if (client_ && current_direct_proxy_ == direct_proxy) return true;
     if (client_) { bm_client_destroy(client_); client_ = nullptr; }
@@ -2024,6 +2159,8 @@ bool AeroApp::EnsureClientOpen(bool direct_proxy) {
     opts.struct_size = sizeof(opts);
     opts.db_path = "burnmail_aero.db";
     opts.proxy.mode = direct_proxy ? BM_PROXY_DIRECT : BM_PROXY_SYSTEM;
+    opts.on_token_refreshed = &AeroApp::OnTokenRefreshedStatic;
+    opts.user_data = this;
     bm_error_t* err = nullptr;
     if (bm_client_create(&opts, &client_, &err) != BM_OK) {
         ShowToast(L"Core Error", Utf8ToW(err ? err->message : "Core open failed"));
@@ -2031,24 +2168,15 @@ bool AeroApp::EnsureClientOpen(bool direct_proxy) {
         return false;
     }
     current_direct_proxy_ = direct_proxy;
+    html_canvas_.SetDirectProxy(direct_proxy);
+    preview_canvas_.SetDirectProxy(direct_proxy);
     return true;
 }
 
 bool AeroApp::RegisterAccountInCore(const SavedAccount& acc) {
     if (!client_) return false;
-    bm_account_config_t cfg{};
-    cfg.struct_size = sizeof(cfg);
-    cfg.account_id = acc.account_id.c_str();
-    cfg.email = acc.email.c_str();
-    cfg.display_name = acc.display_name.empty() ? nullptr : acc.display_name.c_str();
-    cfg.provider = BM_PROVIDER_IMAP_SMTP;
-    cfg.auth_kind = BM_AUTH_PASSWORD;
-    cfg.imap = { acc.imap_host.c_str(), acc.imap_port, acc.imap_port == 143 ? BM_SECURITY_STARTTLS : BM_SECURITY_IMPLICIT_TLS };
-    cfg.smtp = { acc.smtp_host.c_str(), acc.smtp_port, acc.smtp_port == 587 ? BM_SECURITY_STARTTLS : BM_SECURITY_IMPLICIT_TLS };
-    cfg.username = acc.email.c_str();
-    cfg.password = acc.password.c_str();
     bm_error_t* err = nullptr;
-    if (bm_account_upsert(client_, &cfg, &err) != BM_OK) {
+    if (BurnMail::UiCommon::UpsertAccountToClient(client_, acc, &err) != BM_OK) {
         ShowToast(L"Account Error", Utf8ToW(err ? err->message : "Account upsert failed"));
         bm_error_free(err);
         return false;
@@ -2175,29 +2303,90 @@ void AeroApp::SyncCurrentViewAsync() {
 
 void AeroApp::LoadAndShowMessage(const MsgEntry& msg) {
     if (!client_) return;
-    bm_message_detail_t* detail = nullptr;
-    bm_error_t* err = nullptr;
-    if (bm_fetch_message(client_, msg.account_id.c_str(), msg.folder_id.c_str(), msg.uid.c_str(), nullptr, &detail, &err) != BM_OK || !detail) {
-        ShowToast(L"Load Failed", Utf8ToW(err ? err->message : "Could not read message"));
-        bm_error_free(err);
-        return;
-    }
     active_msg_ = msg;
-    active_msg_.flags = detail->summary.flags;
-    if (detail->summary.message_id) active_msg_.message_id = detail->summary.message_id;
     has_active_msg_ = true;
-
-    if (detail->body_html && detail->body_html[0]) {
-        active_is_plain_ = false; active_html_ = detail->body_html; active_plain_.clear();
-    } else {
-        active_is_plain_ = true; active_plain_ = (detail->body_plain && detail->body_plain[0]) ? detail->body_plain : "(empty message)"; active_html_.clear();
-    }
-    bm_message_detail_free(detail);
-
+    active_is_plain_ = true;
+    active_plain_ = "Loading message...";
+    active_html_.clear();
+    html_canvas_.ClearInlineAssets();
     reading_scroll_.JumpTo(0.0f);
-    RenderActiveBody(std::max(260.0f, client_w_ - nav_width_ - list_width_ - 72.0f));
-    reading_fade_anim_.Restart(0.0f, 1.0f, 0.24f);
-    EnsureAnimLoop();
+    float fx = FrameInset();
+    RenderActiveBody(std::max(260.0f, client_w_ - fx * 2.0f - nav_width_ - list_width_ - 72.0f));
+    InvalidateRect(hwnd_, nullptr, FALSE);
+
+    uint64_t seq = msg_load_seq_.fetch_add(1, std::memory_order_acq_rel) + 1;
+    auto alive = alive_;
+    bm_client_t* cli = client_;
+
+    std::thread([this, alive, cli, msg, seq]() {
+        bm_message_detail_t* detail = nullptr;
+        bm_error_t* err = nullptr;
+        bm_status_t st = bm_fetch_message(cli, msg.account_id.c_str(), msg.folder_id.c_str(), msg.uid.c_str(), nullptr, &detail, &err);
+        if (!alive->load(std::memory_order_acquire)) {
+            if (detail) bm_message_detail_free(detail);
+            bm_error_free(err);
+            return;
+        }
+        if (st != BM_OK || !detail) {
+            std::wstring em = Utf8ToW(err ? err->message : "Could not read message");
+            bm_error_free(err);
+            PostUiTask([this, alive, seq, em]() {
+                if (!alive->load(std::memory_order_acquire) || msg_load_seq_.load(std::memory_order_acquire) != seq) return;
+                ShowToast(L"Load Failed", em);
+            });
+            return;
+        }
+        bm_error_free(err);
+
+        MsgEntry loaded = msg;
+        loaded.flags = detail->summary.flags;
+        if (detail->summary.message_id) loaded.message_id = detail->summary.message_id;
+        bool is_plain = true;
+        std::string html_body, plain_body;
+        if (detail->body_html && detail->body_html[0]) {
+            is_plain = false;
+            html_body = detail->body_html;
+        } else {
+            is_plain = true;
+            plain_body = (detail->body_plain && detail->body_plain[0]) ? detail->body_plain : "(empty message)";
+        }
+
+        std::vector<std::pair<std::string, std::string>> inline_parts;
+        for (size_t i = 0; i < detail->attachment_count; ++i) {
+            const auto& att = detail->attachments[i];
+            if (att.part_id && att.part_id[0] && att.content_id && att.content_id[0]) {
+                inline_parts.emplace_back(att.part_id, att.content_id);
+            }
+        }
+        bm_message_detail_free(detail);
+
+        PostUiTask([this, alive, seq, loaded, is_plain, html_body, plain_body]() mutable {
+            if (!alive->load(std::memory_order_acquire) || msg_load_seq_.load(std::memory_order_acquire) != seq) return;
+            active_msg_ = std::move(loaded);
+            has_active_msg_ = true;
+            active_is_plain_ = is_plain;
+            active_html_ = std::move(html_body);
+            active_plain_ = std::move(plain_body);
+            reading_scroll_.JumpTo(0.0f);
+            float fx2 = FrameInset();
+            RenderActiveBody(std::max(260.0f, client_w_ - fx2 * 2.0f - nav_width_ - list_width_ - 72.0f));
+            reading_fade_anim_.Restart(0.0f, 1.0f, 0.24f);
+            EnsureAnimLoop();
+        });
+
+        if (!inline_parts.empty() && alive->load(std::memory_order_acquire)) {
+            auto assets = BurnMail::UiCommon::FetchInlineCidAttachments(cli, msg.account_id, msg.folder_id, msg.uid, inline_parts);
+            if (!assets.empty() && alive->load(std::memory_order_acquire)) {
+                PostUiTask([this, alive, seq, assets = std::move(assets)]() mutable {
+                    if (!alive->load(std::memory_order_acquire) || msg_load_seq_.load(std::memory_order_acquire) != seq) return;
+                    html_canvas_.SetInlineAssets(std::move(assets));
+                    float fx2 = FrameInset();
+                    html_canvas_.Layout(std::max(260.0f, client_w_ - fx2 * 2.0f - nav_width_ - list_width_ - 72.0f), true);
+                    InvalidateRect(hwnd_, nullptr, FALSE);
+                });
+            }
+        }
+    }).detach();
 }
 
 void AeroApp::RenderActiveBody(float viewport_w) {

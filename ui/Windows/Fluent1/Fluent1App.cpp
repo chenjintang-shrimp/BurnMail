@@ -525,11 +525,13 @@ constexpr wchar_t kMainXamlPart3[] = LR"XAML(
           <!-- Personalization -->
           <StackPanel Spacing="10">
             <TextBlock Text="Personalization" FontSize="14.5" FontWeight="SemiBold"/>
-            <ToggleSwitch x:Name="TsDarkMode" Header="App theme" OnContent="Dark" OffContent="Light"/>
-            <ToggleSwitch x:Name="TsAcrylic" Header="Fluent 1.0 Acrylic pane" OnContent="On" OffContent="Off" IsOn="True"/>
-            <TextBlock Text="Accent color" FontSize="13" Margin="0,4,0,0"/>
+            <ToggleSwitch x:Name="TsDarkMode" Header="App Theme" OnContent="Dark" OffContent="Light"/>
+            <ToggleSwitch x:Name="TsAcrylic" Header="Fluent 1.0 Acrylic Pane" OnContent="On" OffContent="Off" IsOn="True"/>
+            <TextBlock Text="Accent Color" FontSize="13" Margin="0,4,0,0"/>
             <StackPanel x:Name="AccentSwatchesPanel" Orientation="Horizontal" Spacing="8"/>
-            <TextBlock Text="Interface style (restart &amp; remember)" FontSize="13" Margin="0,6,0,0"/>
+            <TextBlock Text="Auto-Refresh Inbox" FontSize="13" Margin="0,6,0,0"/>
+            <ComboBox x:Name="CbAutoRefresh" HorizontalAlignment="Stretch" CornerRadius="0"/>
+            <TextBlock Text="Interface Style (Restart &amp; Remember)" FontSize="13" Margin="0,6,0,0"/>
             <Grid>
               <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
@@ -546,10 +548,13 @@ constexpr wchar_t kMainXamlPart3[] = LR"XAML(
           <!-- Manage Accounts -->
           <StackPanel Spacing="10">
             <Grid>
-              <TextBlock Text="Manage accounts" FontSize="14.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
-              <Button x:Name="BtnAccAddToggle" Content="+ Add account" HorizontalAlignment="Right" Height="30" Padding="12,0"
+              <TextBlock Text="Manage Accounts" FontSize="14.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+              <Button x:Name="BtnAccAddToggle" Content="+ Add Account" HorizontalAlignment="Right" Height="30" Padding="12,0"
                       Foreground="White" BorderThickness="0" CornerRadius="0"/>
             </Grid>
+
+            <Button x:Name="BtnAccMsOAuth" Content="Sign in with Microsoft (Outlook)" HorizontalAlignment="Stretch"
+                    Height="34" Padding="14,0" Foreground="White" BorderThickness="0" CornerRadius="0"/>
 
             <StackPanel x:Name="AccListPanel" Spacing="8"/>
 
@@ -593,6 +598,7 @@ constexpr wchar_t kMainXamlPart3[] = LR"XAML(
 Fluent1App::Fluent1App() = default;
 
 Fluent1App::~Fluent1App() {
+    alive_->store(false, std::memory_order_release);
     if (nav_animating_) {
         CompositionTarget::Rendering(nav_render_token_);
         nav_animating_ = false;
@@ -604,6 +610,10 @@ Fluent1App::~Fluent1App() {
     if (toast_timer_) {
         toast_timer_.Stop();
         toast_timer_ = nullptr;
+    }
+    if (auto_refresh_timer_) {
+        auto_refresh_timer_.Stop();
+        auto_refresh_timer_ = nullptr;
     }
     xaml_native2_ = nullptr;
     if (xaml_source_) {
@@ -912,6 +922,8 @@ bool Fluent1App::BuildXamlTree() {
     accent_swatches_panel_= find(L"AccentSwatchesPanel").as<StackPanel>();
     cb_ui_era_            = find(L"CbUiEra").as<ComboBox>();
     btn_ui_switch_        = find(L"BtnUiSwitch").as<Button>();
+    cb_auto_refresh_      = find(L"CbAutoRefresh").as<ComboBox>();
+    btn_acc_ms_oauth_     = find(L"BtnAccMsOAuth").as<Button>();
     btn_acc_add_toggle_   = find(L"BtnAccAddToggle").as<Button>();
     acc_list_panel_       = find(L"AccListPanel").as<StackPanel>();
     acc_add_form_         = find(L"AccAddForm").as<StackPanel>();
@@ -968,6 +980,29 @@ bool Fluent1App::BuildXamlTree() {
         cb_ui_era_.Items().Append(box_value(BurnMail::Windows::UiEraDisplayName(static_cast<BurnMail::Windows::UiEra>(i))));
     }
     cb_ui_era_.SelectedIndex(static_cast<int>(BurnMail::Windows::LoadPreferredEra()));
+
+    // Populate Auto-Refresh Inbox Presets (default 15 min)
+    for (int m : BurnMail::UiCommon::kAutoRefreshPresets) {
+        cb_auto_refresh_.Items().Append(box_value(BurnMail::UiCommon::FormatAutoRefreshLabelW(m)));
+    }
+    auto_refresh_minutes_ = BurnMail::UiCommon::LoadAutoRefreshMinutes();
+    cb_auto_refresh_.SelectedIndex(BurnMail::UiCommon::AutoRefreshPresetIndex(auto_refresh_minutes_));
+
+    auto_refresh_timer_ = DispatcherTimer();
+    auto_refresh_timer_.Tick([this](auto const&, auto const&) {
+        if (!syncing_ && client_ && !accounts_.empty()) {
+            SyncCurrentViewAsync();
+        }
+    });
+    ConfigureAutoRefreshTimer(auto_refresh_minutes_, false);
+
+    html_renderer_.SetOnImageReady([this, alive = alive_]() {
+        if (!alive->load(std::memory_order_acquire)) return;
+        PostUiTask([this, alive]() {
+            if (!alive->load(std::memory_order_acquire) || !has_active_msg_ || compose_open_) return;
+            RenderActiveBody();
+        });
+    });
 
     toast_timer_ = DispatcherTimer();
     toast_timer_.Interval(std::chrono::milliseconds(3200));
@@ -1273,11 +1308,24 @@ void Fluent1App::WireEvents() {
         }
     });
 
+    cb_auto_refresh_.SelectionChanged([this](auto const&, auto const&) {
+        if (updating_ui_) return;
+        int idx = std::clamp(cb_auto_refresh_.SelectedIndex(), 0, static_cast<int>(BurnMail::UiCommon::kAutoRefreshPresets.size()) - 1);
+        int mins = BurnMail::UiCommon::kAutoRefreshPresets[static_cast<size_t>(idx)];
+        ConfigureAutoRefreshTimer(mins, true);
+        ShowToast(L"Auto-Refresh Updated", L"Inbox refresh: " + BurnMail::UiCommon::FormatAutoRefreshLabelW(mins));
+    });
+
+    btn_acc_ms_oauth_.Click([this](auto const&, auto const&) {
+        StartOutlookOAuthFlow(ts_acc_direct_ && ts_acc_direct_.IsOn() ? true : current_direct_proxy_,
+                              WToUtf8(tb_acc_email_.Text().c_str()));
+    });
+
     btn_acc_add_toggle_.Click([this](auto const&, auto const&) {
         acc_add_mode_ = !acc_add_mode_;
         acc_add_form_.Visibility(acc_add_mode_ ? Visibility::Visible : Visibility::Collapsed);
         acc_list_panel_.Visibility(acc_add_mode_ ? Visibility::Collapsed : Visibility::Visible);
-        btn_acc_add_toggle_.Content(box_value(acc_add_mode_ ? L"Back to list" : L"+ Add account"));
+        btn_acc_add_toggle_.Content(box_value(acc_add_mode_ ? L"Back to List" : L"+ Add Account"));
     });
     btn_acc_save_.Click([this](auto const&, auto const&) {
         SavedAccount acc;
@@ -1372,6 +1420,7 @@ void Fluent1App::ApplyThemeAndAccent() {
     btn_inline_send_.Background(accent_brush);
     btn_comp_send_.Background(accent_brush);
     btn_acc_add_toggle_.Background(accent_brush);
+    if (btn_acc_ms_oauth_) btn_acc_ms_oauth_.Background(accent_brush);
     btn_acc_save_.Background(accent_brush);
     btn_ui_switch_.Background(accent_brush);
     toast_accent_bar_.Background(accent_brush);
@@ -1693,7 +1742,9 @@ void Fluent1App::RefreshSettingsAccountsList() {
         em.FontWeight(FontWeights::SemiBold());
         em.TextTrimming(TextTrimming::CharacterEllipsis);
         TextBlock hs;
-        hs.Text(Utf8ToW(acc.imap_host.c_str()));
+        std::string host_meta = acc.imap_host;
+        if (acc.auth_kind == BM_AUTH_OAUTH2_XOAUTH2) host_meta += "  (OAuth 2.0)";
+        hs.Text(Utf8ToW(host_meta.c_str()));
         hs.FontSize(11.5);
         hs.Opacity(0.68);
         sp.Children().Append(em);
@@ -1754,40 +1805,107 @@ void Fluent1App::ShowToast(const std::wstring& title, const std::wstring& body) 
     toast_timer_.Start();
 }
 
+void BURNMAIL_CALL Fluent1App::OnTokenRefreshedStatic(const char* account_id, const bm_oauth_tokens_t* new_tokens, void* user_data) {
+    BurnMail::UiCommon::PersistRefreshedTokensToVault<SavedAccount>(account_id, new_tokens);
+    auto* self = static_cast<Fluent1App*>(user_data);
+    if (!self || !account_id || !new_tokens) return;
+    std::string aid = account_id;
+    std::string at = (new_tokens->access_token) ? new_tokens->access_token : "";
+    std::string rt = (new_tokens->refresh_token) ? new_tokens->refresh_token : "";
+    int64_t exp = new_tokens->expires_at_ms;
+    self->PostUiTask([self, aid, at, rt, exp]() {
+        for (auto& a : self->accounts_) {
+            if (a.account_id == aid) {
+                if (!at.empty()) a.access_token = at;
+                if (!rt.empty()) a.refresh_token = rt;
+                if (exp > 0) a.token_expires_at_ms = exp;
+                break;
+            }
+        }
+    });
+}
+
+void Fluent1App::ConfigureAutoRefreshTimer(int minutes, bool persist) {
+    auto_refresh_minutes_ = BurnMail::UiCommon::NormalizeAutoRefreshMinutes(minutes);
+    if (persist) {
+        BurnMail::UiCommon::SaveAutoRefreshMinutes(auto_refresh_minutes_);
+    }
+    if (!auto_refresh_timer_) return;
+    auto_refresh_timer_.Stop();
+    if (auto_refresh_minutes_ > 0) {
+        auto_refresh_timer_.Interval(std::chrono::minutes(auto_refresh_minutes_));
+        auto_refresh_timer_.Start();
+    }
+}
+
+void Fluent1App::StartOutlookOAuthFlow(bool direct_proxy, const std::string& hint_email) {
+    if (oauth_in_progress_) {
+        ShowToast(L"Microsoft Sign-In", L"Sign-in is already waiting in your browser.");
+        return;
+    }
+    oauth_in_progress_ = true;
+    status_sub_tb_.Text(L"Waiting for Microsoft sign-in...");
+    ShowToast(L"Sign in with Microsoft", L"Complete sign-in in your browser to connect Outlook.");
+
+    std::thread([this, direct_proxy, hint_email]() {
+        auto res = BurnMail::UiCommon::RunOutlookOAuthSignIn<SavedAccount>(direct_proxy, hint_email);
+        PostUiTask([this, res = std::move(res)]() mutable {
+            oauth_in_progress_ = false;
+            if (!res.ok) {
+                status_sub_tb_.Text(L"Sign-in failed");
+                ShowToast(L"Microsoft Sign-In Failed", Utf8ToW(res.error.c_str()));
+                return;
+            }
+            if (!EnsureClientOpen(res.account.direct_proxy)) return;
+            for (const auto& ex : accounts_) RegisterAccountInCore(ex);
+            if (!RegisterAccountInCore(res.account)) return;
+
+            SaveAccountToVault(res.account);
+            bool found = false;
+            for (auto& ex : accounts_) {
+                if (ex.account_id == res.account.account_id) { ex = res.account; found = true; break; }
+            }
+            if (!found) accounts_.push_back(res.account);
+
+            acc_add_mode_ = false;
+            acc_add_form_.Visibility(Visibility::Collapsed);
+            acc_list_panel_.Visibility(Visibility::Visible);
+            btn_acc_add_toggle_.Content(box_value(L"+ Add Account"));
+            RefreshSettingsAccountsList();
+            RebuildNavList();
+            RefreshAccountFoldersAsync(res.account.account_id, true);
+            SyncCurrentViewAsync();
+            ShowToast(L"Outlook Connected", Utf8ToW(res.account.email.c_str()));
+        });
+    }).detach();
+}
+
 bool Fluent1App::EnsureClientOpen(bool direct_proxy) {
     if (client_ && current_direct_proxy_ == direct_proxy) return true;
     if (client_) { bm_client_destroy(client_); client_ = nullptr; }
 
     bm_client_options_t opts{};
-    opts.struct_size = sizeof(opts);
-    opts.db_path     = "burnmail_fluent1.db";
-    opts.proxy.mode  = direct_proxy ? BM_PROXY_DIRECT : BM_PROXY_SYSTEM;
-    bm_error_t* err  = nullptr;
+    opts.struct_size        = sizeof(opts);
+    opts.db_path            = "burnmail_fluent1.db";
+    opts.proxy.mode         = direct_proxy ? BM_PROXY_DIRECT : BM_PROXY_SYSTEM;
+    opts.on_token_refreshed = &Fluent1App::OnTokenRefreshedStatic;
+    opts.user_data          = this;
+    bm_error_t* err         = nullptr;
     if (bm_client_create(&opts, &client_, &err) != BM_OK) {
         ShowToast(L"Core Error", Utf8ToW(err ? err->message : "Core open failed"));
         bm_error_free(err);
         return false;
     }
     current_direct_proxy_ = direct_proxy;
+    html_renderer_.SetDirectProxy(direct_proxy);
+    preview_renderer_.SetDirectProxy(direct_proxy);
     return true;
 }
 
 bool Fluent1App::RegisterAccountInCore(const SavedAccount& acc) {
     if (!client_) return false;
-    bm_account_config_t cfg{};
-    cfg.struct_size  = sizeof(cfg);
-    cfg.account_id   = acc.account_id.c_str();
-    cfg.email        = acc.email.c_str();
-    cfg.display_name = acc.display_name.empty() ? nullptr : acc.display_name.c_str();
-    cfg.provider     = BM_PROVIDER_IMAP_SMTP;
-    cfg.auth_kind    = BM_AUTH_PASSWORD;
-    cfg.imap         = { acc.imap_host.c_str(), acc.imap_port, acc.imap_port == 143 ? BM_SECURITY_STARTTLS : BM_SECURITY_IMPLICIT_TLS };
-    cfg.smtp         = { acc.smtp_host.c_str(), acc.smtp_port, acc.smtp_port == 587 ? BM_SECURITY_STARTTLS : BM_SECURITY_IMPLICIT_TLS };
-    cfg.username     = acc.email.c_str();
-    cfg.password     = acc.password.c_str();
-
     bm_error_t* err = nullptr;
-    if (bm_account_upsert(client_, &cfg, &err) != BM_OK) {
+    if (BurnMail::UiCommon::UpsertAccountToClient(client_, acc, &err) != BM_OK) {
         ShowToast(L"Account Error", Utf8ToW(err ? err->message : "Account upsert failed"));
         bm_error_free(err);
         return false;
@@ -2149,7 +2267,31 @@ void Fluent1App::LoadAndShowMessage(const MsgEntry& msg) {
         active_plain_ = (detail->body_plain && detail->body_plain[0]) ? detail->body_plain : "(empty message)";
         active_html_.clear();
     }
+    html_renderer_.ClearInlineAssets();
+    std::vector<std::pair<std::string, std::string>> inline_parts;
+    for (size_t i = 0; i < detail->attachment_count; ++i) {
+        const auto& att = detail->attachments[i];
+        if (att.part_id && att.part_id[0] && att.content_id && att.content_id[0]) {
+            inline_parts.emplace_back(att.part_id, att.content_id);
+        }
+    }
     bm_message_detail_free(detail);
+
+    uint64_t seq = msg_load_seq_.fetch_add(1, std::memory_order_acq_rel) + 1;
+    if (!inline_parts.empty()) {
+        auto alive = alive_;
+        bm_client_t* cli = client_;
+        std::thread([this, alive, cli, msg, seq, inline_parts = std::move(inline_parts)]() {
+            auto assets = BurnMail::UiCommon::FetchInlineCidAttachments(cli, msg.account_id, msg.folder_id, msg.uid, inline_parts);
+            if (!assets.empty() && alive->load(std::memory_order_acquire)) {
+                PostUiTask([this, alive, seq, assets = std::move(assets)]() mutable {
+                    if (!alive->load(std::memory_order_acquire) || msg_load_seq_.load(std::memory_order_acquire) != seq) return;
+                    html_renderer_.SetInlineAssets(std::move(assets));
+                    RenderActiveBody();
+                });
+            }
+        }).detach();
+    }
 
     std::wstring fname = Utf8ToW(active_msg_.from_name.empty() ? active_msg_.from_email.c_str() : active_msg_.from_name.c_str());
     read_subject_tb_.Text(Utf8ToW(active_msg_.subject.c_str()));

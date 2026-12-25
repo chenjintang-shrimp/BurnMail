@@ -157,6 +157,7 @@ GnomeWindow::GnomeWindow(AdwApplication* app, bool demo_mode, const std::string&
     } else {
         InitClient();
         LoadSavedAccounts();
+        ConfigureAutoRefreshTimer(BurnMail::UiCommon::LoadAutoRefreshMinutes(), false);
     }
 
     if (!snapshot_path_.empty()) {
@@ -178,6 +179,10 @@ GnomeWindow::~GnomeWindow() {
     if (pulse_timer_id_ != 0) {
         g_source_remove(pulse_timer_id_);
         pulse_timer_id_ = 0;
+    }
+    if (auto_refresh_timer_id_ != 0) {
+        g_source_remove(auto_refresh_timer_id_);
+        auto_refresh_timer_id_ = 0;
     }
     if (client_) {
         bm_client_destroy(client_);
@@ -785,12 +790,83 @@ void GnomeWindow::SetupActions() {
     add_action("quit",     "<Primary>q", [](GnomeWindow* w) { gtk_window_close(GTK_WINDOW(w->window_)); });
 }
 
+void BURNMAIL_CALL GnomeWindow::OnTokenRefreshedStatic(const char* account_id, const bm_oauth_tokens_t* new_tokens, void* user_data) {
+    BurnMail::UiCommon::PersistRefreshedTokensToVault<SavedAccount>(account_id, new_tokens);
+    auto* self = static_cast<GnomeWindow*>(user_data);
+    if (!self || !account_id || !new_tokens) return;
+    std::string aid = account_id;
+    std::string at = (new_tokens->access_token) ? new_tokens->access_token : "";
+    std::string rt = (new_tokens->refresh_token) ? new_tokens->refresh_token : "";
+    int64_t exp = new_tokens->expires_at_ms;
+    self->PostUi([self, aid, at, rt, exp]() {
+        for (auto& a : self->accounts_) {
+            if (a.account_id == aid) {
+                if (!at.empty()) a.access_token = at;
+                if (!rt.empty()) a.refresh_token = rt;
+                if (exp > 0) a.token_expires_at_ms = exp;
+                break;
+            }
+        }
+    });
+}
+
+void GnomeWindow::ConfigureAutoRefreshTimer(int minutes, bool persist) {
+    auto_refresh_minutes_ = BurnMail::UiCommon::NormalizeAutoRefreshMinutes(minutes);
+    if (persist) {
+        BurnMail::UiCommon::SaveAutoRefreshMinutes(auto_refresh_minutes_);
+    }
+    if (auto_refresh_timer_id_ != 0) {
+        g_source_remove(auto_refresh_timer_id_);
+        auto_refresh_timer_id_ = 0;
+    }
+    if (!demo_mode_ && auto_refresh_minutes_ > 0) {
+        auto_refresh_timer_id_ = g_timeout_add_seconds(
+            static_cast<guint>(auto_refresh_minutes_) * 60u,
+            [](gpointer ud) -> gboolean {
+                auto* self = static_cast<GnomeWindow*>(ud);
+                if (!self->demo_mode_ && !self->sync_busy_ && self->client_ && !self->accounts_.empty()) {
+                    self->SyncCurrentScope();
+                }
+                return G_SOURCE_CONTINUE;
+            },
+            this
+        );
+    }
+}
+
+void GnomeWindow::StartOutlookOAuthFlow(bool direct_proxy, const std::string& hint_email) {
+    if (oauth_in_progress_) {
+        ShowToast("Microsoft sign-in is already waiting in your browser");
+        return;
+    }
+    oauth_in_progress_ = true;
+    ShowToast("Opening browser for Microsoft (Outlook) sign-in...");
+    auto alive = alive_;
+
+    std::thread([this, alive, direct_proxy, hint_email]() {
+        auto res = BurnMail::UiCommon::RunOutlookOAuthSignIn<SavedAccount>(direct_proxy, hint_email);
+        if (!alive->load(std::memory_order_acquire)) return;
+        PostUi([this, res = std::move(res)]() mutable {
+            oauth_in_progress_ = false;
+            if (!res.ok) {
+                ShowToast("Microsoft sign-in failed: " + res.error);
+                return;
+            }
+            SaveAccountToVault(res.account);
+            accounts_ = LoadAccountsFromVault();
+            ConnectAndSyncAccount(res.account, true);
+        });
+    }).detach();
+}
+
 void GnomeWindow::InitClient() {
     bm_client_options_t opts{};
     opts.struct_size = sizeof(opts);
     auto db = DbPath().string();
     opts.db_path = db.c_str();
     opts.proxy.mode = BM_PROXY_SYSTEM;
+    opts.on_token_refreshed = &GnomeWindow::OnTokenRefreshedStatic;
+    opts.user_data = this;
 
     bm_error_t* err = nullptr;
     if (bm_client_create(&opts, &client_, &err) != BM_OK) {
@@ -1201,6 +1277,7 @@ void GnomeWindow::ShowMessage(const MessageItem& msg) {
         bm_status_t st = bm_fetch_message(cli, acc_id.c_str(), folder_id.c_str(), uid.c_str(), nullptr, &detail, &err);
         std::string html;
         bool is_plain = false;
+        std::vector<std::pair<std::string, std::string>> inline_parts;
         if (st == BM_OK && detail) {
             if (detail->body_html && detail->body_html[0]) {
                 html = detail->body_html;
@@ -1212,6 +1289,12 @@ void GnomeWindow::ShowMessage(const MessageItem& msg) {
                 html = "(Empty message)";
                 is_plain = true;
             }
+            for (size_t i = 0; i < detail->attachment_count; ++i) {
+                const auto& att = detail->attachments[i];
+                if (att.part_id && att.part_id[0] && att.content_id && att.content_id[0]) {
+                    inline_parts.emplace_back(att.part_id, att.content_id);
+                }
+            }
             bm_message_detail_free(detail);
         } else {
             html = std::string("Failed to load message: ") + (err && err->message ? err->message : "unknown error");
@@ -1219,10 +1302,18 @@ void GnomeWindow::ShowMessage(const MessageItem& msg) {
         }
         bm_error_free(err);
 
-        PostUi([this, acc_id, uid, html = std::move(html), is_plain]() {
+        std::unordered_map<std::string, std::vector<uint8_t>> assets;
+        if (!inline_parts.empty()) {
+            assets = BurnMail::UiCommon::FetchInlineCidAttachments(cli, acc_id, folder_id, uid, inline_parts);
+        }
+
+        PostUi([this, acc_id, uid, html = std::move(html), is_plain, assets = std::move(assets)]() mutable {
             if (!has_current_msg_ || current_msg_.uid != uid || current_msg_.account_id != acc_id) return;
             current_is_plain_text_ = is_plain;
             current_raw_html_ = html;
+            if (!assets.empty()) {
+                read_canvas_->SetInlineAssets(std::move(assets));
+            }
             if (is_plain) {
                 RenderReadHtml(WrapPlainTextAsHtml(html, IsDarkActive()), IsDarkActive());
             } else {
@@ -1606,20 +1697,8 @@ void GnomeWindow::ConnectAndSyncAccount(const SavedAccount& acc, bool show_toast
 
     bm_client_t* cli = client_;
     std::thread([this, cli, acc, show_toast]() {
-        bm_account_config_t cfg{};
-        cfg.struct_size  = sizeof(cfg);
-        cfg.account_id   = acc.account_id.c_str();
-        cfg.email        = acc.email.c_str();
-        cfg.display_name = acc.display_name.empty() ? acc.email.c_str() : acc.display_name.c_str();
-        cfg.provider     = BM_PROVIDER_IMAP_SMTP;
-        cfg.auth_kind    = BM_AUTH_PASSWORD;
-        cfg.imap         = { acc.imap_host.c_str(), acc.imap_port, BM_SECURITY_IMPLICIT_TLS };
-        cfg.smtp         = { acc.smtp_host.c_str(), acc.smtp_port, BM_SECURITY_IMPLICIT_TLS };
-        cfg.username     = acc.email.c_str();
-        cfg.password     = acc.password.c_str();
-
         bm_error_t* err = nullptr;
-        bm_status_t st = bm_account_upsert(cli, &cfg, &err);
+        bm_status_t st = BurnMail::UiCommon::UpsertAccountToClient(cli, acc, &err);
         std::string err_msg;
         if (st != BM_OK && err && err->message) err_msg = err->message;
         bm_error_free(err); err = nullptr;
@@ -1890,6 +1969,7 @@ void GnomeWindow::OpenPreferences() {
             adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), a.email.c_str());
             std::string sub = a.imap_host + ":" + std::to_string(a.imap_port) +
                               "  ·  " + a.smtp_host + ":" + std::to_string(a.smtp_port);
+            if (a.auth_kind == BM_AUTH_OAUTH2_XOAUTH2) sub += "  ·  OAuth 2.0";
             adw_action_row_set_subtitle(row, sub.c_str());
 
             GtkWidget* del_btn = gtk_button_new_from_icon_name("user-trash-symbolic");
@@ -1924,6 +2004,26 @@ void GnomeWindow::OpenPreferences() {
         }
     }
     adw_preferences_page_add(acc_page, existing_grp);
+
+    // Quick Outlook OAuth 2.0 Sign-In Group
+    AdwPreferencesGroup* oauth_grp = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
+    adw_preferences_group_set_title(oauth_grp, "Microsoft Outlook (OAuth 2.0)");
+    AdwActionRow* ms_row = ADW_ACTION_ROW(adw_action_row_new());
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(ms_row), "Sign in with Microsoft");
+    adw_action_row_set_subtitle(ms_row, "Local PKCE loopback authentication (no password stored)");
+    GtkWidget* ms_btn = gtk_button_new_with_label("Sign In");
+    gtk_widget_set_valign(ms_btn, GTK_ALIGN_CENTER);
+    gtk_widget_add_css_class(ms_btn, "suggested-action");
+    g_object_set_data(G_OBJECT(ms_btn), "dlg", dlg);
+    g_signal_connect(ms_btn, "clicked", G_CALLBACK(+[](GtkButton* btn, gpointer ud) {
+        auto* self = static_cast<GnomeWindow*>(ud);
+        auto* d = static_cast<AdwDialog*>(g_object_get_data(G_OBJECT(btn), "dlg"));
+        if (d) adw_dialog_close(d);
+        self->StartOutlookOAuthFlow(false, {});
+    }), this);
+    adw_action_row_add_suffix(ms_row, ms_btn);
+    adw_preferences_group_add(oauth_grp, GTK_WIDGET(ms_row));
+    adw_preferences_page_add(acc_page, oauth_grp);
 
     // Add account form
     AdwPreferencesGroup* add_grp = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
@@ -2035,6 +2135,28 @@ void GnomeWindow::OpenPreferences() {
 
     adw_preferences_group_add(theme_grp, GTK_WIDGET(scheme_row));
     adw_preferences_page_add(app_page, theme_grp);
+
+    AdwPreferencesGroup* sync_grp = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
+    adw_preferences_group_set_title(sync_grp, "Synchronization");
+    AdwComboRow* refresh_row = ADW_COMBO_ROW(adw_combo_row_new());
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(refresh_row), "Auto-Refresh Inbox");
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(refresh_row), "Periodically check all connected accounts for new mail");
+    const char* intervals[] = { "Off", "5 min", "15 min", "30 min", "60 min", nullptr };
+    GtkStringList* interval_model = gtk_string_list_new(intervals);
+    adw_combo_row_set_model(refresh_row, G_LIST_MODEL(interval_model));
+    g_object_unref(interval_model);
+    adw_combo_row_set_selected(refresh_row, static_cast<guint>(BurnMail::UiCommon::AutoRefreshPresetIndex(auto_refresh_minutes_)));
+    g_signal_connect(refresh_row, "notify::selected", G_CALLBACK(+[](GObject* obj, GParamSpec*, gpointer ud) {
+        auto* self = static_cast<GnomeWindow*>(ud);
+        guint idx = adw_combo_row_get_selected(ADW_COMBO_ROW(obj));
+        if (idx < BurnMail::UiCommon::kAutoRefreshPresets.size()) {
+            int mins = BurnMail::UiCommon::kAutoRefreshPresets[idx];
+            self->ConfigureAutoRefreshTimer(mins, true);
+            self->ShowToast("Auto-Refresh: " + BurnMail::UiCommon::FormatAutoRefreshLabel(mins));
+        }
+    }), this);
+    adw_preferences_group_add(sync_grp, GTK_WIDGET(refresh_row));
+    adw_preferences_page_add(app_page, sync_grp);
     adw_preferences_dialog_add(dlg, app_page);
 
     adw_dialog_present(ADW_DIALOG(dlg), window_);

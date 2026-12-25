@@ -39,6 +39,8 @@ namespace bm
 		std::string scope;
 		std::string token_type;
 		int64_t     expires_at_ms = 0;
+		std::string account_email;
+		std::string account_name;
 	};
 
 	Result<OAuthAuthRequestData> oauth_build_auth_request(const OAuthConfigData &cfg);

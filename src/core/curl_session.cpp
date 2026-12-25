@@ -1,9 +1,12 @@
 #include "core/curl_session.hpp"
 
 #include "burnmail/export.h"
+#include "burnmail/html_render.h"
 
 #include <atomic>
+#include <cstring>
 #include <mutex>
+#include <new>
 
 namespace bm
 {
@@ -21,6 +24,28 @@ namespace bm
 		{
 			auto *cancel = static_cast<bm_cancel_token_t *>(clientp);
 			return is_cancelled(cancel) ? 1 : 0;
+		}
+
+		struct BinaryWriteState
+		{
+			std::vector<uint8_t> *buf       = nullptr;
+			size_t                max_bytes = 10 * 1024 * 1024;
+			bool                  overflow  = false;
+		};
+
+		size_t curl_write_bytes_cb(char *ptr, size_t size, size_t nmemb, void *userdata)
+		{
+			auto * st    = static_cast<BinaryWriteState *>(userdata);
+			size_t total = size * nmemb;
+			if (!st || !st->buf) return 0;
+			if (st->buf->size() + total > st->max_bytes)
+			{
+				st->overflow = true;
+				return 0; // Abort transfer cleanly
+			}
+			const auto *raw = reinterpret_cast<const uint8_t *>(ptr);
+			st->buf->insert(st->buf->end(), raw, raw + total);
+			return total;
 		}
 
 		size_t curl_write_string_cb(char *ptr, size_t size, size_t nmemb, void *userdata)
@@ -250,10 +275,148 @@ namespace bm
 
 		return HttpResponse{status_code, std::move(response_body)};
 	}
+
+	Result<HttpBinaryResponse> http_get_bytes(
+			std::string_view         url,
+			const CurlCommonOptions &opts,
+			size_t                   max_bytes,
+			bm_cancel_token_t *      cancel
+		)
+	{
+		if (is_cancelled(cancel))
+		{
+			return Error::make(BM_ERR_CANCELLED, "Operation cancelled");
+		}
+		if (!starts_with_ci(url, "http://") && !starts_with_ci(url, "https://"))
+		{
+			return Error::make(BM_ERR_INVALID_ARG, "Only http:// and https:// URLs are allowed");
+		}
+
+		CurlEasy easy;
+		if (!easy)
+		{
+			return Error::make(BM_ERR_OUT_OF_MEMORY, "Failed to initialize CURL handle");
+		}
+
+		std::string url_str(url);
+		char        errbuf[CURL_ERROR_SIZE]{};
+		apply_curl_common_options(easy.get(), opts, url_str, cancel, errbuf);
+
+		HttpBinaryResponse out;
+		BinaryWriteState   ws{&out.bytes, max_bytes > 0 ? max_bytes : (10u * 1024u * 1024u), false};
+
+		curl_slist *headers = nullptr;
+		headers = curl_slist_append(headers, "Accept: image/webp,image/png,image/jpeg,image/gif,image/*,*/*;q=0.8");
+
+		curl_easy_setopt(easy.get(), CURLOPT_URL, url_str.c_str());
+		curl_easy_setopt(easy.get(), CURLOPT_HTTPHEADER, headers);
+		curl_easy_setopt(easy.get(), CURLOPT_USERAGENT, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) BurnMail/0.1");
+		curl_easy_setopt(easy.get(), CURLOPT_FOLLOWLOCATION, 1L);
+		curl_easy_setopt(easy.get(), CURLOPT_MAXREDIRS, 5L);
+		curl_easy_setopt(easy.get(), CURLOPT_PROTOCOLS_STR, "http,https");
+		curl_easy_setopt(easy.get(), CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
+		curl_easy_setopt(easy.get(), CURLOPT_ACCEPT_ENCODING, "");
+		curl_easy_setopt(easy.get(), CURLOPT_WRITEFUNCTION, curl_write_bytes_cb);
+		curl_easy_setopt(easy.get(), CURLOPT_WRITEDATA, &ws);
+
+		CURLcode res = curl_easy_perform(easy.get());
+		curl_easy_getinfo(easy.get(), CURLINFO_RESPONSE_CODE, &out.status_code);
+		char *ct = nullptr;
+		if (curl_easy_getinfo(easy.get(), CURLINFO_CONTENT_TYPE, &ct) == CURLE_OK && ct)
+		{
+			out.content_type = ct;
+		}
+		curl_slist_free_all(headers);
+
+		if (ws.overflow)
+		{
+			return Error::make(BM_ERR_PROTOCOL, "Remote resource exceeds max_bytes limit");
+		}
+		if (res != CURLE_OK)
+		{
+			std::string msg = errbuf[0] != '\0'
+				                  ? std::string(errbuf)
+				                  : std::string(curl_easy_strerror(res));
+			return Error::make(
+				map_curl_status(res),
+				std::move(msg),
+				static_cast<int32_t>(res));
+		}
+		if (out.status_code < 200 || out.status_code >= 300)
+		{
+			return Error::make(
+				BM_ERR_NETWORK,
+				"HTTP error " + std::to_string(out.status_code),
+				static_cast<int32_t>(out.status_code));
+		}
+		return out;
+	}
 } // namespace bm
 
 extern "C"
 {
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_http_fetch_url(
+			const char *              url,
+			const bm_proxy_config_t * proxy,
+			uint32_t                  max_bytes,
+			uint32_t                  timeout_ms,
+			bm_cancel_token_t *       cancel,
+			uint8_t **                out_bytes,
+			size_t *                  out_len,
+			char **                   out_mime_type,
+			bm_error_t **             out_error
+		)
+	{
+		bm::clear_out_error(out_error);
+		if (!url || url[0] == '\0' || !out_bytes || !out_len)
+		{
+			return bm::set_out_error(
+				out_error,
+				bm::Error::make(BM_ERR_INVALID_ARG, "url, out_bytes, and out_len are required"));
+		}
+		*out_bytes = nullptr;
+		*out_len   = 0;
+		if (out_mime_type) *out_mime_type = nullptr;
+
+		bm::CurlCommonOptions opts;
+		opts.connect_timeout_ms = (timeout_ms > 0 && timeout_ms < 10000) ? static_cast<int32_t>(timeout_ms) : 10000;
+		opts.request_timeout_ms = timeout_ms > 0 ? static_cast<int32_t>(timeout_ms) : 15000;
+		if (proxy)
+		{
+			opts.proxy = bm::ProxySettings::from_c(*proxy);
+		}
+
+		auto res = bm::http_get_bytes(
+			url,
+			opts,
+			max_bytes > 0 ? static_cast<size_t>(max_bytes) : (10u * 1024u * 1024u),
+			cancel);
+		if (!res)
+		{
+			return bm::set_out_error(out_error, res.error());
+		}
+
+		const auto &bytes = res.value().bytes;
+		if (!bytes.empty())
+		{
+			auto *buf = new(std::nothrow) uint8_t[bytes.size()];
+			if (!buf)
+			{
+				return bm::set_out_error(
+					out_error,
+					bm::Error::make(BM_ERR_OUT_OF_MEMORY, "Out of memory"));
+			}
+			std::memcpy(buf, bytes.data(), bytes.size());
+			*out_bytes = buf;
+			*out_len   = bytes.size();
+		}
+		if (out_mime_type && !res.value().content_type.empty())
+		{
+			*out_mime_type = bm::dup_cstr(res.value().content_type);
+		}
+		return BM_OK;
+	}
+
 BURNMAIL_API int32_t BURNMAIL_CALL bm_global_init(void)
 	{
 		std::lock_guard<std::mutex> lock(bm::g_init_mutex);

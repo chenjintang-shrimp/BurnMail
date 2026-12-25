@@ -16,6 +16,7 @@ namespace {
 
 constexpr UINT WM_APP_UITASK = WM_APP + 1;
 constexpr UINT_PTR kAnimTimerId = 1001;
+constexpr UINT_PTR kAutoRefreshTimerId = 1002;
 
 constexpr float kTopChromeH       = 32.0f;
 constexpr float kAppBarH          = 88.0f;
@@ -175,6 +176,7 @@ MetroApp::MetroApp() {
 }
 
 MetroApp::~MetroApp() {
+    alive_->store(false, std::memory_order_release);
     if (client_) {
         bm_client_destroy(client_);
         client_ = nullptr;
@@ -477,6 +479,19 @@ bool MetroApp::Initialize(HINSTANCE hinst, int show_cmd) {
         RegisterAccountInCore(acc);
     }
     RebuildNavItems();
+    ConfigureAutoRefreshTimer(BurnMail::UiCommon::LoadAutoRefreshMinutes(), false);
+
+    html_canvas_.SetOnImageReady([this, alive = alive_]() {
+        if (!alive->load(std::memory_order_acquire)) return;
+        PostUiTask([this, alive]() {
+            if (!alive->load(std::memory_order_acquire) || !has_active_msg_ || compose_open_) return;
+            float rw = IsPhoneMode()
+                ? std::max(240.0f, client_w_ - 56.0f)
+                : std::max(260.0f, client_w_ - nav_width_ - list_width_ - 72.0f);
+            html_canvas_.Layout(rw, true);
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        });
+    });
 
     // Play signature Windows 8 Metro entrance animation on launch!
     launch_anim_.Restart(0.0f, 1.0f, 0.48f);
@@ -823,6 +838,12 @@ LRESULT MetroApp::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
                 InvalidateRect(hwnd_, nullptr, FALSE);
                 return 0;
             }
+            if (wp == kAutoRefreshTimerId) {
+                if (!syncing_ && client_ && !accounts_.empty()) {
+                    SyncCurrentViewAsync();
+                }
+                return 0;
+            }
             break;
 
         case WM_APP_UITASK:
@@ -878,6 +899,7 @@ LRESULT MetroApp::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
         }
 
         case WM_DESTROY:
+            KillTimer(hwnd_, kAutoRefreshTimerId);
             SaveSettingsToRegistry();
             PostQuitMessage(0);
             return 0;
@@ -1710,17 +1732,39 @@ void MetroApp::DrawSettingsFlyout(const MetroPalette& pal, float W, float H) {
     rt_->DrawTextW(ph_lbl, static_cast<UINT32>(wcslen(ph_lbl)), tf_btn_center_, flyout_phone_rect_, brush_);
     y += 40.0f;
 
-    // 3. Multi-Account Manager
+    // 3. Multi-Account Manager + Configurable Auto-Refresh Cycle Control
     brush_->SetColor(pal.text_primary);
-    rt_->DrawTextW(L"Accounts", 8, tf_sender_b_, D2D1::RectF(fx + 26.0f, y, fx + fw - 26.0f, y + 22.0f), brush_);
+    rt_->DrawTextW(L"Accounts", 8, tf_sender_b_, D2D1::RectF(fx + 26.0f, y, fx + 124.0f, y + 22.0f), brush_);
+
+    flyout_refresh_rect_ = D2D1::RectF(fx + fw - 178.0f, y - 3.0f, fx + fw - 26.0f, y + 23.0f);
+    {
+        bool hrf = PtIn(flyout_refresh_rect_, mouse_x_, mouse_y_);
+        brush_->SetColor(hrf ? pal.accent_hover : pal.list_hover);
+        rt_->FillRectangle(flyout_refresh_rect_, brush_);
+        brush_->SetColor(pal.accent);
+        rt_->DrawRectangle(flyout_refresh_rect_, brush_, 1.2f);
+        std::wstring rf_lbl = L"Refresh: " + BurnMail::UiCommon::FormatAutoRefreshLabelW(auto_refresh_minutes_);
+        brush_->SetColor(hrf ? HexColor(0xFFFFFF) : pal.text_primary);
+        rt_->DrawTextW(rf_lbl.c_str(), static_cast<UINT32>(rf_lbl.size()), tf_btn_center_, flyout_refresh_rect_, brush_);
+    }
     y += 28.0f;
 
-    flyout_add_toggle_rect_ = D2D1::RectF(fx + 26.0f, y, fx + 158.0f, y + 32.0f);
+    flyout_add_toggle_rect_ = D2D1::RectF(fx + 26.0f, y, fx + 152.0f, y + 32.0f);
     brush_->SetColor(PtIn(flyout_add_toggle_rect_, mouse_x_, mouse_y_) ? pal.accent_hover : pal.accent);
     rt_->FillRectangle(flyout_add_toggle_rect_, brush_);
     brush_->SetColor(HexColor(0xFFFFFF));
     const wchar_t* add_txt = flyout_add_mode_ ? L"Back to List" : L"+ Add Account";
     rt_->DrawTextW(add_txt, static_cast<UINT32>(wcslen(add_txt)), tf_btn_center_, flyout_add_toggle_rect_, brush_);
+
+    flyout_ms_oauth_rect_ = D2D1::RectF(fx + 160.0f, y, fx + fw - 26.0f, y + 32.0f);
+    {
+        bool hms = PtIn(flyout_ms_oauth_rect_, mouse_x_, mouse_y_);
+        brush_->SetColor(hms ? HexColor(0x005A9E) : HexColor(0x0078D7));
+        rt_->FillRectangle(flyout_ms_oauth_rect_, brush_);
+        brush_->SetColor(HexColor(0xFFFFFF));
+        const wchar_t* mstxt = oauth_in_progress_ ? L"Waiting..." : L"Sign in with Outlook";
+        rt_->DrawTextW(mstxt, static_cast<UINT32>(wcslen(mstxt)), tf_btn_center_, flyout_ms_oauth_rect_, brush_);
+    }
     y += 44.0f;
 
     flyout_remove_rects_.clear();
@@ -1730,7 +1774,9 @@ void MetroApp::DrawSettingsFlyout(const MetroPalette& pal, float W, float H) {
             brush_->SetColor(pal.list_bg);
             rt_->FillRectangle(card, brush_);
             std::wstring em = Utf8ToW(acc.email.c_str());
-            std::wstring hs = Utf8ToW(acc.imap_host.c_str());
+            std::string host_meta = acc.imap_host;
+            if (acc.auth_kind == BM_AUTH_OAUTH2_XOAUTH2) host_meta += "  (OAuth 2.0)";
+            std::wstring hs = Utf8ToW(host_meta.c_str());
             brush_->SetColor(pal.text_primary);
             rt_->DrawTextW(em.c_str(), static_cast<UINT32>(em.size()), tf_sender_,
                 D2D1::RectF(card.left + 10.0f, card.top + 6.0f, card.right - 70.0f, card.top + 26.0f), brush_);
@@ -2827,6 +2873,18 @@ void MetroApp::OnLButtonUp(float x, float y) {
                 return;
             }
         }
+        if (PtIn(flyout_refresh_rect_, x, y)) {
+            int next_mins = BurnMail::UiCommon::NextAutoRefreshPreset(auto_refresh_minutes_);
+            ConfigureAutoRefreshTimer(next_mins, true);
+            ShowToast(L"Auto-Refresh Inbox", L"Interval: " + BurnMail::UiCommon::FormatAutoRefreshLabelW(next_mins));
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return;
+        }
+        if (PtIn(flyout_ms_oauth_rect_, x, y)) {
+            StartOutlookOAuthFlow(flyout_add_mode_ ? flyout_direct_proxy_ : current_direct_proxy_,
+                                  flyout_add_mode_ ? GetEditUtf8(edit_acc_email_) : std::string());
+            return;
+        }
         if (PtIn(flyout_add_toggle_rect_, x, y)) {
             flyout_add_mode_ = !flyout_add_mode_;
             LayoutNativeControls();
@@ -3180,6 +3238,78 @@ void MetroApp::ShowToast(const std::wstring& title, const std::wstring& body) {
     EnsureAnimTimer();
 }
 
+void BURNMAIL_CALL MetroApp::OnTokenRefreshedStatic(const char* account_id, const bm_oauth_tokens_t* new_tokens, void* user_data) {
+    BurnMail::UiCommon::PersistRefreshedTokensToVault<SavedAccount>(account_id, new_tokens);
+    auto* self = static_cast<MetroApp*>(user_data);
+    if (!self || !account_id || !new_tokens) return;
+    std::string aid = account_id;
+    std::string at = (new_tokens->access_token) ? new_tokens->access_token : "";
+    std::string rt = (new_tokens->refresh_token) ? new_tokens->refresh_token : "";
+    int64_t exp = new_tokens->expires_at_ms;
+    self->PostUiTask([self, aid, at, rt, exp]() {
+        for (auto& a : self->accounts_) {
+            if (a.account_id == aid) {
+                if (!at.empty()) a.access_token = at;
+                if (!rt.empty()) a.refresh_token = rt;
+                if (exp > 0) a.token_expires_at_ms = exp;
+                break;
+            }
+        }
+    });
+}
+
+void MetroApp::ConfigureAutoRefreshTimer(int minutes, bool persist) {
+    auto_refresh_minutes_ = BurnMail::UiCommon::NormalizeAutoRefreshMinutes(minutes);
+    if (persist) {
+        BurnMail::UiCommon::SaveAutoRefreshMinutes(auto_refresh_minutes_);
+    }
+    if (!hwnd_) return;
+    KillTimer(hwnd_, kAutoRefreshTimerId);
+    if (auto_refresh_minutes_ > 0) {
+        SetTimer(hwnd_, kAutoRefreshTimerId, static_cast<UINT>(auto_refresh_minutes_) * 60000u, nullptr);
+    }
+}
+
+void MetroApp::StartOutlookOAuthFlow(bool direct_proxy, const std::string& hint_email) {
+    if (oauth_in_progress_) {
+        ShowToast(L"Microsoft Sign-In", L"Sign-in is already waiting in your browser.");
+        return;
+    }
+    oauth_in_progress_ = true;
+    status_text_ = L"Waiting for Microsoft sign-in...";
+    ShowToast(L"Sign in with Microsoft", L"Complete sign-in in your browser to connect Outlook.");
+    InvalidateRect(hwnd_, nullptr, FALSE);
+
+    std::thread([this, direct_proxy, hint_email]() {
+        auto res = BurnMail::UiCommon::RunOutlookOAuthSignIn<SavedAccount>(direct_proxy, hint_email);
+        PostUiTask([this, res = std::move(res)]() mutable {
+            oauth_in_progress_ = false;
+            if (!res.ok) {
+                status_text_ = L"Sign-in failed";
+                ShowToast(L"Microsoft Sign-In Failed", Utf8ToW(res.error.c_str()));
+                return;
+            }
+            if (!EnsureClientOpen(res.account.direct_proxy)) return;
+            for (const auto& ex : accounts_) RegisterAccountInCore(ex);
+            if (!RegisterAccountInCore(res.account)) return;
+
+            SaveAccountToVault(res.account);
+            bool found = false;
+            for (auto& ex : accounts_) {
+                if (ex.account_id == res.account.account_id) { ex = res.account; found = true; break; }
+            }
+            if (!found) accounts_.push_back(res.account);
+
+            flyout_add_mode_ = false;
+            LayoutNativeControls();
+            RebuildNavItems();
+            RefreshAccountFoldersAsync(res.account.account_id, true);
+            SyncCurrentViewAsync();
+            ShowToast(L"Outlook Connected", Utf8ToW(res.account.email.c_str()));
+        });
+    }).detach();
+}
+
 bool MetroApp::EnsureClientOpen(bool direct_proxy) {
     if (client_ && current_direct_proxy_ == direct_proxy) return true;
     if (client_) {
@@ -3190,6 +3320,8 @@ bool MetroApp::EnsureClientOpen(bool direct_proxy) {
     opts.struct_size = sizeof(opts);
     opts.db_path = "burnmail_metro.db";
     opts.proxy.mode = direct_proxy ? BM_PROXY_DIRECT : BM_PROXY_SYSTEM;
+    opts.on_token_refreshed = &MetroApp::OnTokenRefreshedStatic;
+    opts.user_data = this;
     bm_error_t* err = nullptr;
     if (bm_client_create(&opts, &client_, &err) != BM_OK) {
         ShowToast(L"Core Error", Utf8ToW(err ? err->message : "Failed to initialize core"));
@@ -3197,25 +3329,15 @@ bool MetroApp::EnsureClientOpen(bool direct_proxy) {
         return false;
     }
     current_direct_proxy_ = direct_proxy;
+    html_canvas_.SetDirectProxy(direct_proxy);
+    preview_canvas_.SetDirectProxy(direct_proxy);
     return true;
 }
 
 bool MetroApp::RegisterAccountInCore(const SavedAccount& acc) {
     if (!client_) return false;
-    bm_account_config_t cfg{};
-    cfg.struct_size = sizeof(cfg);
-    cfg.account_id = acc.account_id.c_str();
-    cfg.email = acc.email.c_str();
-    cfg.display_name = acc.display_name.empty() ? nullptr : acc.display_name.c_str();
-    cfg.provider = BM_PROVIDER_IMAP_SMTP;
-    cfg.auth_kind = BM_AUTH_PASSWORD;
-    cfg.imap = { acc.imap_host.c_str(), acc.imap_port, acc.imap_port == 143 ? BM_SECURITY_STARTTLS : BM_SECURITY_IMPLICIT_TLS };
-    cfg.smtp = { acc.smtp_host.c_str(), acc.smtp_port, acc.smtp_port == 587 ? BM_SECURITY_STARTTLS : BM_SECURITY_IMPLICIT_TLS };
-    cfg.username = acc.email.c_str();
-    cfg.password = acc.password.c_str();
-
     bm_error_t* err = nullptr;
-    if (bm_account_upsert(client_, &cfg, &err) != BM_OK) {
+    if (BurnMail::UiCommon::UpsertAccountToClient(client_, acc, &err) != BM_OK) {
         ShowToast(L"Account Error", Utf8ToW(err ? err->message : "Upsert failed"));
         bm_error_free(err);
         return false;
@@ -3388,7 +3510,35 @@ void MetroApp::LoadAndShowMessage(const MsgEntry& msg) {
         active_plain_ = (detail->body_plain && detail->body_plain[0]) ? detail->body_plain : "(empty message)";
         active_html_.clear();
     }
+    html_canvas_.ClearInlineAssets();
+    std::vector<std::pair<std::string, std::string>> inline_parts;
+    for (size_t i = 0; i < detail->attachment_count; ++i) {
+        const auto& att = detail->attachments[i];
+        if (att.part_id && att.part_id[0] && att.content_id && att.content_id[0]) {
+            inline_parts.emplace_back(att.part_id, att.content_id);
+        }
+    }
     bm_message_detail_free(detail);
+
+    uint64_t seq = msg_load_seq_.fetch_add(1, std::memory_order_acq_rel) + 1;
+    if (!inline_parts.empty()) {
+        auto alive = alive_;
+        bm_client_t* cli = client_;
+        std::thread([this, alive, cli, msg, seq, inline_parts = std::move(inline_parts)]() {
+            auto assets = BurnMail::UiCommon::FetchInlineCidAttachments(cli, msg.account_id, msg.folder_id, msg.uid, inline_parts);
+            if (!assets.empty() && alive->load(std::memory_order_acquire)) {
+                PostUiTask([this, alive, seq, assets = std::move(assets)]() mutable {
+                    if (!alive->load(std::memory_order_acquire) || msg_load_seq_.load(std::memory_order_acquire) != seq) return;
+                    html_canvas_.SetInlineAssets(std::move(assets));
+                    float rw = IsPhoneMode()
+                        ? std::max(240.0f, client_w_ - 56.0f)
+                        : std::max(260.0f, client_w_ - nav_width_ - list_width_ - 72.0f);
+                    html_canvas_.Layout(rw, true);
+                    InvalidateRect(hwnd_, nullptr, FALSE);
+                });
+            }
+        }).detach();
+    }
 
     reading_scroll_.JumpTo(0.0f);
     float rw = IsPhoneMode()

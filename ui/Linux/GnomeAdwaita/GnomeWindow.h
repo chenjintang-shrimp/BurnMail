@@ -3,6 +3,7 @@
 #include "CredentialStore.h"
 #include "GtkHtmlCanvas.h"
 #include "../../Common/EditorLspController.h"
+#include "../../Common/OAuthVaultHelper.h"
 
 #include <adwaita.h>
 #include <burnmail/burnmail.h>
@@ -75,6 +76,9 @@ private:
     void InitClient();
     void LoadSavedAccounts();
     void LoadDemoData();
+    static void BURNMAIL_CALL OnTokenRefreshedStatic(const char* account_id, const bm_oauth_tokens_t* new_tokens, void* user_data);
+    void ConfigureAutoRefreshTimer(int minutes, bool persist);
+    void StartOutlookOAuthFlow(bool direct_proxy, const std::string& hint_email);
 
     // UI refresh
     void RebuildSidebar();
@@ -176,6 +180,9 @@ private:
     bool        current_is_plain_text_ = false;
     bool        sync_busy_ = false;
     bool        rebuilding_ui_ = false;
+    guint       auto_refresh_timer_id_ = 0;
+    int         auto_refresh_minutes_ = BurnMail::UiCommon::kDefaultAutoRefreshMinutes;
+    bool        oauth_in_progress_ = false;
 
     bool        demo_mode_ = false;
     std::string snapshot_path_;

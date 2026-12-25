@@ -48,40 +48,69 @@ cairo_status_t ReadPngFromMem(void* closure, unsigned char* out, unsigned int le
     return CAIRO_STATUS_SUCCESS;
 }
 
-std::vector<uint8_t> DecodeBase64(const std::string& b64) {
-    static constexpr int8_t kDec[256] = {
-        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,62,-1,-1,-1,63,52,53,54,55,56,57,58,59,60,61,-1,-1,-1,-1,-1,-1,
-        -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,-1,-1,-1,-1,-1,
-        -1,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,-1,-1,-1,-1,-1,
-        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1
-    };
-    std::vector<uint8_t> out;
-    out.reserve((b64.size() * 3) / 4);
-    int val = 0, valb = -8;
-    for (unsigned char c : b64) {
-        if (kDec[c] == -1) continue;
-        val = (val << 6) + kDec[c];
-        valb += 6;
-        if (valb >= 0) {
-            out.push_back(static_cast<uint8_t>((val >> valb) & 0xFF));
-            valb -= 8;
-        }
-    }
-    return out;
-}
-
-cairo_surface_t* DecodePngBytes(const uint8_t* bytes, size_t len) {
+cairo_surface_t* DecodeImageBytes(const uint8_t* bytes, size_t len) {
     if (!bytes || len < 8) return nullptr;
-    MemPngReader reader{ bytes, len, 0 };
-    cairo_surface_t* surf = cairo_image_surface_create_from_png_stream(&ReadPngFromMem, &reader);
-    if (!surf || cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
+    // Fast path for PNG directly via Cairo
+    static constexpr uint8_t kPngSig[8] = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
+    if (std::memcmp(bytes, kPngSig, 8) == 0) {
+        MemPngReader reader{ bytes, len, 0 };
+        cairo_surface_t* surf = cairo_image_surface_create_from_png_stream(&ReadPngFromMem, &reader);
+        if (surf && cairo_surface_status(surf) == CAIRO_STATUS_SUCCESS) return surf;
         if (surf) cairo_surface_destroy(surf);
+    }
+
+    // Universal path via GdkPixbufLoader (JPEG, GIF, WebP, BMP, PNG, ICO, etc.)
+    GdkPixbufLoader* loader = gdk_pixbuf_loader_new();
+    if (!loader) return nullptr;
+    GError* gerr = nullptr;
+    gboolean ok = gdk_pixbuf_loader_write(loader, bytes, len, &gerr);
+    if (gerr) { g_error_free(gerr); gerr = nullptr; }
+    if (ok) {
+        ok = gdk_pixbuf_loader_close(loader, &gerr);
+        if (gerr) { g_error_free(gerr); gerr = nullptr; }
+    } else {
+        gdk_pixbuf_loader_close(loader, nullptr);
+    }
+    GdkPixbuf* pb = ok ? gdk_pixbuf_loader_get_pixbuf(loader) : nullptr;
+    if (!pb) {
+        g_object_unref(loader);
         return nullptr;
     }
+
+    int w = gdk_pixbuf_get_width(pb);
+    int h = gdk_pixbuf_get_height(pb);
+    int n_ch = gdk_pixbuf_get_n_channels(pb);
+    int src_stride = gdk_pixbuf_get_rowstride(pb);
+    const guchar* src = gdk_pixbuf_get_pixels(pb);
+
+    cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    if (!surf || cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
+        if (surf) cairo_surface_destroy(surf);
+        g_object_unref(loader);
+        return nullptr;
+    }
+    cairo_surface_flush(surf);
+    unsigned char* dst = cairo_image_surface_get_data(surf);
+    int dst_stride = cairo_image_surface_get_stride(surf);
+
+    for (int y = 0; y < h; ++y) {
+        const guchar* srow = src + y * src_stride;
+        uint32_t* drow = reinterpret_cast<uint32_t*>(dst + y * dst_stride);
+        for (int x = 0; x < w; ++x) {
+            uint32_t r = srow[x * n_ch + 0];
+            uint32_t g = srow[x * n_ch + 1];
+            uint32_t b = srow[x * n_ch + 2];
+            uint32_t a = (n_ch >= 4) ? srow[x * n_ch + 3] : 255u;
+            if (a < 255u) {
+                r = (r * a + 127u) / 255u;
+                g = (g * a + 127u) / 255u;
+                b = (b * a + 127u) / 255u;
+            }
+            drow[x] = (a << 24) | (r << 16) | (g << 8) | b;
+        }
+    }
+    cairo_surface_mark_dirty(surf);
+    g_object_unref(loader);
     return surf;
 }
 
@@ -105,6 +134,7 @@ GtkHtmlCanvas::GtkHtmlCanvas() {
 }
 
 GtkHtmlCanvas::~GtkHtmlCanvas() {
+    alive_->store(false, std::memory_order_release);
     if (draw_list_) { bm_draw_list_free(draw_list_); draw_list_ = nullptr; }
     if (doc_)       { bm_html_doc_destroy(doc_);     doc_ = nullptr; }
     FreeImageCache();
@@ -119,11 +149,13 @@ void GtkHtmlCanvas::FreeImageCache() {
 
 void GtkHtmlCanvas::SetInlineAssets(std::unordered_map<std::string, std::vector<uint8_t>> assets) {
     FreeImageCache();
+    decoded_b64_.clear();
     inline_assets_ = std::move(assets);
 }
 
 void GtkHtmlCanvas::ClearInlineAssets() {
     FreeImageCache();
+    decoded_b64_.clear();
     inline_assets_.clear();
 }
 
@@ -140,40 +172,55 @@ void GtkHtmlCanvas::Clear() {
     if (drawing_area_) gtk_widget_queue_draw(drawing_area_);
 }
 
-cairo_surface_t* GtkHtmlCanvas::ResolveImageSurface(const std::string& src) {
+cairo_surface_t* GtkHtmlCanvas::ResolveImageSurface(const std::string& src, const std::string& baseurl) {
     if (src.empty()) return nullptr;
     auto it = image_cache_.find(src);
-    if (it != image_cache_.end()) return it->second;
+    if (it != image_cache_.end() && it->second) return it->second;
 
-    cairo_surface_t* surf = nullptr;
-    if (src.rfind("cid:", 0) == 0) {
-        std::string cid = src.substr(4);
-        auto ait = inline_assets_.find(cid);
-        if (ait != inline_assets_.end() && !ait->second.empty()) {
-            surf = DecodePngBytes(ait->second.data(), ait->second.size());
+    if (auto bytes = UiCommon::EmailImageCache::Instance().Resolve(src, baseurl, inline_assets_, decoded_b64_)) {
+        cairo_surface_t* surf = DecodeImageBytes(bytes->data(), bytes->size());
+        if (surf) {
+            image_cache_[src] = surf;
+            return surf;
         }
-    } else if (src.rfind("data:image/png;base64,", 0) == 0) {
-        auto raw = DecodeBase64(src.substr(22));
-        if (!raw.empty()) surf = DecodePngBytes(raw.data(), raw.size());
     }
-
-    image_cache_[src] = surf;
-    return surf;
+    return nullptr;
 }
 
-void BURNMAIL_CALL GtkHtmlCanvas::LoadImageCb(const char* src, const char*, bool, void* user_data) {
+void BURNMAIL_CALL GtkHtmlCanvas::LoadImageCb(const char* src, const char* baseurl, bool, void* user_data) {
     auto* self = static_cast<GtkHtmlCanvas*>(user_data);
     if (!self || !src || !src[0]) return;
-    self->ResolveImageSurface(src);
+    std::string bu = baseurl ? baseurl : "";
+    if (self->ResolveImageSurface(src, bu)) return;
+
+    std::string url = UiCommon::ResolveRemoteImageUrl(src, bu);
+    if (!url.empty()) {
+        auto alive = self->alive_;
+        UiCommon::EmailImageCache::Instance().RequestRemote(url, self->direct_proxy_, [self, alive]() {
+            if (!alive->load(std::memory_order_acquire)) return;
+            struct IdleCtx { GtkHtmlCanvas* canvas; std::shared_ptr<std::atomic<bool>> alive; };
+            auto* ctx = new IdleCtx{ self, alive };
+            g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, [](gpointer ud) -> gboolean {
+                auto* c = static_cast<IdleCtx*>(ud);
+                if (c->alive->load(std::memory_order_acquire) && c->canvas && c->canvas->doc_) {
+                    c->canvas->Relayout(c->canvas->last_viewport_w_);
+                }
+                return G_SOURCE_REMOVE;
+            }, ctx, [](gpointer ud) { delete static_cast<IdleCtx*>(ud); });
+        });
+    }
 }
 
-void BURNMAIL_CALL GtkHtmlCanvas::GetImageSizeCb(const char* src, const char*, float* out_w, float* out_h, void* user_data) {
+void BURNMAIL_CALL GtkHtmlCanvas::GetImageSizeCb(const char* src, const char* baseurl, float* out_w, float* out_h, void* user_data) {
     auto* self = static_cast<GtkHtmlCanvas*>(user_data);
+    if (out_w) *out_w = 0.0f;
+    if (out_h) *out_h = 0.0f;
     if (!self || !src || !src[0]) return;
-    cairo_surface_t* surf = self->ResolveImageSurface(src);
+    std::string bu = baseurl ? baseurl : "";
+    cairo_surface_t* surf = self->ResolveImageSurface(src, bu);
     if (surf) {
-        // Math CID assets are 2x HiDPI retina PNGs; CSS width/height overrides when explicitly specified.
-        float scale = (std::strncmp(src, "cid:math-", 9) == 0) ? 2.0f : 1.0f;
+        // Math/Typst CID assets are 2x HiDPI retina PNGs; CSS width/height overrides when explicitly specified.
+        float scale = (std::strncmp(src, "cid:math-", 9) == 0 || std::strncmp(src, "cid:typst-", 10) == 0) ? 2.0f : 1.0f;
         if (out_w) *out_w = static_cast<float>(cairo_image_surface_get_width(surf)) / scale;
         if (out_h) *out_h = static_cast<float>(cairo_image_surface_get_height(surf)) / scale;
     }
@@ -289,6 +336,7 @@ bool GtkHtmlCanvas::LoadHtml(const std::string& html_utf8, float viewport_width)
 
 void GtkHtmlCanvas::Relayout(float viewport_width) {
     if (!doc_) return;
+    last_viewport_w_ = viewport_width;
     if (draw_list_) { bm_draw_list_free(draw_list_); draw_list_ = nullptr; }
 
     float layout_w = std::max(260.0f, viewport_width - 32.0f);
@@ -401,7 +449,7 @@ void GtkHtmlCanvas::OnDraw(GtkDrawingArea*, cairo_t* cr, int width, int height, 
                 break;
 
             case BM_DRAW_IMAGE: {
-                cairo_surface_t* surf = (cmd.src && cmd.src[0]) ? self->ResolveImageSurface(cmd.src) : nullptr;
+                cairo_surface_t* surf = (cmd.src && cmd.src[0]) ? self->ResolveImageSurface(cmd.src, cmd.baseurl ? cmd.baseurl : "") : nullptr;
                 if (surf && w > 0.5 && h > 0.5) {
                     int sw = cairo_image_surface_get_width(surf);
                     int sh = cairo_image_surface_get_height(surf);

@@ -87,11 +87,25 @@ namespace bm
 
 	bm_status_t map_curl_status(CURLcode code);
 
+	struct HttpBinaryResponse
+	{
+		long                 status_code = 0;
+		std::string          content_type;
+		std::vector<uint8_t> bytes;
+	};
+
 	Result<HttpResponse> http_post_form(
 			std::string_view                                         url,
 			const std::vector<std::pair<std::string, std::string> > &form_fields,
 			const CurlCommonOptions &                                opts,
 			bm_cancel_token_t *                                      cancel
+		);
+
+	Result<HttpBinaryResponse> http_get_bytes(
+			std::string_view         url,
+			const CurlCommonOptions &opts,
+			size_t                   max_bytes,
+			bm_cancel_token_t *      cancel
 		);
 
 	std::string url_encode(std::string_view input);

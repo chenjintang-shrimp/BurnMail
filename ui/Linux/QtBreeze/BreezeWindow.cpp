@@ -215,6 +215,14 @@ BreezeWindow::BreezeWindow(QWidget* parent) : QMainWindow(parent) {
     UpdateActionState();
     UpdateStatusBar();
 
+    auto_refresh_timer_ = new QTimer(this);
+    connect(auto_refresh_timer_, &QTimer::timeout, this, [this]() {
+        if (!syncing_ && client_ && !accounts_.empty()) {
+            SyncCurrentViewAsync();
+        }
+    });
+    ConfigureAutoRefreshTimer(BurnMail::UiCommon::LoadAutoRefreshMinutes(), false);
+
     if (!accounts_.empty()) {
         status_text_ = QStringLiteral("Connecting...");
         UpdateStatusBar();
@@ -801,39 +809,104 @@ void BreezeWindow::SaveSettings() const {
     }
 }
 
+void BURNMAIL_CALL BreezeWindow::OnTokenRefreshedStatic(const char* account_id, const bm_oauth_tokens_t* new_tokens, void* user_data) {
+    BurnMail::UiCommon::PersistRefreshedTokensToVault<SavedAccount>(account_id, new_tokens);
+    auto* self = static_cast<BreezeWindow*>(user_data);
+    if (!self || !account_id || !new_tokens) return;
+    std::string aid = account_id;
+    std::string at = (new_tokens->access_token) ? new_tokens->access_token : "";
+    std::string rt = (new_tokens->refresh_token) ? new_tokens->refresh_token : "";
+    int64_t exp = new_tokens->expires_at_ms;
+    QMetaObject::invokeMethod(self, [self, aid, at, rt, exp]() {
+        for (auto& a : self->accounts_) {
+            if (a.account_id == aid) {
+                if (!at.empty()) a.access_token = at;
+                if (!rt.empty()) a.refresh_token = rt;
+                if (exp > 0) a.token_expires_at_ms = exp;
+                break;
+            }
+        }
+    }, Qt::QueuedConnection);
+}
+
+void BreezeWindow::ConfigureAutoRefreshTimer(int minutes, bool persist) {
+    auto_refresh_minutes_ = BurnMail::UiCommon::NormalizeAutoRefreshMinutes(minutes);
+    if (persist) {
+        BurnMail::UiCommon::SaveAutoRefreshMinutes(auto_refresh_minutes_);
+    }
+    if (!auto_refresh_timer_) return;
+    auto_refresh_timer_->stop();
+    if (auto_refresh_minutes_ > 0) {
+        auto_refresh_timer_->setInterval(auto_refresh_minutes_ * 60 * 1000);
+        auto_refresh_timer_->start();
+    }
+}
+
+void BreezeWindow::StartOutlookOAuthFlow(bool direct_proxy, const std::string& hint_email) {
+    if (oauth_in_progress_) {
+        ShowToast(QStringLiteral("Microsoft Sign-In"), QStringLiteral("Sign-in is already waiting in your browser."));
+        return;
+    }
+    oauth_in_progress_ = true;
+    status_text_ = QStringLiteral("Waiting for Microsoft sign-in...");
+    UpdateStatusBar();
+    ShowToast(QStringLiteral("Sign in with Microsoft"), QStringLiteral("Complete sign-in in your browser to connect Outlook."));
+
+    std::thread([this, direct_proxy, hint_email]() {
+        auto res = BurnMail::UiCommon::RunOutlookOAuthSignIn<SavedAccount>(direct_proxy, hint_email);
+        QMetaObject::invokeMethod(this, [this, res = std::move(res)]() mutable {
+            oauth_in_progress_ = false;
+            if (!res.ok) {
+                status_text_ = QStringLiteral("Sign-in failed");
+                UpdateStatusBar();
+                ShowToast(QStringLiteral("Microsoft Sign-In Failed"), QString::fromUtf8(res.error.c_str()));
+                return;
+            }
+            if (!EnsureClientOpen(res.account.direct_proxy)) return;
+            for (const auto& ex : accounts_) RegisterAccountInCore(ex);
+            if (!RegisterAccountInCore(res.account)) return;
+
+            SaveAccountToVault(res.account);
+            bool found = false;
+            for (auto& ex : accounts_) {
+                if (ex.account_id == res.account.account_id) { ex = res.account; found = true; break; }
+            }
+            if (!found) accounts_.push_back(res.account);
+
+            RebuildNavTree();
+            RefreshAccountFoldersAsync(res.account.account_id, true);
+            SyncCurrentViewAsync();
+            ShowToast(QStringLiteral("Outlook Connected"), QString::fromUtf8(res.account.email.c_str()));
+        }, Qt::QueuedConnection);
+    }).detach();
+}
+
 bool BreezeWindow::EnsureClientOpen(bool direct_proxy) {
     if (client_ && current_direct_proxy_ == direct_proxy) return true;
     if (client_) { bm_client_destroy(client_); client_ = nullptr; }
 
     bm_client_options_t opts{};
-    opts.struct_size = sizeof(opts);
-    opts.db_path     = "burnmail_breeze.db";
-    opts.proxy.mode  = direct_proxy ? BM_PROXY_DIRECT : BM_PROXY_SYSTEM;
-    bm_error_t* err  = nullptr;
+    opts.struct_size        = sizeof(opts);
+    opts.db_path            = "burnmail_breeze.db";
+    opts.proxy.mode         = direct_proxy ? BM_PROXY_DIRECT : BM_PROXY_SYSTEM;
+    opts.on_token_refreshed = &BreezeWindow::OnTokenRefreshedStatic;
+    opts.user_data          = this;
+    bm_error_t* err         = nullptr;
     if (bm_client_create(&opts, &client_, &err) != BM_OK) {
         ShowToast(QStringLiteral("Core Error"), QString::fromUtf8(err ? err->message : "Failed to initialize core"));
         bm_error_free(err);
         return false;
     }
     current_direct_proxy_ = direct_proxy;
+    if (html_view_) html_view_->SetDirectProxy(direct_proxy);
+    if (preview_view_) preview_view_->SetDirectProxy(direct_proxy);
     return true;
 }
 
 bool BreezeWindow::RegisterAccountInCore(const SavedAccount& acc) {
     if (!client_) return false;
-    bm_account_config_t cfg{};
-    cfg.struct_size  = sizeof(cfg);
-    cfg.account_id   = acc.account_id.c_str();
-    cfg.email        = acc.email.c_str();
-    cfg.display_name = acc.display_name.empty() ? nullptr : acc.display_name.c_str();
-    cfg.provider     = BM_PROVIDER_IMAP_SMTP;
-    cfg.auth_kind    = BM_AUTH_PASSWORD;
-    cfg.imap         = { acc.imap_host.c_str(), acc.imap_port, acc.imap_port == 143 ? BM_SECURITY_STARTTLS : BM_SECURITY_IMPLICIT_TLS };
-    cfg.smtp         = { acc.smtp_host.c_str(), acc.smtp_port, acc.smtp_port == 587 ? BM_SECURITY_STARTTLS : BM_SECURITY_IMPLICIT_TLS };
-    cfg.username     = acc.email.c_str();
-    cfg.password     = acc.password.c_str();
-    bm_error_t* err  = nullptr;
-    if (bm_account_upsert(client_, &cfg, &err) != BM_OK) {
+    bm_error_t* err = nullptr;
+    if (BurnMail::UiCommon::UpsertAccountToClient(client_, acc, &err) != BM_OK) {
         ShowToast(QStringLiteral("Account Error"), QString::fromUtf8(err ? err->message : "Account upsert failed"));
         bm_error_free(err);
         return false;
@@ -1059,7 +1132,31 @@ void BreezeWindow::LoadAndShowMessage(const MsgEntry& msg) {
         active_plain_ = (detail->body_plain && detail->body_plain[0]) ? detail->body_plain : "(empty message)";
         active_html_.clear();
     }
+    html_view_->ClearInlineAssets();
+    std::vector<std::pair<std::string, std::string>> inline_parts;
+    for (size_t i = 0; i < detail->attachment_count; ++i) {
+        const auto& att = detail->attachments[i];
+        if (att.part_id && att.part_id[0] && att.content_id && att.content_id[0]) {
+            inline_parts.emplace_back(att.part_id, att.content_id);
+        }
+    }
     bm_message_detail_free(detail);
+
+    uint64_t seq = msg_load_seq_.fetch_add(1, std::memory_order_acq_rel) + 1;
+    if (!inline_parts.empty()) {
+        bm_client_t* cli = client_;
+        QPointer<BreezeWindow> guard(this);
+        std::thread([guard, cli, msg, seq, inline_parts = std::move(inline_parts)]() {
+            auto assets = BurnMail::UiCommon::FetchInlineCidAttachments(cli, msg.account_id, msg.folder_id, msg.uid, inline_parts);
+            if (!assets.empty() && guard) {
+                QMetaObject::invokeMethod(guard, [guard, seq, assets = std::move(assets)]() mutable {
+                    if (!guard || guard->msg_load_seq_.load(std::memory_order_acquire) != seq) return;
+                    guard->html_view_->SetInlineAssets(std::move(assets));
+                    guard->RelayoutActiveHtml();
+                }, Qt::QueuedConnection);
+            }
+        }).detach();
+    }
 
     QString fname = QString::fromUtf8(active_msg_.from_name.empty() ? active_msg_.from_email.c_str() : active_msg_.from_name.c_str());
     lbl_read_subject_->setText(QString::fromUtf8(active_msg_.subject.c_str()));
@@ -1418,6 +1515,23 @@ void BreezeWindow::OpenSettingsDialog() {
     sw_hl->addStretch(1);
     vl->addLayout(sw_hl);
 
+    auto* refresh_hl = new QHBoxLayout();
+    refresh_hl->addWidget(new QLabel(QStringLiteral("Auto-Refresh Inbox:"), &dlg));
+    auto* cb_refresh = new QComboBox(&dlg);
+    for (int m : BurnMail::UiCommon::kAutoRefreshPresets) {
+        cb_refresh->addItem(QString::fromStdString(BurnMail::UiCommon::FormatAutoRefreshLabel(m)), m);
+    }
+    cb_refresh->setCurrentIndex(BurnMail::UiCommon::AutoRefreshPresetIndex(auto_refresh_minutes_));
+    connect(cb_refresh, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, cb_refresh](int idx) {
+        int mins = cb_refresh->itemData(idx).toInt();
+        ConfigureAutoRefreshTimer(mins, true);
+        ShowToast(QStringLiteral("Auto-Refresh Updated"),
+                  QStringLiteral("Inbox refresh interval: %1").arg(QString::fromStdString(BurnMail::UiCommon::FormatAutoRefreshLabel(mins))));
+    });
+    refresh_hl->addWidget(cb_refresh);
+    refresh_hl->addStretch(1);
+    vl->addLayout(refresh_hl);
+
     auto* hline = new QFrame(&dlg);
     hline->setFrameShape(QFrame::HLine);
     vl->addWidget(hline);
@@ -1426,6 +1540,10 @@ void BreezeWindow::OpenSettingsDialog() {
     auto* lbl_acc = new QLabel(QStringLiteral("<b>Connected Accounts</b>"), &dlg);
     vl->addWidget(lbl_acc);
 
+    auto* btn_ms_oauth = new QPushButton(QStringLiteral("Sign in with Microsoft (Outlook)"), &dlg);
+    btn_ms_oauth->setProperty("breezePrimary", true);
+    vl->addWidget(btn_ms_oauth);
+
     auto* acc_box = new QVBoxLayout();
     acc_box->setSpacing(6);
     if (accounts_.empty()) {
@@ -1433,7 +1551,9 @@ void BreezeWindow::OpenSettingsDialog() {
     } else {
         for (const auto& acc : accounts_) {
             auto* row = new QHBoxLayout();
-            row->addWidget(new QLabel(QStringLiteral("%1 (%2)").arg(QString::fromUtf8(acc.email.c_str()), QString::fromUtf8(acc.imap_host.c_str())), &dlg), 1);
+            std::string host_meta = acc.imap_host;
+            if (acc.auth_kind == BM_AUTH_OAUTH2_XOAUTH2) host_meta += " · OAuth 2.0";
+            row->addWidget(new QLabel(QStringLiteral("%1 (%2)").arg(QString::fromUtf8(acc.email.c_str()), QString::fromUtf8(host_meta.c_str())), &dlg), 1);
             auto* rm = new QPushButton(QStringLiteral("Remove"), &dlg);
             rm->setProperty("breezeFlat", false);
             std::string aid = acc.account_id;
@@ -1467,6 +1587,13 @@ void BreezeWindow::OpenSettingsDialog() {
     form->addRow(QStringLiteral("SMTP (465):"), le_smtp);
     form->addRow(QString(), cb_dir);
     vl->addLayout(form);
+
+    connect(btn_ms_oauth, &QPushButton::clicked, this, [this, le_email, cb_dir, &dlg]() {
+        bool direct = cb_dir->isChecked() || current_direct_proxy_;
+        std::string hint = le_email->text().trimmed().toStdString();
+        dlg.accept();
+        StartOutlookOAuthFlow(direct, hint);
+    });
 
     auto* foot_hl = new QHBoxLayout();
     auto* btn_save = new QPushButton(QStringLiteral("Add & Connect"), &dlg);

@@ -149,7 +149,7 @@ int main(int argc, char **argv)
 		CHECK(err == nullptr);
 		CHECK(req != nullptr);
 		CHECK(
-			std::strstr(req->authorize_url, "login.microsoftonline.com/common") !=
+			std::strstr(req->authorize_url, "login.microsoftonline.com/consumers") !=
 			nullptr);
 		CHECK(std::strstr(req->authorize_url, "IMAP.AccessAsUser.All") != nullptr);
 		bm_oauth_auth_request_free(req);
@@ -594,6 +594,45 @@ int main(int argc, char **argv)
 
 		fs::current_path(orig_cwd, ec);
 		fs::remove_all(sandbox, ec);
+	}
+
+	// 11. Test Outlook default client_id resolution + RFC 8252 Loopback OAuth2 start/cancel
+	{
+		char *cid = nullptr;
+		char *tenant = nullptr;
+		bm_error_t *err = nullptr;
+		CHECK(bm_oauth_resolve_client_id(BM_OAUTH_OUTLOOK, &cid, &tenant, &err) == BM_OK);
+		CHECK(cid != nullptr && std::strlen(cid) >= 16);
+		CHECK(tenant != nullptr && std::strcmp(tenant, "consumers") == 0);
+
+		bm_oauth_config_t ocfg{};
+		ocfg.struct_size = sizeof(ocfg);
+		ocfg.provider    = BM_OAUTH_OUTLOOK;
+		ocfg.client_id   = cid;
+		ocfg.tenant      = tenant;
+
+		bm_oauth_loopback_t *lb = nullptr;
+		char *auth_url = nullptr;
+		CHECK(bm_oauth_loopback_start(&ocfg, 0, &lb, &auth_url, &err) == BM_OK);
+		CHECK(lb != nullptr && auth_url != nullptr);
+		CHECK(bm_oauth_loopback_port(lb) > 0);
+		CHECK(std::strstr(auth_url, "login.microsoftonline.com/consumers/oauth2/v2.0/authorize") != nullptr);
+		CHECK(std::strstr(auth_url, "IMAP.AccessAsUser.All") != nullptr);
+		CHECK(std::strstr(auth_url, "SMTP.Send") != nullptr);
+		CHECK(std::strstr(auth_url, "openid") != nullptr);
+		CHECK(std::strstr(auth_url, "code_challenge_method=S256") != nullptr);
+
+		// Cancel loopback immediately so finish returns BM_ERR_CANCELLED cleanly
+		bm_oauth_loopback_cancel(lb);
+		bm_oauth_tokens_t *tok = nullptr;
+		CHECK(bm_oauth_loopback_finish(lb, 2000, nullptr, &tok, &err) == BM_ERR_CANCELLED);
+		CHECK(tok == nullptr);
+		bm_error_free(err); err = nullptr;
+
+		bm_oauth_loopback_free(lb);
+		bm_string_free(auth_url);
+		bm_string_free(cid);
+		bm_string_free(tenant);
 	}
 
 	bm_global_cleanup();
