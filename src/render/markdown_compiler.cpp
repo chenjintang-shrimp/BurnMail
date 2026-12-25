@@ -218,19 +218,11 @@ namespace bm
 					{
 						std::string num = extract_brace_group(src, i);
 						std::string den = extract_brace_group(src, i);
-						if (is_display && cmd != "tfrac")
-						{
-							out += "<span style=\"display:inline-block;vertical-align:middle;text-align:center;margin:0 4px;\">"
-							       "<span style=\"display:block;border-bottom:1px solid currentColor;padding:0 4px 1px 4px;line-height:1.2;\">";
-							out += format_latex_inner(num, false);
-							out += "</span><span style=\"display:block;padding:1px 4px 0 4px;line-height:1.2;\">";
-							out += format_latex_inner(den, false);
-							out += "</span></span>";
-						}
-						else
-						{
-							out += "(" + format_latex_inner(num, false) + " / " + format_latex_inner(den, false) + ")";
-						}
+						out += "<span style=\"white-space:nowrap;padding:0 2px;\"><sup style=\"font-size:0.82em;\">";
+						out += format_latex_inner(num, false);
+						out += "</sup>&#x2044;<sub style=\"font-size:0.82em;\">";
+						out += format_latex_inner(den, false);
+						out += "</sub></span>";
 					}
 					else if (cmd == "sqrt")
 					{
