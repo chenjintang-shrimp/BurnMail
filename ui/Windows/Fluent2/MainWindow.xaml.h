@@ -3,6 +3,7 @@
 #include "MainWindow.g.h"
 #include "HtmlRendererD2D.h"
 #include "CredentialStore.h"
+#include "../../Common/EditorLspController.h"
 
 #include <string>
 #include <unordered_map>
@@ -105,6 +106,8 @@ namespace winrt::BurnMailFluent2::implementation
         void ShowFullCompose(const std::wstring& to, const std::wstring& subject);
         void HideFullCompose();
         void RenderComposePreview();
+        void ScheduleComposeLspSync();
+        void TriggerComposeCompletion();
         void ShowInlineReply();
         void HideInlineReply();
         void SendMailAsync(
@@ -156,6 +159,8 @@ namespace winrt::BurnMailFluent2::implementation
         std::string current_plain_text_;
         BurnMail::Fluent2::HtmlRendererD2D html_renderer_;
         BurnMail::Fluent2::HtmlRendererD2D compose_preview_renderer_;
+        BurnMail::UiCommon::EditorLspController lsp_;
+        std::atomic<uint64_t>                   lsp_seq_{ 0 };
     };
 }
 

@@ -3,6 +3,7 @@
 #include "pch.h"
 #include "CredentialStore.h"
 #include "HtmlRendererD2D.h"
+#include "../../Common/EditorLspController.h"
 #include "../Common/UiSwitcher.h"
 
 namespace BurnMail::Fluent1 {
@@ -96,6 +97,8 @@ private:
     void OpenCompose(bool open);
     void OpenInlineReply(bool open);
     void UpdateComposePreview();
+    void ScheduleComposeLspSync();
+    void TriggerComposeCompletion();
     void SendMailAsync(
         const std::string& from_account_id,
         const std::string& to,
@@ -278,6 +281,8 @@ private:
 
     std::mutex                         ui_mutex_;
     std::vector<std::function<void()>> ui_tasks_;
+    BurnMail::UiCommon::EditorLspController lsp_;
+    std::atomic<uint64_t>                   lsp_seq_{ 0 };
 };
 
 } // namespace BurnMail::Fluent1

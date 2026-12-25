@@ -170,6 +170,11 @@ GnomeWindow::GnomeWindow(AdwApplication* app, bool demo_mode, const std::string&
 
 GnomeWindow::~GnomeWindow() {
     alive_->store(false, std::memory_order_release);
+    if (lsp_debounce_id_ != 0) {
+        g_source_remove(lsp_debounce_id_);
+        lsp_debounce_id_ = 0;
+    }
+    lsp_.Stop();
     if (pulse_timer_id_ != 0) {
         g_source_remove(pulse_timer_id_);
         pulse_timer_id_ = 0;
@@ -672,6 +677,28 @@ void GnomeWindow::BuildUi() {
     compose_text_view_ = gtk_text_view_new();
     gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(compose_text_view_), GTK_WRAP_WORD_CHAR);
     gtk_widget_add_css_class(compose_text_view_, "bm-compose-editor");
+    GtkTextBuffer* comp_buf = gtk_text_view_get_buffer(GTK_TEXT_VIEW(compose_text_view_));
+    gtk_text_buffer_create_tag(comp_buf, "lsp-error", "underline", PANGO_UNDERLINE_ERROR, nullptr);
+    gtk_text_buffer_create_tag(comp_buf, "lsp-warn",  "underline", PANGO_UNDERLINE_SINGLE, nullptr);
+    g_signal_connect(comp_buf, "changed", G_CALLBACK(+[](GtkTextBuffer*, gpointer ud) {
+        static_cast<GnomeWindow*>(ud)->ScheduleComposeLspSync();
+    }), this);
+
+    GtkEventController* comp_key = gtk_event_controller_key_new();
+    g_signal_connect(comp_key, "key-pressed", G_CALLBACK(+[](GtkEventControllerKey*, guint keyval, guint, GdkModifierType state, gpointer ud) -> gboolean {
+        auto* self = static_cast<GnomeWindow*>(ud);
+        if ((state & GDK_CONTROL_MASK) && keyval == GDK_KEY_space) {
+            self->TriggerComposeCompletion();
+            return TRUE;
+        }
+        if ((state & GDK_CONTROL_MASK) && (keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter)) {
+            self->SendComposedMail();
+            return TRUE;
+        }
+        return FALSE;
+    }), this);
+    gtk_widget_add_controller(compose_text_view_, comp_key);
+
     GtkWidget* comp_scroll = gtk_scrolled_window_new();
     gtk_widget_add_css_class(comp_scroll, "card");
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(comp_scroll), compose_text_view_);
@@ -685,6 +712,14 @@ void GnomeWindow::BuildUi() {
     gtk_stack_add_named(GTK_STACK(compose_stack_), compose_preview_scroll_, "preview");
 
     gtk_box_append(GTK_BOX(compose_box), compose_stack_);
+
+    compose_lsp_status_ = gtk_label_new("LSP (ready) · Ctrl+Space complete · Ctrl+Enter send");
+    gtk_widget_add_css_class(compose_lsp_status_, "dim-label");
+    gtk_widget_add_css_class(compose_lsp_status_, "caption");
+    gtk_label_set_xalign(GTK_LABEL(compose_lsp_status_), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(compose_lsp_status_), PANGO_ELLIPSIZE_END);
+    gtk_box_append(GTK_BOX(compose_box), compose_lsp_status_);
+
     gtk_stack_add_named(GTK_STACK(detail_stack_), compose_box, "compose");
 
     adw_toolbar_view_set_content(detail_tv, detail_stack_);
@@ -1256,6 +1291,149 @@ void GnomeWindow::RenderComposePreview() {
         compose_preview_canvas_->LoadHtml(WrapPlainTextAsHtml(fallback, dark), vw);
     }
     bm_error_free(err);
+}
+
+void GnomeWindow::ScheduleComposeLspSync() {
+    if (compose_format_ == ComposeFormat::Plain) {
+        if (compose_lsp_status_) gtk_label_set_text(GTK_LABEL(compose_lsp_status_), "Plain text mode · Ctrl+Enter send");
+        return;
+    }
+    if (lsp_debounce_id_ != 0) {
+        g_source_remove(lsp_debounce_id_);
+        lsp_debounce_id_ = 0;
+    }
+    lsp_debounce_id_ = g_timeout_add(300, [](gpointer ud) -> gboolean {
+        auto* self = static_cast<GnomeWindow*>(ud);
+        self->lsp_debounce_id_ = 0;
+        std::string lang = (self->compose_format_ == ComposeFormat::Typst) ? "typst" : "markdown";
+        std::string text = GetTextViewString(self->compose_text_view_);
+        uint64_t seq = self->lsp_seq_.fetch_add(1, std::memory_order_acq_rel) + 1;
+        auto alive = self->alive_;
+        std::thread([self, alive, lang, text, seq]() {
+            if (!alive->load(std::memory_order_acquire)) return;
+            auto snap = self->lsp_.SyncAndDiagnose(lang, text);
+            self->PostUi([self, seq, snap = std::move(snap)]() {
+                if (self->lsp_seq_.load(std::memory_order_acquire) != seq) return;
+                if (self->compose_lsp_status_) {
+                    auto line = BurnMail::UiCommon::EditorLspController::FormatStatusLine(snap);
+                    gtk_label_set_text(GTK_LABEL(self->compose_lsp_status_), line.c_str());
+                }
+                GtkTextBuffer* buf = gtk_text_view_get_buffer(GTK_TEXT_VIEW(self->compose_text_view_));
+                GtkTextIter s, e;
+                gtk_text_buffer_get_bounds(buf, &s, &e);
+                gtk_text_buffer_remove_tag_by_name(buf, "lsp-error", &s, &e);
+                gtk_text_buffer_remove_tag_by_name(buf, "lsp-warn",  &s, &e);
+                for (const auto& d : snap.diagnostics) {
+                    GtkTextIter ds, de;
+                    if (!gtk_text_buffer_get_iter_at_line_offset(buf, &ds, std::max(0, d.start_line), std::max(0, d.start_col))) continue;
+                    if (!gtk_text_buffer_get_iter_at_line_offset(buf, &de, std::max(0, d.end_line), std::max(0, d.end_col))) {
+                        de = ds;
+                        gtk_text_iter_forward_to_line_end(&de);
+                    }
+                    if (gtk_text_iter_equal(&ds, &de)) gtk_text_iter_forward_char(&de);
+                    gtk_text_buffer_apply_tag_by_name(buf, d.severity == 1 ? "lsp-error" : "lsp-warn", &ds, &de);
+                }
+            });
+        }).detach();
+        return G_SOURCE_REMOVE;
+    }, this);
+}
+
+void GnomeWindow::TriggerComposeCompletion() {
+    if (compose_format_ == ComposeFormat::Plain) return;
+    GtkTextBuffer* buf = gtk_text_view_get_buffer(GTK_TEXT_VIEW(compose_text_view_));
+    GtkTextMark* ins_mark = gtk_text_buffer_get_insert(buf);
+    GtkTextIter cur_it, start_it;
+    gtk_text_buffer_get_iter_at_mark(buf, &cur_it, ins_mark);
+    gtk_text_buffer_get_start_iter(buf, &start_it);
+    char* before_c = gtk_text_buffer_get_text(buf, &start_it, &cur_it, FALSE);
+    size_t cursor_bytes = before_c ? strlen(before_c) : 0;
+    g_free(before_c);
+
+    std::string full = GetTextViewString(compose_text_view_);
+    std::string lang = (compose_format_ == ComposeFormat::Typst) ? "typst" : "markdown";
+    auto alive = alive_;
+
+    std::thread([this, alive, lang, full, cursor_bytes]() {
+        if (!alive->load(std::memory_order_acquire)) return;
+        auto items = lsp_.Complete(lang, full, cursor_bytes);
+        if (items.empty()) return;
+        PostUi([this, items = std::move(items)]() {
+            GtkWidget* pop = gtk_popover_new();
+            gtk_widget_set_parent(pop, compose_text_view_);
+            GtkWidget* list = gtk_list_box_new();
+            gtk_list_box_set_selection_mode(GTK_LIST_BOX(list), GTK_SELECTION_SINGLE);
+
+            for (size_t i = 0; i < std::min<size_t>(items.size(), 10); ++i) {
+                const auto& ci = items[i];
+                GtkWidget* row = gtk_list_box_row_new();
+                GtkWidget* hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+                gtk_widget_set_margin_start(hbox, 8); gtk_widget_set_margin_end(hbox, 8);
+                gtk_widget_set_margin_top(hbox, 4);   gtk_widget_set_margin_bottom(hbox, 4);
+                GtkWidget* lbl = gtk_label_new(ci.label.c_str());
+                gtk_widget_add_css_class(lbl, "heading");
+                gtk_label_set_xalign(GTK_LABEL(lbl), 0.0f);
+                gtk_box_append(GTK_BOX(hbox), lbl);
+                if (!ci.detail.empty()) {
+                    GtkWidget* det = gtk_label_new(ci.detail.c_str());
+                    gtk_widget_add_css_class(det, "dim-label");
+                    gtk_widget_add_css_class(det, "caption");
+                    gtk_box_append(GTK_BOX(hbox), det);
+                }
+                gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), hbox);
+                auto* ins_copy = new std::string(ci.insert_text);
+                g_object_set_data_full(G_OBJECT(row), "ins-text", ins_copy,
+                                       [](gpointer p) { delete static_cast<std::string*>(p); });
+                gtk_list_box_append(GTK_LIST_BOX(list), row);
+            }
+
+            g_object_set_data(G_OBJECT(list), "pop", pop);
+            auto on_row_activated = +[](GtkListBox* lb, GtkListBoxRow* row, gpointer ud) {
+                auto* self = static_cast<GnomeWindow*>(ud);
+                auto* ins = static_cast<std::string*>(g_object_get_data(G_OBJECT(row), "ins-text"));
+                auto* p = static_cast<GtkWidget*>(g_object_get_data(G_OBJECT(lb), "pop"));
+                if (ins) {
+                    GtkTextBuffer* b = gtk_text_view_get_buffer(GTK_TEXT_VIEW(self->compose_text_view_));
+                    GtkTextIter ci, si;
+                    gtk_text_buffer_get_iter_at_mark(b, &ci, gtk_text_buffer_get_insert(b));
+                    gtk_text_buffer_get_start_iter(b, &si);
+                    char* pre = gtk_text_buffer_get_text(b, &si, &ci, FALSE);
+                    std::string pre_s = pre ? pre : "";
+                    g_free(pre);
+                    size_t tok_start = pre_s.size();
+                    BurnMail::UiCommon::ExtractTokenPrefix(pre_s, pre_s.size(), &tok_start);
+                    size_t back_chars = static_cast<size_t>(g_utf8_strlen(pre_s.c_str() + tok_start, static_cast<gssize>(pre_s.size() - tok_start)));
+                    GtkTextIter del_s = ci;
+                    gtk_text_iter_backward_chars(&del_s, static_cast<gint>(back_chars));
+                    gtk_text_buffer_delete(b, &del_s, &ci);
+                    gtk_text_buffer_insert(b, &ci, ins->c_str(), static_cast<gint>(ins->size()));
+                }
+                if (p) gtk_popover_popdown(GTK_POPOVER(p));
+            };
+            g_signal_connect(list, "row-activated", G_CALLBACK(on_row_activated), this);
+
+            GtkWidget* sc = gtk_scrolled_window_new();
+            gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(sc), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+            gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(sc), 240);
+            gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(sc), TRUE);
+            gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(sc), list);
+            gtk_popover_set_child(GTK_POPOVER(pop), sc);
+
+            GtkTextBuffer* b = gtk_text_view_get_buffer(GTK_TEXT_VIEW(compose_text_view_));
+            GtkTextIter ci;
+            gtk_text_buffer_get_iter_at_mark(b, &ci, gtk_text_buffer_get_insert(b));
+            GdkRectangle loc{};
+            gtk_text_view_get_iter_location(GTK_TEXT_VIEW(compose_text_view_), &ci, &loc);
+            int wx = 0, wy = 0;
+            gtk_text_view_buffer_to_window_coords(GTK_TEXT_VIEW(compose_text_view_), GTK_TEXT_WINDOW_WIDGET, loc.x, loc.y + loc.height, &wx, &wy);
+            GdkRectangle rect{ wx, wy, 1, 1 };
+            gtk_popover_set_pointing_to(GTK_POPOVER(pop), &rect);
+            g_signal_connect(pop, "closed", G_CALLBACK(+[](GtkPopover* p, gpointer) {
+                gtk_widget_unparent(GTK_WIDGET(p));
+            }), nullptr);
+            gtk_popover_popup(GTK_POPOVER(pop));
+        });
+    }).detach();
 }
 
 void GnomeWindow::UpdateActionStates() {

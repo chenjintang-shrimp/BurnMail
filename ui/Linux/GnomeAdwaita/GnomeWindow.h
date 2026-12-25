@@ -2,6 +2,7 @@
 
 #include "CredentialStore.h"
 #include "GtkHtmlCanvas.h"
+#include "../../Common/EditorLspController.h"
 
 #include <adwaita.h>
 #include <burnmail/burnmail.h>
@@ -82,6 +83,8 @@ private:
     void ShowMessage(const MessageItem& msg);
     void RenderReadHtml(const std::string& html, bool dark_surface);
     void RenderComposePreview();
+    void ScheduleComposeLspSync();
+    void TriggerComposeCompletion();
     void UpdateActionStates();
     void UpdateThemeButtonIcon();
     void SetSyncBusy(bool busy, const std::string& subtitle = {});
@@ -144,9 +147,13 @@ private:
     GtkWidget* compose_subject_entry_ = nullptr;
     GtkWidget* compose_stack_ = nullptr;
     GtkWidget* compose_text_view_ = nullptr;
+    GtkWidget* compose_lsp_status_ = nullptr;
     GtkWidget* compose_preview_scroll_ = nullptr;
     std::unique_ptr<GtkHtmlCanvas> compose_preview_canvas_;
     std::string compose_in_reply_to_;
+    BurnMail::UiCommon::EditorLspController lsp_;
+    std::atomic<uint64_t> lsp_seq_{ 0 };
+    guint lsp_debounce_id_ = 0;
 
     // Core state
     bm_client_t* client_ = nullptr;

@@ -2,6 +2,7 @@
 
 #include "CredentialStore.h"
 #include "../Common/UiSwitcher.h"
+#include "../../Common/EditorLspController.h"
 #include "MetroAnim.h"
 #include "MetroHtmlCanvas.h"
 #include "MetroIcons.h"
@@ -122,6 +123,8 @@ private:
     void OpenCompose(bool open);
     void OpenInlineReply(bool open);
     void UpdateComposePreview();
+    void ScheduleComposeLspSync();
+    void TriggerComposeCompletion();
     void SendMailAsync(
         const std::string& from_account_id,
         const std::string& to,
@@ -295,6 +298,8 @@ private:
     // Thread-safe UI task queue
     std::mutex                        ui_mutex_;
     std::vector<std::function<void()>> ui_tasks_;
+    BurnMail::UiCommon::EditorLspController lsp_;
+    std::atomic<uint64_t>                   lsp_seq_{ 0 };
 };
 
 } // namespace BurnMail::Metro

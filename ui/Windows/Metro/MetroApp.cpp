@@ -709,6 +709,10 @@ LRESULT MetroApp::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
                 InvalidateRect(hwnd_, nullptr, FALSE);
                 return 0;
             }
+            if (LOWORD(wp) == kEditComposeBodyId && HIWORD(wp) == EN_CHANGE) {
+                ScheduleComposeLspSync();
+                return 0;
+            }
             break;
 
         case WM_TIMER:
@@ -2144,6 +2148,7 @@ void MetroApp::OnKeyDown(WPARAM vk) {
     if (ctrl && vk == 'F') { if (edit_search_) SetFocus(edit_search_); return; }
     if (ctrl && vk == 'R') { if (has_active_msg_) OpenInlineReply(true); return; }
     if (ctrl && vk == 'Q') { if (has_active_msg_) ToggleMessageFlag(active_msg_, BM_FLAG_SEEN); return; }
+    if (ctrl && vk == VK_SPACE && compose_open_) { TriggerComposeCompletion(); return; }
     if (ctrl && vk == VK_RETURN && !sending_) {
         if (compose_open_ && !accounts_.empty()) {
             const auto& from = accounts_[static_cast<size_t>(compose_from_idx_ % static_cast<int>(accounts_.size()))];
@@ -2510,6 +2515,78 @@ void MetroApp::UpdateComposePreview() {
     float rw = std::max(260.0f, client_w_ - nav_width_ - list_width_ - 96.0f);
     preview_canvas_.SetInlineAssets(std::move(assets));
     preview_canvas_.LoadHtml(html, rw);
+}
+
+void MetroApp::ScheduleComposeLspSync() {
+    if (!compose_open_ || !compose_markdown_) return;
+    std::string body = GetEditUtf8(edit_compose_body_);
+    bool is_typst = (body.rfind("#import", 0) == 0 || body.rfind("#include", 0) == 0 ||
+                     body.rfind("#set ", 0) == 0 || body.rfind("#show ", 0) == 0 || body.rfind("// typst", 0) == 0);
+    std::string lang = is_typst ? "typst" : "markdown";
+    uint64_t seq = lsp_seq_.fetch_add(1, std::memory_order_acq_rel) + 1;
+    std::thread([this, lang, body, seq]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(280));
+        if (lsp_seq_.load(std::memory_order_acquire) != seq) return;
+        auto snap = lsp_.SyncAndDiagnose(lang, body);
+        std::wstring msg = Utf8ToW(BurnMail::UiCommon::EditorLspController::FormatStatusLine(snap).c_str());
+        PostUiTask([this, seq, msg = std::move(msg)]() {
+            if (lsp_seq_.load(std::memory_order_acquire) != seq || !compose_open_) return;
+            status_text_ = msg;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        });
+    }).detach();
+}
+
+void MetroApp::TriggerComposeCompletion() {
+    if (!compose_open_ || !compose_markdown_ || !edit_compose_body_) return;
+    DWORD sel_start = 0, sel_end = 0;
+    SendMessageW(edit_compose_body_, EM_GETSEL, reinterpret_cast<WPARAM>(&sel_start), reinterpret_cast<LPARAM>(&sel_end));
+    int len = GetWindowTextLengthW(edit_compose_body_);
+    std::wstring wfull(static_cast<size_t>(std::max(0, len)) + 1, L'\0');
+    GetWindowTextW(edit_compose_body_, wfull.data(), len + 1);
+    wfull.resize(static_cast<size_t>(std::max(0, len)));
+
+    size_t wpos = std::min<size_t>(sel_end, wfull.size());
+    std::string pre_utf8 = WToUtf8(wfull.substr(0, wpos));
+    std::string full_utf8 = WToUtf8(wfull);
+    bool is_typst = (full_utf8.rfind("#import", 0) == 0 || full_utf8.rfind("#include", 0) == 0 ||
+                     full_utf8.rfind("#set ", 0) == 0 || full_utf8.rfind("#show ", 0) == 0 || full_utf8.rfind("// typst", 0) == 0);
+    std::string lang = is_typst ? "typst" : "markdown";
+
+    std::thread([this, lang, full_utf8, cursor_bytes = pre_utf8.size()]() {
+        auto items = lsp_.Complete(lang, full_utf8, cursor_bytes);
+        if (items.empty()) return;
+        PostUiTask([this, items = std::move(items)]() {
+            if (!compose_open_ || !edit_compose_body_) return;
+            HMENU menu = CreatePopupMenu();
+            size_t cnt = std::min<size_t>(items.size(), 12);
+            for (size_t i = 0; i < cnt; ++i) {
+                std::string lbl = items[i].detail.empty() ? items[i].label : (items[i].label + "   — " + items[i].detail);
+                AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(i + 1), Utf8ToW(lbl.c_str()).c_str());
+            }
+            POINT pt{};
+            if (!GetCaretPos(&pt)) { pt = { 24, 24 }; }
+            ClientToScreen(edit_compose_body_, &pt);
+            int picked = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y + 18, 0, hwnd_, nullptr);
+            DestroyMenu(menu);
+            if (picked >= 1 && static_cast<size_t>(picked) <= cnt) {
+                DWORD s0 = 0, s1 = 0;
+                SendMessageW(edit_compose_body_, EM_GETSEL, reinterpret_cast<WPARAM>(&s0), reinterpret_cast<LPARAM>(&s1));
+                int wlen = GetWindowTextLengthW(edit_compose_body_);
+                std::wstring wf(static_cast<size_t>(std::max(0, wlen)) + 1, L'\0');
+                GetWindowTextW(edit_compose_body_, wf.data(), wlen + 1);
+                wf.resize(static_cast<size_t>(std::max(0, wlen)));
+                std::string pre = WToUtf8(wf.substr(0, std::min<size_t>(s1, wf.size())));
+                size_t tok_start = pre.size();
+                BurnMail::UiCommon::ExtractTokenPrefix(pre, pre.size(), &tok_start);
+                std::wstring wtok = Utf8ToW(pre.substr(tok_start).c_str());
+                DWORD repl_start = (s1 >= wtok.size()) ? static_cast<DWORD>(s1 - wtok.size()) : 0;
+                SendMessageW(edit_compose_body_, EM_SETSEL, repl_start, s1);
+                std::wstring wins = Utf8ToW(items[static_cast<size_t>(picked - 1)].insert_text.c_str());
+                SendMessageW(edit_compose_body_, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(wins.c_str()));
+            }
+        });
+    }).detach();
 }
 
 void MetroApp::SendMailAsync(

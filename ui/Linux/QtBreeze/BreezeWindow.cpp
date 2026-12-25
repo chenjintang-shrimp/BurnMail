@@ -9,6 +9,8 @@
 #include <QDialog>
 #include <QFormLayout>
 #include <QHBoxLayout>
+#include <QLineEdit>
+#include <QMenu>
 #include <QMetaObject>
 #include <QPainter>
 #include <QRadioButton>
@@ -16,6 +18,7 @@
 #include <QShortcut>
 #include <QStatusBar>
 #include <QStyledItemDelegate>
+#include <QTextBlock>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -596,7 +599,18 @@ void BreezeWindow::BuildUi() {
 
     comp_body_stack_ = new QStackedWidget(comp_page);
     te_comp_body_ = new QPlainTextEdit(comp_body_stack_);
-    te_comp_body_->setPlaceholderText(QStringLiteral("Write in GFM Markdown & LaTeX... (Ctrl+Enter to send)"));
+    te_comp_body_->setPlaceholderText(QStringLiteral("Write in GFM Markdown, LaTeX, or Typst (#import/#set)... (Ctrl+Space LSP, Ctrl+Enter send)"));
+    lsp_debounce_ = new QTimer(this);
+    lsp_debounce_->setSingleShot(true);
+    lsp_debounce_->setInterval(300);
+    connect(lsp_debounce_, &QTimer::timeout, this, &BreezeWindow::ScheduleComposeLspSync);
+    connect(te_comp_body_, &QPlainTextEdit::textChanged, this, [this]() {
+        if (compose_open_ && compose_markdown_) lsp_debounce_->start();
+    });
+    auto* sc_lsp = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Space), te_comp_body_);
+    sc_lsp->setContext(Qt::WidgetShortcut);
+    connect(sc_lsp, &QShortcut::activated, this, &BreezeWindow::TriggerComposeCompletion);
+
     preview_scroll_ = new QScrollArea(comp_body_stack_);
     preview_scroll_->setWidgetResizable(false);
     preview_view_ = new QtHtmlWidget(preview_scroll_);
@@ -604,6 +618,10 @@ void BreezeWindow::BuildUi() {
     comp_body_stack_->addWidget(te_comp_body_);
     comp_body_stack_->addWidget(preview_scroll_);
     comp_vl->addWidget(comp_body_stack_, 1);
+
+    lbl_comp_lsp_ = new QLabel(QStringLiteral("LSP (ready) · Ctrl+Space complete · Ctrl+Enter send"), comp_page);
+    lbl_comp_lsp_->setStyleSheet(QStringLiteral("font-size: 11px; opacity: 0.75;"));
+    comp_vl->addWidget(lbl_comp_lsp_);
     right_stack_->addWidget(comp_page);
 
     splitter_->addWidget(nav_tree_);
@@ -1181,6 +1199,86 @@ void BreezeWindow::UpdateComposePreview() {
     preview_view_->SetDarkBackground(compose_markdown_ && dark_mode_);
     preview_view_->SetInlineAssets(std::move(assets));
     preview_view_->LoadHtml(html, static_cast<float>(std::max(300, preview_scroll_->viewport()->width())));
+}
+
+void BreezeWindow::ScheduleComposeLspSync() {
+    if (!compose_open_ || !compose_markdown_) return;
+    std::string text = te_comp_body_->toPlainText().toStdString();
+    bool is_typst = (text.rfind("#import", 0) == 0 || text.rfind("#include", 0) == 0 ||
+                     text.rfind("#set ", 0) == 0 || text.rfind("#show ", 0) == 0 || text.rfind("// typst", 0) == 0);
+    std::string lang = is_typst ? "typst" : "markdown";
+    uint64_t seq = lsp_seq_.fetch_add(1, std::memory_order_acq_rel) + 1;
+
+    std::thread([this, lang, text, seq]() {
+        auto snap = lsp_.SyncAndDiagnose(lang, text);
+        QMetaObject::invokeMethod(this, [this, seq, snap = std::move(snap)]() {
+            if (lsp_seq_.load(std::memory_order_acquire) != seq) return;
+            if (lbl_comp_lsp_) {
+                lbl_comp_lsp_->setText(QString::fromStdString(BurnMail::UiCommon::EditorLspController::FormatStatusLine(snap)));
+            }
+            QList<QTextEdit::ExtraSelection> sels;
+            QTextDocument* doc = te_comp_body_->document();
+            for (const auto& d : snap.diagnostics) {
+                QTextBlock blk = doc->findBlockByNumber(std::max(0, d.start_line));
+                if (!blk.isValid()) continue;
+                QTextCursor cur(blk);
+                int c0 = std::min(std::max(0, d.start_col), std::max(0, blk.length() - 1));
+                cur.setPosition(blk.position() + c0);
+                QTextBlock eblk = doc->findBlockByNumber(std::max(d.start_line, d.end_line));
+                if (eblk.isValid()) {
+                    int c1 = std::min(std::max(0, d.end_col), std::max(0, eblk.length() - 1));
+                    int end_pos = eblk.position() + c1;
+                    if (end_pos <= cur.position()) end_pos = std::min(blk.position() + std::max(1, blk.length() - 1), cur.position() + 1);
+                    cur.setPosition(end_pos, QTextCursor::KeepAnchor);
+                }
+                QTextEdit::ExtraSelection sel;
+                sel.cursor = cur;
+                sel.format.setUnderlineStyle(QTextCharFormat::WaveUnderline);
+                sel.format.setUnderlineColor(d.severity == 1 ? QColor(0xDA, 0x44, 0x53) : QColor(0xF6, 0x74, 0x00));
+                sels.push_back(sel);
+            }
+            te_comp_body_->setExtraSelections(sels);
+        }, Qt::QueuedConnection);
+    }).detach();
+}
+
+void BreezeWindow::TriggerComposeCompletion() {
+    if (!compose_open_ || !compose_markdown_) return;
+    QString qfull = te_comp_body_->toPlainText();
+    int char_pos = te_comp_body_->textCursor().position();
+    std::string pre_utf8 = qfull.left(char_pos).toUtf8().toStdString();
+    std::string full_utf8 = qfull.toUtf8().toStdString();
+    size_t cursor_bytes = pre_utf8.size();
+
+    bool is_typst = (full_utf8.rfind("#import", 0) == 0 || full_utf8.rfind("#include", 0) == 0 ||
+                     full_utf8.rfind("#set ", 0) == 0 || full_utf8.rfind("#show ", 0) == 0 || full_utf8.rfind("// typst", 0) == 0);
+    std::string lang = is_typst ? "typst" : "markdown";
+
+    std::thread([this, lang, full_utf8, cursor_bytes]() {
+        auto items = lsp_.Complete(lang, full_utf8, cursor_bytes);
+        if (items.empty()) return;
+        QMetaObject::invokeMethod(this, [this, items = std::move(items)]() {
+            QMenu menu(te_comp_body_);
+            for (size_t i = 0; i < std::min<size_t>(items.size(), 12); ++i) {
+                const auto& ci = items[i];
+                QString label = QString::fromStdString(ci.detail.empty() ? ci.label : (ci.label + "   — " + ci.detail));
+                QAction* act = menu.addAction(label);
+                std::string ins = ci.insert_text;
+                connect(act, &QAction::triggered, this, [this, ins]() {
+                    QTextCursor cur = te_comp_body_->textCursor();
+                    std::string pre = te_comp_body_->toPlainText().left(cur.position()).toUtf8().toStdString();
+                    size_t tok_start = pre.size();
+                    BurnMail::UiCommon::ExtractTokenPrefix(pre, pre.size(), &tok_start);
+                    int back_chars = QString::fromUtf8(pre.c_str() + tok_start, static_cast<int>(pre.size() - tok_start)).size();
+                    cur.movePosition(QTextCursor::Left, QTextCursor::KeepAnchor, back_chars);
+                    cur.insertText(QString::fromStdString(ins));
+                    te_comp_body_->setTextCursor(cur);
+                });
+            }
+            QPoint pt = te_comp_body_->viewport()->mapToGlobal(te_comp_body_->cursorRect().bottomLeft());
+            menu.exec(pt);
+        }, Qt::QueuedConnection);
+    }).detach();
 }
 
 void BreezeWindow::SendMailAsync(

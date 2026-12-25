@@ -1087,6 +1087,7 @@ void Fluent1App::WireEvents() {
     });
 
     // Compose view buttons
+    tb_comp_body_.TextChanged([this](auto const&, auto const&) { ScheduleComposeLspSync(); });
     btn_comp_discard_.Click([this](auto const&, auto const&) { OpenCompose(false); });
     btn_comp_md_.Click([this](auto const&, auto const&) {
         compose_markdown_ = !compose_markdown_;
@@ -1976,6 +1977,68 @@ void Fluent1App::UpdateComposePreview() {
     }
 }
 
+void Fluent1App::ScheduleComposeLspSync() {
+    if (!compose_open_ || !compose_markdown_) return;
+    std::string body = WToUtf8(tb_comp_body_.Text().c_str());
+    bool is_typst = (body.rfind("#import", 0) == 0 || body.rfind("#include", 0) == 0 ||
+                     body.rfind("#set ", 0) == 0 || body.rfind("#show ", 0) == 0 || body.rfind("// typst", 0) == 0);
+    std::string lang = is_typst ? "typst" : "markdown";
+    uint64_t seq = lsp_seq_.fetch_add(1, std::memory_order_acq_rel) + 1;
+    std::thread([this, lang, body, seq]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(280));
+        if (lsp_seq_.load(std::memory_order_acquire) != seq) return;
+        auto snap = lsp_.SyncAndDiagnose(lang, body);
+        std::wstring msg = Utf8ToW(BurnMail::UiCommon::EditorLspController::FormatStatusLine(snap).c_str());
+        PostUiTask([this, seq, msg = std::move(msg)]() {
+            if (lsp_seq_.load(std::memory_order_acquire) != seq || !compose_open_) return;
+            status_sub_tb_.Text(msg);
+        });
+    }).detach();
+}
+
+void Fluent1App::TriggerComposeCompletion() {
+    if (!compose_open_ || !compose_markdown_) return;
+    std::wstring wfull(tb_comp_body_.Text().c_str());
+    int32_t sel_start = tb_comp_body_.SelectionStart();
+    size_t wpos = std::min<size_t>(static_cast<size_t>(std::max(0, sel_start)), wfull.size());
+    std::string pre_utf8 = WToUtf8(wfull.substr(0, wpos).c_str());
+    std::string full_utf8 = WToUtf8(wfull.c_str());
+    bool is_typst = (full_utf8.rfind("#import", 0) == 0 || full_utf8.rfind("#include", 0) == 0 ||
+                     full_utf8.rfind("#set ", 0) == 0 || full_utf8.rfind("#show ", 0) == 0 || full_utf8.rfind("// typst", 0) == 0);
+    std::string lang = is_typst ? "typst" : "markdown";
+
+    std::thread([this, lang, full_utf8, cursor_bytes = pre_utf8.size()]() {
+        auto items = lsp_.Complete(lang, full_utf8, cursor_bytes);
+        if (items.empty()) return;
+        PostUiTask([this, items = std::move(items)]() {
+            if (!compose_open_) return;
+            MenuFlyout flyout;
+            for (size_t i = 0; i < std::min<size_t>(items.size(), 12); ++i) {
+                const auto& ci = items[i];
+                MenuFlyoutItem mi;
+                std::string lbl = ci.detail.empty() ? ci.label : (ci.label + "   — " + ci.detail);
+                mi.Text(Utf8ToW(lbl.c_str()));
+                std::string ins = ci.insert_text;
+                mi.Click([this, ins](auto const&, auto const&) {
+                    std::wstring wf(tb_comp_body_.Text().c_str());
+                    size_t pos = std::min<size_t>(static_cast<size_t>(std::max(0, tb_comp_body_.SelectionStart())), wf.size());
+                    std::string pre = WToUtf8(wf.substr(0, pos).c_str());
+                    size_t tok_start = pre.size();
+                    BurnMail::UiCommon::ExtractTokenPrefix(pre, pre.size(), &tok_start);
+                    std::wstring wtok = Utf8ToW(pre.substr(tok_start).c_str());
+                    size_t repl_start = (pos >= wtok.size()) ? (pos - wtok.size()) : 0;
+                    std::wstring wins = Utf8ToW(ins.c_str());
+                    std::wstring next = wf.substr(0, repl_start) + wins + wf.substr(pos);
+                    tb_comp_body_.Text(next);
+                    tb_comp_body_.SelectionStart(static_cast<int32_t>(repl_start + wins.size()));
+                });
+                flyout.Items().Append(mi);
+            }
+            flyout.ShowAt(tb_comp_body_);
+        });
+    }).detach();
+}
+
 void Fluent1App::SendMailAsync(
     const std::string& from_account_id,
     const std::string& to,
@@ -2070,6 +2133,7 @@ void Fluent1App::OnKeyAccelerator(WPARAM vk) {
     if (ctrl && vk == 'F') { tb_search_.Focus(FocusState::Programmatic); return; }
     if (ctrl && vk == 'R') { if (has_active_msg_) OpenInlineReply(true); return; }
     if (ctrl && vk == 'Q') { if (has_active_msg_) ToggleMessageFlag(active_msg_, BM_FLAG_SEEN); return; }
+    if (ctrl && vk == VK_SPACE && compose_open_) { TriggerComposeCompletion(); return; }
     if (ctrl && vk == VK_RETURN && !sending_) {
         if (compose_open_ && !accounts_.empty()) {
             int from_i = std::max(0, cb_comp_from_.SelectedIndex());

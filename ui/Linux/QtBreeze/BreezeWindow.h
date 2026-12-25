@@ -3,6 +3,7 @@
 #include "BreezeTheme.h"
 #include "CredentialStore.h"
 #include "QtHtmlWidget.h"
+#include "../../Common/EditorLspController.h"
 
 #include <burnmail/burnmail.h>
 
@@ -92,6 +93,8 @@ private:
     void OpenCompose(bool open);
     void OpenInlineReply(bool open);
     void UpdateComposePreview();
+    void ScheduleComposeLspSync();
+    void TriggerComposeCompletion();
     void SendMailAsync(
         const std::string& from_account_id,
         const std::string& to,
@@ -158,6 +161,10 @@ private:
     QLineEdit*      le_comp_subj_     = nullptr;
     QStackedWidget* comp_body_stack_  = nullptr;
     QPlainTextEdit* te_comp_body_     = nullptr;
+    QLabel*         lbl_comp_lsp_     = nullptr;
+    QTimer*         lsp_debounce_     = nullptr;
+    BurnMail::UiCommon::EditorLspController lsp_;
+    std::atomic<uint64_t> lsp_seq_{ 0 };
     QScrollArea*    preview_scroll_   = nullptr;
     QtHtmlWidget*   preview_view_     = nullptr;
 
