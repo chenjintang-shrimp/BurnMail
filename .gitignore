@@ -8,6 +8,7 @@ ui/Windows/*/bin/
 ui/Windows/*/obj/
 ui/Windows/*/Generated Files/
 ui/Windows/*/x64/
+ui/Linux/*/build/
 
 # IDE / editor
 .vscode/
