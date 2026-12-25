@@ -20,7 +20,12 @@ enum class MetroIconKind {
     Moon,
     Gear,
     Ellipsis,
-    Check
+    Check,
+    Search,
+    Hamburger,
+    Close,
+    Eye,
+    Phone
 };
 
 // Pure Direct2D vector icons (hand-crafted SVG-grade path geometry, zero Unicode glyphs,
@@ -347,6 +352,69 @@ inline void DrawMetroIcon(
                 }
                 geo->Release();
             }
+            break;
+        }
+
+        case MetroIconKind::Search:
+        {
+            float rad = r * 0.56f;
+            float ox = cx - r * 0.16f;
+            float oy = cy - r * 0.16f;
+            rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(ox, oy), rad, rad), brush, stroke_w);
+            float d = rad * 0.72f;
+            rt->DrawLine(D2D1::Point2F(ox + d, oy + d), D2D1::Point2F(cx + r * 0.80f, cy + r * 0.80f), brush, stroke_w * 1.05f);
+            break;
+        }
+
+        case MetroIconKind::Hamburger:
+        {
+            float hw = r * 0.78f;
+            float dy = r * 0.50f;
+            rt->DrawLine(D2D1::Point2F(cx - hw, cy - dy), D2D1::Point2F(cx + hw, cy - dy), brush, stroke_w);
+            rt->DrawLine(D2D1::Point2F(cx - hw, cy),      D2D1::Point2F(cx + hw, cy),      brush, stroke_w);
+            rt->DrawLine(D2D1::Point2F(cx - hw, cy + dy), D2D1::Point2F(cx + hw, cy + dy), brush, stroke_w);
+            break;
+        }
+
+        case MetroIconKind::Close:
+        {
+            float d = r * 0.62f;
+            rt->DrawLine(D2D1::Point2F(cx - d, cy - d), D2D1::Point2F(cx + d, cy + d), brush, stroke_w);
+            rt->DrawLine(D2D1::Point2F(cx + d, cy - d), D2D1::Point2F(cx - d, cy + d), brush, stroke_w);
+            break;
+        }
+
+        case MetroIconKind::Eye:
+        {
+            if (factory) {
+                ID2D1PathGeometry* geo = nullptr;
+                if (SUCCEEDED(factory->CreatePathGeometry(&geo)) && geo) {
+                    ID2D1GeometrySink* sink = nullptr;
+                    if (SUCCEEDED(geo->Open(&sink)) && sink) {
+                        float hw = r * 0.88f;
+                        float hh = r * 0.62f;
+                        sink->BeginFigure(D2D1::Point2F(cx - hw, cy), D2D1_FIGURE_BEGIN_HOLLOW);
+                        sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(D2D1::Point2F(cx, cy - hh * 1.45f), D2D1::Point2F(cx + hw, cy)));
+                        sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(D2D1::Point2F(cx, cy + hh * 1.45f), D2D1::Point2F(cx - hw, cy)));
+                        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                        sink->Close();
+                        sink->Release();
+                        rt->DrawGeometry(geo, brush, stroke_w * 0.92f);
+                    }
+                    geo->Release();
+                }
+            }
+            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r * 0.28f, r * 0.28f), brush);
+            break;
+        }
+
+        case MetroIconKind::Phone:
+        {
+            float hw = r * 0.56f;
+            float hh = r * 0.86f;
+            rt->DrawRectangle(D2D1::RectF(cx - hw, cy - hh, cx + hw, cy + hh), brush, stroke_w * 0.92f);
+            rt->DrawLine(D2D1::Point2F(cx - hw + 1.0f, cy + hh * 0.58f), D2D1::Point2F(cx + hw - 1.0f, cy + hh * 0.58f), brush, stroke_w * 0.72f);
+            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy + hh * 0.78f), 1.3f, 1.3f), brush);
             break;
         }
 

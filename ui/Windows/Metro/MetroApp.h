@@ -33,6 +33,7 @@ public:
 
 private:
     enum class FilterKind { All, Unread, Starred };
+    enum class PhoneView  { List, Reading, Compose };
 
     struct FolderEntry {
         std::string      folder_id;
@@ -100,6 +101,22 @@ private:
     void DrawSettingsFlyout(const MetroPalette& pal, float W, float H);
     void DrawToast(const MetroPalette& pal, float W);
     void DrawMetroSyncDots(const MetroPalette& pal, float x, float y, float width);
+
+    // Responsive Windows Phone 8.1 / Windows 10 Mobile mode (< 600 dip)
+    bool IsPhoneMode() const { return client_w_ < 600.0f; }
+    void DrawPhoneTopChrome(const MetroPalette& pal, float W);
+    void DrawPhoneListScreen(const MetroPalette& pal, float W, float H);
+    void DrawPhoneReadingScreen(const MetroPalette& pal, float W, float H);
+    void DrawPhoneComposeScreen(const MetroPalette& pal, float W, float H);
+    void DrawPhoneBottomAppBar(const MetroPalette& pal, float W, float H);
+    void DrawPhoneNavDrawer(const MetroPalette& pal, float W, float H);
+    void SetPhoneView(PhoneView view, bool forward);
+    void SetPhoneDrawerOpen(bool open);
+    void SetPhoneAppBarExpanded(bool expanded);
+    void TogglePhoneWindowSize();
+    bool HandlePhoneMouseMove(float x, float y);
+    bool HandlePhoneLButtonDown(float x, float y);
+    bool HandlePhoneLButtonUp(float x, float y);
 
     // Input & Hit-testing
     void OnMouseMove(float x, float y);
@@ -184,6 +201,9 @@ private:
     IDWriteTextFormat*     tf_btn_center_ = nullptr;
     IDWriteTextFormat*     tf_icon_       = nullptr;
     IDWriteTextFormat*     tf_appbar_lbl_ = nullptr;
+    IDWriteTextFormat*     tf_wp_app_hdr_ = nullptr;
+    IDWriteTextFormat*     tf_wp_pivot_   = nullptr;
+    IDWriteTextFormat*     tf_wp_menu_    = nullptr;
 
     // Theme & Resizable Pane Layout
     int   accent_idx_        = 0;
@@ -212,7 +232,22 @@ private:
     SpringTween inline_reply_anim_; // 0 = hidden, 1 = open
     SpringTween toast_anim_;        // 0 = hidden, 1 = visible
     SpringTween press_scale_anim_;  // 1.0 -> 0.965 Metro tile press snap
+    SpringTween phone_page_anim_;   // 0 -> 1 Windows Phone Continuum page slide
+    SpringTween phone_pivot_anim_;  // 0 -> 1 Windows Phone 8.1 Pivot horizontal glide
+    SpringTween phone_drawer_anim_; // 0 = closed, 1 = open W10M slide-in nav drawer
+    SpringTween phone_appbar_anim_; // 0 = 54px collapsed circles, 1 = expanded WP AppBar menu
     float       toast_hold_sec_ = 0.0f;
+
+    // Windows Phone 8.1 / Windows 10 Mobile responsive state
+    bool        was_phone_mode_       = false;
+    PhoneView   phone_view_           = PhoneView::List;
+    float       phone_page_dir_       = 1.0f;  // +1 forward slide, -1 back slide
+    float       phone_pivot_dir_      = 1.0f;  // +1 slide left, -1 slide right
+    bool        phone_drawer_open_    = false;
+    bool        phone_appbar_expanded_= false;
+    bool        phone_search_open_    = false;
+    float       saved_desktop_w_      = 1280.0f;
+    float       saved_desktop_h_      = 820.0f;
 
     SmoothScroll nav_scroll_;
     SmoothScroll list_scroll_;
@@ -293,6 +328,13 @@ private:
     D2D1_RECT_F             flyout_add_toggle_rect_{};
     D2D1_RECT_F             flyout_proxy_rect_{};
     D2D1_RECT_F             flyout_save_rect_{};
+    D2D1_RECT_F             flyout_phone_rect_{};
+    D2D1_RECT_F             phone_back_rect_{};
+    D2D1_RECT_F             phone_folder_hdr_rect_{};
+    D2D1_RECT_F             phone_ellipsis_rect_{};
+    std::vector<RectButton> phone_appbar_buttons_;
+    std::vector<RectButton> phone_menu_items_;
+    int                     hover_phone_btn_id_ = 0;
     std::vector<std::pair<std::string, D2D1_RECT_F>> flyout_remove_rects_;
 
     // Thread-safe UI task queue

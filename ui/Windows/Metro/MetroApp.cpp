@@ -17,10 +17,12 @@ namespace {
 constexpr UINT WM_APP_UITASK = WM_APP + 1;
 constexpr UINT_PTR kAnimTimerId = 1001;
 
-constexpr float kTopChromeH = 32.0f;
-constexpr float kAppBarH    = 88.0f;
-constexpr float kFlyoutW    = 346.0f;
-constexpr float kMsgRowH    = 88.0f;
+constexpr float kTopChromeH       = 32.0f;
+constexpr float kAppBarH          = 88.0f;
+constexpr float kPhoneAppBarH     = 56.0f;
+constexpr float kPhoneAppBarOpenH = 204.0f;
+constexpr float kFlyoutW          = 346.0f;
+constexpr float kMsgRowH          = 88.0f;
 
 constexpr int kCmdReply   = 101;
 constexpr int kCmdRead    = 102;
@@ -34,6 +36,24 @@ constexpr int kAppBarRead     = 204;
 constexpr int kAppBarStar     = 205;
 constexpr int kAppBarTheme    = 206;
 constexpr int kAppBarSettings = 207;
+constexpr int kAppBarPhone    = 208;
+
+// Windows Phone AppBar & Drawer action IDs
+constexpr int kWpActNew        = 401;
+constexpr int kWpActSync       = 402;
+constexpr int kWpActSearch     = 403;
+constexpr int kWpActFolders    = 404;
+constexpr int kWpActBack       = 405;
+constexpr int kWpActReply      = 406;
+constexpr int kWpActRead       = 407;
+constexpr int kWpActStar       = 408;
+constexpr int kWpActSend       = 409;
+constexpr int kWpActDiscard    = 410;
+constexpr int kWpActFormat     = 411;
+constexpr int kWpActPreview    = 412;
+constexpr int kWpMenuTheme     = 420;
+constexpr int kWpMenuSettings  = 421;
+constexpr int kWpMenuDesktop   = 422;
 
 constexpr int kEditSearchId      = 301;
 constexpr int kEditComposeToId   = 302;
@@ -148,6 +168,10 @@ MetroApp::MetroApp() {
     flyout_anim_.Snap(0.0f);
     inline_reply_anim_.Snap(0.0f);
     toast_anim_.Snap(0.0f);
+    phone_page_anim_.Snap(1.0f);
+    phone_pivot_anim_.Snap(1.0f);
+    phone_drawer_anim_.Snap(0.0f);
+    phone_appbar_anim_.Snap(0.0f);
 }
 
 MetroApp::~MetroApp() {
@@ -171,6 +195,9 @@ MetroApp::~MetroApp() {
     SafeRelease(tf_btn_center_);
     SafeRelease(tf_icon_);
     SafeRelease(tf_appbar_lbl_);
+    SafeRelease(tf_wp_app_hdr_);
+    SafeRelease(tf_wp_pivot_);
+    SafeRelease(tf_wp_menu_);
     SafeRelease(dwrite_);
     SafeRelease(d2d_factory_);
     if (edit_font_) DeleteObject(edit_font_);
@@ -214,6 +241,9 @@ bool MetroApp::CreateDeviceIndependentResources() {
     make_tf(L"Segoe UI", DWRITE_FONT_WEIGHT_SEMI_BOLD, 13.5f, &tf_btn_center_);
     make_tf(L"Segoe UI Symbol", DWRITE_FONT_WEIGHT_NORMAL, 16.0f, &tf_icon_);
     make_tf(L"Segoe UI", DWRITE_FONT_WEIGHT_NORMAL, 11.0f, &tf_appbar_lbl_);
+    make_tf(L"Segoe UI", DWRITE_FONT_WEIGHT_BOLD, 11.0f, &tf_wp_app_hdr_);
+    make_tf(L"Segoe UI Light", DWRITE_FONT_WEIGHT_LIGHT, 38.0f, &tf_wp_pivot_);
+    make_tf(L"Segoe UI Semilight", DWRITE_FONT_WEIGHT_SEMI_LIGHT, 17.5f, &tf_wp_menu_);
 
     if (tf_avatar_) {
         tf_avatar_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -352,31 +382,51 @@ void MetroApp::LayoutNativeControls() {
         if (!IsWindowVisible(h)) ShowWindow(h, SW_SHOW);
     };
 
-    // Search box in Message List pane (hide when flyout covers it)
-    float list_x = nav_width_;
-    place(edit_search_, list_x + 22.0f, kTopChromeH + 92.0f, list_width_ - 44.0f, 24.0f, true);
+    bool show_flyout_inputs = flyout_open_ && flyout_add_mode_ && flyout_anim_.value > 0.96f;
+    float fw = std::min(client_w_, kFlyoutW);
+    float fx = client_w_ - fw * flyout_anim_.value;
+    float fy = kTopChromeH + 344.0f;
 
-    // Full-pane Compose controls (dedicated From row above To/Subject so toolbar never overlaps!)
-    float rx = nav_width_ + list_width_ + 1.0f;
-    float rw = std::max(200.0f, client_w_ - rx);
-    bool show_compose_inputs = compose_open_ && !flyout_open_;
-    place(edit_compose_to_,   rx + 84.0f, kTopChromeH + 106.0f, rw - 116.0f, 24.0f, show_compose_inputs);
-    place(edit_compose_subj_, rx + 28.0f, kTopChromeH + 144.0f, rw - 56.0f, 30.0f, show_compose_inputs);
-    float body_h = std::max(80.0f, client_h_ - (kTopChromeH + 200.0f) - (appbar_open_ ? kAppBarH + 12.0f : 28.0f));
-    place(edit_compose_body_, rx + 30.0f, kTopChromeH + 194.0f, rw - 60.0f, body_h, show_compose_inputs && !compose_preview_);
+    if (IsPhoneMode()) {
+        bool blocked = flyout_open_ || phone_drawer_open_ || phone_appbar_expanded_;
+        // Phone Search box (shown only when Search toggled in List view)
+        bool show_search = (phone_view_ == PhoneView::List) && phone_search_open_ && !blocked;
+        place(edit_search_, 22.0f, kTopChromeH + 92.0f, client_w_ - 44.0f, 24.0f, show_search);
 
-    // Inline reply box inside Reading Mode
-    bool show_inline = !compose_open_ && inline_reply_open_ && !flyout_open_ && inline_reply_anim_.value > 0.85f;
-    place(edit_inline_reply_, rx + 36.0f, kTopChromeH + 206.0f, rw - 72.0f, 92.0f, show_inline);
+        // Phone Compose inputs
+        bool show_comp = (phone_view_ == PhoneView::Compose) && !blocked;
+        place(edit_compose_to_,   64.0f, kTopChromeH + 80.0f,  client_w_ - 82.0f, 24.0f, show_comp);
+        place(edit_compose_subj_, 18.0f, kTopChromeH + 116.0f, client_w_ - 36.0f, 28.0f, show_comp);
+        float pbody_h = std::max(80.0f, client_h_ - (kTopChromeH + 158.0f) - kPhoneAppBarH - 12.0f);
+        place(edit_compose_body_, 18.0f, kTopChromeH + 158.0f, client_w_ - 36.0f, pbody_h, show_comp && !compose_preview_);
+
+        // Phone Inline Reply box inside Reading view
+        bool show_inline = (phone_view_ == PhoneView::Reading) && inline_reply_open_ && !blocked && inline_reply_anim_.value > 0.85f;
+        place(edit_inline_reply_, 22.0f, kTopChromeH + 162.0f, client_w_ - 44.0f, 84.0f, show_inline);
+    } else {
+        // Search box in Message List pane
+        float list_x = nav_width_;
+        place(edit_search_, list_x + 22.0f, kTopChromeH + 92.0f, list_width_ - 44.0f, 24.0f, true);
+
+        // Full-pane Compose controls (dedicated From row above To/Subject so toolbar never overlaps!)
+        float rx = nav_width_ + list_width_ + 1.0f;
+        float rw = std::max(200.0f, client_w_ - rx);
+        bool show_compose_inputs = compose_open_ && !flyout_open_;
+        place(edit_compose_to_,   rx + 84.0f, kTopChromeH + 106.0f, rw - 116.0f, 24.0f, show_compose_inputs);
+        place(edit_compose_subj_, rx + 28.0f, kTopChromeH + 144.0f, rw - 56.0f, 30.0f, show_compose_inputs);
+        float body_h = std::max(80.0f, client_h_ - (kTopChromeH + 200.0f) - (appbar_open_ ? kAppBarH + 12.0f : 28.0f));
+        place(edit_compose_body_, rx + 30.0f, kTopChromeH + 194.0f, rw - 60.0f, body_h, show_compose_inputs && !compose_preview_);
+
+        // Inline reply box inside Reading Mode
+        bool show_inline = !compose_open_ && inline_reply_open_ && !flyout_open_ && inline_reply_anim_.value > 0.85f;
+        place(edit_inline_reply_, rx + 36.0f, kTopChromeH + 206.0f, rw - 72.0f, 92.0f, show_inline);
+    }
 
     // Settings Charm Flyout Add-Account fields (shown once flyout settles)
-    bool show_flyout_inputs = flyout_open_ && flyout_add_mode_ && flyout_anim_.value > 0.96f;
-    float fx = client_w_ - kFlyoutW * flyout_anim_.value;
-    float fy = kTopChromeH + 344.0f;
-    place(edit_acc_email_, fx + 28.0f, fy + 22.0f,  kFlyoutW - 56.0f, 24.0f, show_flyout_inputs);
-    place(edit_acc_pass_,  fx + 28.0f, fy + 74.0f,  kFlyoutW - 56.0f, 24.0f, show_flyout_inputs);
-    place(edit_acc_imap_,  fx + 28.0f, fy + 126.0f, kFlyoutW - 56.0f, 24.0f, show_flyout_inputs);
-    place(edit_acc_smtp_,  fx + 28.0f, fy + 178.0f, kFlyoutW - 56.0f, 24.0f, show_flyout_inputs);
+    place(edit_acc_email_, fx + 28.0f, fy + 22.0f,  fw - 56.0f, 24.0f, show_flyout_inputs);
+    place(edit_acc_pass_,  fx + 28.0f, fy + 74.0f,  fw - 56.0f, 24.0f, show_flyout_inputs);
+    place(edit_acc_imap_,  fx + 28.0f, fy + 126.0f, fw - 56.0f, 24.0f, show_flyout_inputs);
+    place(edit_acc_smtp_,  fx + 28.0f, fy + 178.0f, fw - 56.0f, 24.0f, show_flyout_inputs);
 }
 
 bool MetroApp::Initialize(HINSTANCE hinst, int show_cmd) {
@@ -531,6 +581,10 @@ bool MetroApp::IsAnimating() const {
         || inline_reply_anim_.IsRunning()
         || press_scale_anim_.IsRunning()
         || toast_anim_.IsRunning()
+        || phone_page_anim_.IsRunning()
+        || phone_pivot_anim_.IsRunning()
+        || phone_drawer_anim_.IsRunning()
+        || phone_appbar_anim_.IsRunning()
         || syncing_
         || toast_hold_sec_ > 0.0f
         || std::fabs(nav_scroll_.target - nav_scroll_.pos) >= 0.35f
@@ -543,6 +597,8 @@ void MetroApp::TickAnimations(float dt) {
     bool was_flyout_running = flyout_anim_.IsRunning();
     bool was_inline_running = inline_reply_anim_.IsRunning();
     bool was_appbar_running = appbar_anim_.IsRunning();
+    bool was_drawer_running = phone_drawer_anim_.IsRunning();
+    bool was_pbar_running   = phone_appbar_anim_.IsRunning();
 
     bool keep_running = false;
     keep_running |= launch_anim_.Update(dt);
@@ -555,6 +611,10 @@ void MetroApp::TickAnimations(float dt) {
     keep_running |= inline_reply_anim_.Update(dt);
     keep_running |= press_scale_anim_.Update(dt);
     keep_running |= toast_anim_.Update(dt);
+    keep_running |= phone_page_anim_.Update(dt);
+    keep_running |= phone_pivot_anim_.Update(dt);
+    keep_running |= phone_drawer_anim_.Update(dt);
+    keep_running |= phone_appbar_anim_.Update(dt);
 
     keep_running |= nav_scroll_.Update(dt);
     keep_running |= list_scroll_.Update(dt);
@@ -576,7 +636,9 @@ void MetroApp::TickAnimations(float dt) {
     // Only touch native Win32 child HWNDs ONCE when an overlay animation finishes (never per-frame!)
     if ((was_flyout_running && !flyout_anim_.IsRunning())
         || (was_inline_running && !inline_reply_anim_.IsRunning())
-        || (was_appbar_running && !appbar_anim_.IsRunning())) {
+        || (was_appbar_running && !appbar_anim_.IsRunning())
+        || (was_drawer_running && !phone_drawer_anim_.IsRunning())
+        || (was_pbar_running   && !phone_appbar_anim_.IsRunning())) {
         LayoutNativeControls();
     }
 
@@ -622,6 +684,14 @@ LRESULT MetroApp::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
             }
             break;
 
+        case WM_GETMINMAXINFO:
+        {
+            auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
+            mmi->ptMinTrackSize.x = static_cast<LONG>(std::round(340.0f * dpi_scale_));
+            mmi->ptMinTrackSize.y = static_cast<LONG>(std::round(520.0f * dpi_scale_));
+            return 0;
+        }
+
         case WM_NCHITTEST:
         {
             POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
@@ -645,7 +715,8 @@ LRESULT MetroApp::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
             ScreenToClient(hwnd_, &pt);
             float lx = static_cast<float>(pt.x) / dpi_scale_;
             float ly = static_cast<float>(pt.y) / dpi_scale_;
-            if (ly < kTopChromeH && lx < client_w_ - 138.0f) {
+            float left_block = (IsPhoneMode() && phone_view_ != PhoneView::List && !phone_drawer_open_ && !flyout_open_) ? 42.0f : 0.0f;
+            if (ly < kTopChromeH && lx >= left_block && lx < client_w_ - 138.0f) {
                 return HTCAPTION;
             }
             return HTCLIENT;
@@ -653,9 +724,9 @@ LRESULT MetroApp::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
 
         case WM_SETCURSOR:
             if (LOWORD(lp) == HTCLIENT) {
-                if (drag_nav_split_ || drag_list_split_
+                if (!IsPhoneMode() && (drag_nav_split_ || drag_list_split_
                     || (std::fabs(mouse_x_ - nav_width_) <= 5.0f && mouse_y_ >= kTopChromeH)
-                    || (std::fabs(mouse_x_ - (nav_width_ + list_width_)) <= 5.0f && mouse_y_ >= kTopChromeH)) {
+                    || (std::fabs(mouse_x_ - (nav_width_ + list_width_)) <= 5.0f && mouse_y_ >= kTopChromeH))) {
                     SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
                     return TRUE;
                 }
@@ -673,9 +744,36 @@ LRESULT MetroApp::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
             if (rt_ && w > 0 && h > 0) {
                 rt_->Resize(D2D1::SizeU(w, h));
             }
+            bool now_phone = IsPhoneMode();
+            if (now_phone != was_phone_mode_) {
+                was_phone_mode_ = now_phone;
+                if (now_phone) {
+                    appbar_open_ = false;
+                    appbar_anim_.Snap(0.0f);
+                    phone_drawer_open_ = false;
+                    phone_drawer_anim_.Snap(0.0f);
+                    phone_appbar_expanded_ = false;
+                    phone_appbar_anim_.Snap(0.0f);
+                    phone_view_ = compose_open_ ? PhoneView::Compose : (has_active_msg_ ? PhoneView::Reading : PhoneView::List);
+                    phone_page_dir_ = 1.0f;
+                    phone_page_anim_.Restart(0.0f, 1.0f, 0.34f);
+                    list_enter_anim_.Restart(0.0f, 1.0f, 0.38f);
+                    EnsureAnimTimer();
+                } else {
+                    phone_drawer_open_ = false;
+                    phone_drawer_anim_.Snap(0.0f);
+                    phone_appbar_expanded_ = false;
+                    phone_appbar_anim_.Snap(0.0f);
+                    phone_search_open_ = false;
+                    list_enter_anim_.Restart(0.0f, 1.0f, 0.32f);
+                    EnsureAnimTimer();
+                }
+            }
             LayoutNativeControls();
             if (!drag_nav_split_ && !drag_list_split_) {
-                float rw = std::max(260.0f, client_w_ - nav_width_ - list_width_ - 64.0f);
+                float rw = now_phone
+                    ? std::max(240.0f, client_w_ - 56.0f)
+                    : std::max(260.0f, client_w_ - nav_width_ - list_width_ - 64.0f);
                 if (html_canvas_.HasDocument()) html_canvas_.Layout(rw);
                 if (compose_open_ && compose_preview_ && preview_canvas_.HasDocument()) preview_canvas_.Layout(rw);
             }
@@ -797,22 +895,39 @@ void MetroApp::Render() {
     float W = client_w_;
     float H = client_h_;
 
-    DrawNavRail(pal, H);
-    DrawMessageList(pal, nav_width_, list_width_, H);
-    DrawReadingOrComposePane(pal, nav_width_ + list_width_ + 1.0f, std::max(100.0f, W - nav_width_ - list_width_ - 1.0f), H);
-    DrawTopChrome(pal, W);
+    if (IsPhoneMode()) {
+        // Responsive Windows Phone 8.1 / Windows 10 Mobile Lumia Mode!
+        if (phone_view_ == PhoneView::Compose) {
+            DrawPhoneComposeScreen(pal, W, H);
+        } else if (phone_view_ == PhoneView::Reading && has_active_msg_) {
+            DrawPhoneReadingScreen(pal, W, H);
+        } else {
+            DrawPhoneListScreen(pal, W, H);
+        }
+        DrawPhoneTopChrome(pal, W);
+        DrawPhoneBottomAppBar(pal, W, H);
+        if (phone_drawer_anim_.value > 0.005f) {
+            DrawPhoneNavDrawer(pal, W, H);
+        }
+    } else {
+        DrawNavRail(pal, H);
+        DrawMessageList(pal, nav_width_, list_width_, H);
+        DrawReadingOrComposePane(pal, nav_width_ + list_width_ + 1.0f, std::max(100.0f, W - nav_width_ - list_width_ - 1.0f), H);
+        DrawTopChrome(pal, W);
 
-    // Subtle bottom "•••" Metro AppBar peek strip
-    peek_bar_rect_ = D2D1::RectF(W * 0.5f - 48.0f, H - 16.0f, W * 0.5f + 48.0f, H);
-    if (appbar_anim_.value < 0.05f && !flyout_open_) {
-        bool hover_peek = PtIn(peek_bar_rect_, mouse_x_, mouse_y_);
-        brush_->SetColor(hover_peek ? pal.accent : D2D1::ColorF(pal.text_muted.r, pal.text_muted.g, pal.text_muted.b, 0.35f));
-        rt_->FillRectangle(D2D1::RectF(W * 0.5f - 30.0f, H - 5.0f, W * 0.5f + 30.0f, H - 2.0f), brush_);
+        // Subtle bottom "•••" Metro AppBar peek strip
+        peek_bar_rect_ = D2D1::RectF(W * 0.5f - 48.0f, H - 16.0f, W * 0.5f + 48.0f, H);
+        if (appbar_anim_.value < 0.05f && !flyout_open_) {
+            bool hover_peek = PtIn(peek_bar_rect_, mouse_x_, mouse_y_);
+            brush_->SetColor(hover_peek ? pal.accent : D2D1::ColorF(pal.text_muted.r, pal.text_muted.g, pal.text_muted.b, 0.35f));
+            rt_->FillRectangle(D2D1::RectF(W * 0.5f - 30.0f, H - 5.0f, W * 0.5f + 30.0f, H - 2.0f), brush_);
+        }
+
+        if (appbar_anim_.value > 0.005f) {
+            DrawBottomAppBar(pal, W, H);
+        }
     }
 
-    if (appbar_anim_.value > 0.005f) {
-        DrawBottomAppBar(pal, W, H);
-    }
     if (flyout_anim_.value > 0.005f) {
         DrawSettingsFlyout(pal, W, H);
     }
@@ -1278,7 +1393,7 @@ void MetroApp::DrawReadingOrComposePane(const MetroPalette& pal, float rx, float
                 rt_->FillRectangle(compose_from_rect_, brush_);
             }
             std::wstring from_lbl = Utf8ToW(accounts_[static_cast<size_t>(compose_from_idx_ % static_cast<int>(accounts_.size()))].email.c_str());
-            if (accounts_.size() > 1) from_lbl += L"  (click to switch)";
+            if (accounts_.size() > 1) from_lbl += L"  (Click to switch)";
             brush_->SetColor(pal.text_primary);
             rt_->DrawTextW(from_lbl.c_str(), static_cast<UINT32>(from_lbl.size()), tf_sender_,
                 D2D1::RectF(compose_from_rect_.left + 2.0f, kTopChromeH + 66.0f, compose_from_rect_.right - 8.0f, kTopChromeH + 90.0f), brush_);
@@ -1473,6 +1588,7 @@ void MetroApp::DrawBottomAppBar(const MetroPalette& pal, float W, float H) {
     push_btn(kAppBarRead,  lx, seen ? MetroIconKind::MailClosed : MetroIconKind::MailOpen, seen ? L"Unread" : L"Read", has_active_msg_); lx += 84.0f;
     push_btn(kAppBarStar,  lx, starred ? MetroIconKind::StarFilled : MetroIconKind::StarOutline, starred ? L"Unflag" : L"Flag", has_active_msg_);
 
+    push_btn(kAppBarPhone,    W - 264.0f, MetroIconKind::Phone, L"Phone", true);
     push_btn(kAppBarTheme,    W - 180.0f, dark_mode_ ? MetroIconKind::Sun : MetroIconKind::Moon, dark_mode_ ? L"Light" : L"Dark", true);
     push_btn(kAppBarSettings, W - 96.0f,  MetroIconKind::Gear, L"Settings", true);
 
@@ -1507,13 +1623,14 @@ void MetroApp::DrawBottomAppBar(const MetroPalette& pal, float W, float H) {
 
 void MetroApp::DrawSettingsFlyout(const MetroPalette& pal, float W, float H) {
     float p = flyout_anim_.value;
+    float fw = std::min(W, kFlyoutW);
 
     // Subtle dim scrim over app behind flyout
     brush_->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.32f * p));
     rt_->FillRectangle(D2D1::RectF(0.0f, kTopChromeH, W, H), brush_);
 
-    float fx = W - kFlyoutW * p;
-    D2D1_RECT_F panel = D2D1::RectF(fx, kTopChromeH, fx + kFlyoutW, H);
+    float fx = W - fw * p;
+    D2D1_RECT_F panel = D2D1::RectF(fx, kTopChromeH, fx + fw, H);
 
     brush_->SetColor(pal.flyout_bg);
     rt_->FillRectangle(panel, brush_);
@@ -1522,7 +1639,7 @@ void MetroApp::DrawSettingsFlyout(const MetroPalette& pal, float W, float H) {
 
     // Iconic Windows 8 Settings Charm Header (Accent band + circular "←" back button + "Settings")
     brush_->SetColor(pal.accent);
-    rt_->FillRectangle(D2D1::RectF(fx, kTopChromeH, fx + kFlyoutW, kTopChromeH + 74.0f), brush_);
+    rt_->FillRectangle(D2D1::RectF(fx, kTopChromeH, fx + fw, kTopChromeH + 74.0f), brush_);
 
     flyout_back_rect_ = D2D1::RectF(fx + 22.0f, kTopChromeH + 21.0f, fx + 54.0f, kTopChromeH + 53.0f);
     float bcx = (flyout_back_rect_.left + flyout_back_rect_.right) * 0.5f;
@@ -1535,57 +1652,67 @@ void MetroApp::DrawSettingsFlyout(const MetroPalette& pal, float W, float H) {
     rt_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(bcx, bcy), 15.0f, 15.0f), brush_, 1.8f);
     DrawMetroIcon(d2d_factory_, rt_, brush_, MetroIconKind::BackArrow, bcx, bcy, 15.0f, 1.8f);
 
-    rt_->DrawTextW(L"Settings", 8, tf_reading_h_, D2D1::RectF(fx + 66.0f, kTopChromeH + 18.0f, fx + kFlyoutW - 16.0f, kTopChromeH + 60.0f), brush_);
+    rt_->DrawTextW(L"Settings", 8, tf_reading_h_, D2D1::RectF(fx + 66.0f, kTopChromeH + 18.0f, fx + fw - 16.0f, kTopChromeH + 60.0f), brush_);
 
     float y = kTopChromeH + 92.0f;
 
     // 1. Metro Accent Color Tiles
     brush_->SetColor(pal.text_primary);
-    rt_->DrawTextW(L"Accent Color", 12, tf_sender_b_, D2D1::RectF(fx + 26.0f, y, fx + kFlyoutW - 26.0f, y + 22.0f), brush_);
+    rt_->DrawTextW(L"Accent Color", 12, tf_sender_b_, D2D1::RectF(fx + 26.0f, y, fx + fw - 26.0f, y + 22.0f), brush_);
     y += 28.0f;
 
+    float tile_step = std::min(48.0f, (fw - 52.0f) / static_cast<float>(kAccentPresetCount));
+    float tile_sz = std::min(40.0f, tile_step - 6.0f);
     for (int i = 0; i < kAccentPresetCount; ++i) {
-        float tx = fx + 26.0f + static_cast<float>(i) * 48.0f;
-        flyout_accent_rects_[i] = D2D1::RectF(tx, y, tx + 40.0f, y + 40.0f);
+        float tx = fx + 26.0f + static_cast<float>(i) * tile_step;
+        flyout_accent_rects_[i] = D2D1::RectF(tx, y, tx + tile_sz, y + tile_sz);
         brush_->SetColor(HexColor(kAccentPresets[i].primary));
         rt_->FillRectangle(flyout_accent_rects_[i], brush_);
         if (i == accent_idx_) {
             brush_->SetColor(HexColor(0xFFFFFF));
-            rt_->DrawRectangle(D2D1::RectF(tx + 3.0f, y + 3.0f, tx + 37.0f, y + 37.0f), brush_, 2.0f);
-            DrawMetroIcon(d2d_factory_, rt_, brush_, MetroIconKind::Check, tx + 20.0f, y + 20.0f, 16.0f, 2.0f);
+            rt_->DrawRectangle(D2D1::RectF(tx + 3.0f, y + 3.0f, tx + tile_sz - 3.0f, y + tile_sz - 3.0f), brush_, 2.0f);
+            DrawMetroIcon(d2d_factory_, rt_, brush_, MetroIconKind::Check, tx + tile_sz * 0.5f, y + tile_sz * 0.5f, 16.0f, 2.0f);
         }
     }
     y += 58.0f;
 
-    // 2. Authentic Windows 8.1 Metro ToggleSwitch (50x19 outer frame, 2px stroke, 2px inner gap, 12x19 flush thumb)
+    // 2. Authentic Windows 8.1 Metro ToggleSwitch + Lumia Phone / Desktop Morph Button
     brush_->SetColor(pal.text_primary);
-    rt_->DrawTextW(L"Dark Theme", 10, tf_sender_b_, D2D1::RectF(fx + 26.0f, y, fx + kFlyoutW - 26.0f, y + 22.0f), brush_);
+    rt_->DrawTextW(L"Dark Theme", 10, tf_sender_b_, D2D1::RectF(fx + 26.0f, y, fx + fw - 26.0f, y + 22.0f), brush_);
     y += 28.0f;
 
     flyout_dark_rect_ = D2D1::RectF(fx + 26.0f, y, fx + 76.0f, y + 19.0f);
     float sw = dark_switch_anim_.value;
-    // Outer 2px border
     brush_->SetColor(dark_mode_ ? HexColor(0x767676) : HexColor(0xA6A6A6));
     rt_->DrawRectangle(D2D1::RectF(flyout_dark_rect_.left + 1.0f, flyout_dark_rect_.top + 1.0f,
                                    flyout_dark_rect_.right - 1.0f, flyout_dark_rect_.bottom - 1.0f), brush_, 2.0f);
-    // Inner fill bar inset 4px from outer edges (2px stroke + 2px crisp gap)
     D2D1_RECT_F inner_track = D2D1::RectF(flyout_dark_rect_.left + 4.0f, flyout_dark_rect_.top + 4.0f,
                                           flyout_dark_rect_.right - 4.0f, flyout_dark_rect_.bottom - 4.0f);
     brush_->SetColor(LerpColor(dark_mode_ ? HexColor(0x4A4A4A) : HexColor(0xB5B5B5), pal.accent, sw));
     rt_->FillRectangle(inner_track, brush_);
-    // Crisp flush 12x19 Metro thumb
     float thumb_x = flyout_dark_rect_.left + sw * 38.0f;
     brush_->SetColor(dark_mode_ ? HexColor(0xFFFFFF) : HexColor(0x1B1B1B));
     rt_->FillRectangle(D2D1::RectF(thumb_x, flyout_dark_rect_.top, thumb_x + 12.0f, flyout_dark_rect_.bottom), brush_);
 
     brush_->SetColor(pal.text_secondary);
     rt_->DrawTextW(dark_mode_ ? L"On" : L"Off", dark_mode_ ? 2 : 3, tf_sender_,
-        D2D1::RectF(fx + 90.0f, y - 1.0f, fx + 154.0f, y + 21.0f), brush_);
+        D2D1::RectF(fx + 88.0f, y - 1.0f, fx + 132.0f, y + 21.0f), brush_);
+
+    // Quick Lumia Phone <-> Desktop Window Morph button
+    flyout_phone_rect_ = D2D1::RectF(fx + fw - 156.0f, y - 5.0f, fx + fw - 26.0f, y + 25.0f);
+    bool hov_ph = PtIn(flyout_phone_rect_, mouse_x_, mouse_y_);
+    brush_->SetColor(hov_ph ? pal.accent_hover : pal.list_hover);
+    rt_->FillRectangle(flyout_phone_rect_, brush_);
+    brush_->SetColor(pal.accent);
+    rt_->DrawRectangle(flyout_phone_rect_, brush_, 1.5f);
+    brush_->SetColor(hov_ph ? HexColor(0xFFFFFF) : pal.text_primary);
+    const wchar_t* ph_lbl = IsPhoneMode() ? L"Desktop Mode" : L"Phone Mode";
+    rt_->DrawTextW(ph_lbl, static_cast<UINT32>(wcslen(ph_lbl)), tf_btn_center_, flyout_phone_rect_, brush_);
     y += 40.0f;
 
     // 3. Multi-Account Manager
     brush_->SetColor(pal.text_primary);
-    rt_->DrawTextW(L"Accounts", 8, tf_sender_b_, D2D1::RectF(fx + 26.0f, y, fx + kFlyoutW - 26.0f, y + 22.0f), brush_);
+    rt_->DrawTextW(L"Accounts", 8, tf_sender_b_, D2D1::RectF(fx + 26.0f, y, fx + fw - 26.0f, y + 22.0f), brush_);
     y += 28.0f;
 
     flyout_add_toggle_rect_ = D2D1::RectF(fx + 26.0f, y, fx + 158.0f, y + 32.0f);
@@ -1599,7 +1726,7 @@ void MetroApp::DrawSettingsFlyout(const MetroPalette& pal, float W, float H) {
     flyout_remove_rects_.clear();
     if (!flyout_add_mode_) {
         for (const auto& acc : accounts_) {
-            D2D1_RECT_F card = D2D1::RectF(fx + 26.0f, y, fx + kFlyoutW - 26.0f, y + 48.0f);
+            D2D1_RECT_F card = D2D1::RectF(fx + 26.0f, y, fx + fw - 26.0f, y + 48.0f);
             brush_->SetColor(pal.list_bg);
             rt_->FillRectangle(card, brush_);
             std::wstring em = Utf8ToW(acc.email.c_str());
@@ -1626,8 +1753,8 @@ void MetroApp::DrawSettingsFlyout(const MetroPalette& pal, float W, float H) {
             float ly = fy + static_cast<float>(i) * 52.0f;
             brush_->SetColor(pal.text_secondary);
             rt_->DrawTextW(labels[i], static_cast<UINT32>(wcslen(labels[i])), tf_caption_,
-                D2D1::RectF(fx + 26.0f, ly, fx + kFlyoutW - 26.0f, ly + 18.0f), brush_);
-            D2D1_RECT_F box = D2D1::RectF(fx + 26.0f, ly + 20.0f, fx + kFlyoutW - 26.0f, ly + 48.0f);
+                D2D1::RectF(fx + 26.0f, ly, fx + fw - 26.0f, ly + 18.0f), brush_);
+            D2D1_RECT_F box = D2D1::RectF(fx + 26.0f, ly + 20.0f, fx + fw - 26.0f, ly + 48.0f);
             brush_->SetColor(pal.input_bg);
             rt_->FillRectangle(box, brush_);
             brush_->SetColor(pal.input_border);
@@ -1635,7 +1762,7 @@ void MetroApp::DrawSettingsFlyout(const MetroPalette& pal, float W, float H) {
         }
 
         float py = fy + 216.0f;
-        flyout_proxy_rect_ = D2D1::RectF(fx + 26.0f, py, fx + kFlyoutW - 26.0f, py + 26.0f);
+        flyout_proxy_rect_ = D2D1::RectF(fx + 26.0f, py, fx + fw - 26.0f, py + 26.0f);
         brush_->SetColor(pal.text_primary);
         rt_->DrawRectangle(D2D1::RectF(fx + 26.0f, py + 4.0f, fx + 44.0f, py + 22.0f), brush_, 1.5f);
         if (flyout_direct_proxy_) {
@@ -1644,7 +1771,7 @@ void MetroApp::DrawSettingsFlyout(const MetroPalette& pal, float W, float H) {
         }
         brush_->SetColor(pal.text_primary);
         rt_->DrawTextW(L"Bypass system proxy (Direct)", 28, tf_caption_,
-            D2D1::RectF(fx + 52.0f, py + 4.0f, fx + kFlyoutW - 26.0f, py + 24.0f), brush_);
+            D2D1::RectF(fx + 52.0f, py + 4.0f, fx + fw - 26.0f, py + 24.0f), brush_);
 
         flyout_save_rect_ = D2D1::RectF(fx + 26.0f, py + 38.0f, fx + 178.0f, py + 72.0f);
         brush_->SetColor(PtIn(flyout_save_rect_, mouse_x_, mouse_y_) ? pal.accent_hover : pal.accent);
@@ -1656,12 +1783,12 @@ void MetroApp::DrawSettingsFlyout(const MetroPalette& pal, float W, float H) {
     // 4. Interface Era Switcher pinned at bottom of Settings Charm
     float ey = H - 72.0f;
     brush_->SetColor(pal.list_divider);
-    rt_->FillRectangle(D2D1::RectF(fx + 20.0f, ey - 8.0f, fx + kFlyoutW - 20.0f, ey - 7.0f), brush_);
+    rt_->FillRectangle(D2D1::RectF(fx + 20.0f, ey - 8.0f, fx + fw - 20.0f, ey - 7.0f), brush_);
     brush_->SetColor(pal.text_primary);
     rt_->DrawTextW(L"Interface Era (Restart & Remember)", 34, tf_caption_,
-        D2D1::RectF(fx + 26.0f, ey - 1.0f, fx + kFlyoutW - 26.0f, ey + 17.0f), brush_);
+        D2D1::RectF(fx + 26.0f, ey - 1.0f, fx + fw - 26.0f, ey + 17.0f), brush_);
     auto saved_era = BurnMail::Windows::LoadPreferredEra();
-    float ew = (kFlyoutW - 52.0f - 16.0f) / 5.0f;
+    float ew = (fw - 52.0f - 16.0f) / 5.0f;
     for (int i = 0; i < BurnMail::Windows::kUiEraCount; ++i) {
         auto era = static_cast<BurnMail::Windows::UiEra>(i);
         float ex = fx + 26.0f + static_cast<float>(i) * (ew + 4.0f);
@@ -1678,6 +1805,23 @@ void MetroApp::DrawSettingsFlyout(const MetroPalette& pal, float W, float H) {
 
 void MetroApp::DrawToast(const MetroPalette& pal, float W) {
     float p = toast_anim_.value;
+    if (IsPhoneMode()) {
+        // Authentic Windows Phone 8.1 / W10M full-width top Accent Notification Banner!
+        float th = 58.0f;
+        float ty = kTopChromeH - th * (1.0f - p);
+        rt_->PushAxisAlignedClip(D2D1::RectF(0.0f, kTopChromeH, W, kTopChromeH + th + 2.0f), D2D1_ANTIALIAS_MODE_ALIASED);
+        brush_->SetColor(pal.accent);
+        rt_->FillRectangle(D2D1::RectF(0.0f, ty, W, ty + th), brush_);
+        brush_->SetColor(HexColor(0xFFFFFF));
+        rt_->DrawTextW(toast_title_.c_str(), static_cast<UINT32>(toast_title_.size()), tf_sender_b_,
+            D2D1::RectF(16.0f, ty + 8.0f, W - 16.0f, ty + 28.0f), brush_);
+        brush_->SetColor(HexColor(0xFFFFFF, 0.88f));
+        rt_->DrawTextW(toast_body_.c_str(), static_cast<UINT32>(toast_body_.size()), tf_caption_,
+            D2D1::RectF(16.0f, ty + 30.0f, W - 16.0f, ty + th - 6.0f), brush_);
+        rt_->PopAxisAlignedClip();
+        return;
+    }
+
     float tw = 330.0f;
     float th = 68.0f;
     float tx = W - (tw + 16.0f) * p;
@@ -1693,9 +1837,809 @@ void MetroApp::DrawToast(const MetroPalette& pal, float W) {
         D2D1::RectF(tx + 14.0f, ty + 34.0f, tx + tw - 14.0f, ty + th - 8.0f), brush_);
 }
 
+// ============================================================================
+// Responsive Windows Phone 8.1 / Windows 10 Mobile Mode (client_w_ < 600 dip)
+// ============================================================================
+
+void MetroApp::SetPhoneView(PhoneView view, bool forward) {
+    phone_view_ = view;
+    phone_page_dir_ = forward ? 1.0f : -1.0f;
+    phone_page_anim_.Restart(0.0f, 1.0f, 0.32f);
+    SetPhoneAppBarExpanded(false);
+    if (view == PhoneView::List) {
+        compose_open_ = false;
+        OpenInlineReply(false);
+    }
+    LayoutNativeControls();
+    EnsureAnimTimer();
+}
+
+void MetroApp::SetPhoneDrawerOpen(bool open) {
+    phone_drawer_open_ = open;
+    if (open) SetPhoneAppBarExpanded(false);
+    phone_drawer_anim_.AnimateTo(open ? 1.0f : 0.0f, 0.28f);
+    LayoutNativeControls();
+    EnsureAnimTimer();
+}
+
+void MetroApp::SetPhoneAppBarExpanded(bool expanded) {
+    phone_appbar_expanded_ = expanded;
+    phone_appbar_anim_.AnimateTo(expanded ? 1.0f : 0.0f, 0.24f);
+    LayoutNativeControls();
+    EnsureAnimTimer();
+}
+
+void MetroApp::TogglePhoneWindowSize() {
+    if (!hwnd_) return;
+    if (IsZoomed(hwnd_)) ShowWindow(hwnd_, SW_RESTORE);
+    if (IsPhoneMode()) {
+        int tw = static_cast<int>(std::round(std::max(960.0f, saved_desktop_w_) * dpi_scale_));
+        int th = static_cast<int>(std::round(std::max(680.0f, saved_desktop_h_) * dpi_scale_));
+        SetWindowPos(hwnd_, nullptr, 0, 0, tw, th, SWP_NOMOVE | SWP_NOZORDER);
+    } else {
+        saved_desktop_w_ = client_w_;
+        saved_desktop_h_ = client_h_;
+        int pw = static_cast<int>(std::round(412.0f * dpi_scale_));
+        int ph = static_cast<int>(std::round(760.0f * dpi_scale_));
+        SetWindowPos(hwnd_, nullptr, 0, 0, pw, ph, SWP_NOMOVE | SWP_NOZORDER);
+    }
+}
+
+void MetroApp::DrawPhoneTopChrome(const MetroPalette& pal, float W) {
+    brush_->SetColor(pal.reading_bg);
+    rt_->FillRectangle(D2D1::RectF(0.0f, 0.0f, W, kTopChromeH), brush_);
+
+    // Top-left Back arrow inside Reading/Compose sub-screens
+    float title_x = 16.0f;
+    if (phone_view_ != PhoneView::List && !phone_drawer_open_ && !flyout_open_) {
+        phone_back_rect_ = D2D1::RectF(4.0f, 2.0f, 38.0f, kTopChromeH - 2.0f);
+        bool hov_bk = PtIn(phone_back_rect_, mouse_x_, mouse_y_);
+        if (hov_bk) {
+            brush_->SetColor(pal.list_hover);
+            rt_->FillRectangle(phone_back_rect_, brush_);
+        }
+        brush_->SetColor(hov_bk ? pal.accent : pal.text_primary);
+        DrawMetroIcon(d2d_factory_, rt_, brush_, MetroIconKind::BackArrow, 21.0f, kTopChromeH * 0.5f, 14.0f, 1.8f);
+        title_x = 44.0f;
+    } else {
+        phone_back_rect_ = {};
+    }
+
+    // Clean BurnMail header + status
+    std::wstring hdr = L"BurnMail  ·  " + status_text_;
+    brush_->SetColor(pal.accent);
+    rt_->DrawTextW(hdr.c_str(), static_cast<UINT32>(hdr.size()), tf_wp_app_hdr_,
+        D2D1::RectF(title_x, 8.5f, W - 142.0f, kTopChromeH), brush_);
+
+    // Sharp Windows caption buttons
+    float bw = 46.0f;
+    cap_close_rect_ = D2D1::RectF(W - bw, 0.0f, W, kTopChromeH);
+    cap_max_rect_   = D2D1::RectF(W - bw * 2.0f, 0.0f, W - bw, kTopChromeH);
+    cap_min_rect_   = D2D1::RectF(W - bw * 3.0f, 0.0f, W - bw * 2.0f, kTopChromeH);
+
+    if (hover_cap_btn_ == 0) { brush_->SetColor(pal.list_hover); rt_->FillRectangle(cap_min_rect_, brush_); }
+    {
+        float cx = (cap_min_rect_.left + cap_min_rect_.right) * 0.5f, cy = kTopChromeH * 0.5f;
+        brush_->SetColor(pal.text_primary);
+        rt_->DrawLine(D2D1::Point2F(cx - 5.0f, cy), D2D1::Point2F(cx + 5.0f, cy), brush_, 1.2f);
+    }
+    if (hover_cap_btn_ == 1) { brush_->SetColor(pal.list_hover); rt_->FillRectangle(cap_max_rect_, brush_); }
+    {
+        float cx = (cap_max_rect_.left + cap_max_rect_.right) * 0.5f, cy = kTopChromeH * 0.5f;
+        brush_->SetColor(pal.text_primary);
+        rt_->DrawRectangle(D2D1::RectF(cx - 5.0f, cy - 5.0f, cx + 5.0f, cy + 5.0f), brush_, 1.1f);
+    }
+    if (hover_cap_btn_ == 2) { brush_->SetColor(HexColor(0xE81123)); rt_->FillRectangle(cap_close_rect_, brush_); }
+    {
+        float cx = (cap_close_rect_.left + cap_close_rect_.right) * 0.5f, cy = kTopChromeH * 0.5f;
+        brush_->SetColor(hover_cap_btn_ == 2 ? HexColor(0xFFFFFF) : pal.text_primary);
+        rt_->DrawLine(D2D1::Point2F(cx - 5.0f, cy - 5.0f), D2D1::Point2F(cx + 5.0f, cy + 5.0f), brush_, 1.25f);
+        rt_->DrawLine(D2D1::Point2F(cx + 5.0f, cy - 5.0f), D2D1::Point2F(cx - 5.0f, cy + 5.0f), brush_, 1.25f);
+    }
+}
+
+void MetroApp::DrawPhoneListScreen(const MetroPalette& pal, float W, float H) {
+    float content_bot = H - kPhoneAppBarH;
+    float slide_x = (1.0f - phone_page_anim_.value) * (-36.0f * phone_page_dir_);
+    float page_a = phone_page_anim_.value;
+
+    brush_->SetColor(pal.reading_bg);
+    rt_->FillRectangle(D2D1::RectF(0.0f, kTopChromeH, W, content_bot), brush_);
+
+    if (syncing_) {
+        DrawMetroSyncDots(pal, 12.0f, kTopChromeH + 2.0f, W - 24.0f);
+    }
+
+    // 1. Folder Eyebrow ("All Inboxes ▾") — taps open Windows 10 Mobile Folders Drawer
+    std::wstring folder_hdr = active_nav_.label + L"  ▾";
+    phone_folder_hdr_rect_ = D2D1::RectF(16.0f, kTopChromeH + 8.0f, W - 16.0f, kTopChromeH + 30.0f);
+    bool hov_fh = PtIn(phone_folder_hdr_rect_, mouse_x_, mouse_y_);
+    brush_->SetColor(hov_fh ? pal.accent_hover : pal.text_secondary);
+    rt_->DrawTextW(folder_hdr.c_str(), static_cast<UINT32>(folder_hdr.size()), tf_wp_app_hdr_,
+        D2D1::RectF(18.0f + slide_x * 0.4f, kTopChromeH + 10.0f, W - 16.0f, kTopChromeH + 28.0f), brush_);
+
+    // 2. Windows Phone Giant Horizontal Pivot ("All   Unread   Flagged")
+    //    Header glides with WP8.1 parallax (0.55x of content slide)!
+    float pivot_hdr_dx = (1.0f - phone_pivot_anim_.value) * (28.0f * phone_pivot_dir_);
+    const wchar_t* wp_pivots[3] = { L"All", L"Unread", L"Flagged" };
+    const float wp_widths[3]    = { 64.0f, 144.0f, 156.0f };
+    float px = 16.0f + slide_x * 0.6f + pivot_hdr_dx;
+    float py = kTopChromeH + 26.0f;
+
+    rt_->PushAxisAlignedClip(D2D1::RectF(0.0f, py, W, py + 56.0f), D2D1_ANTIALIAS_MODE_ALIASED);
+    for (int i = 0; i < 3; ++i) {
+        filter_rects_[i] = D2D1::RectF(px, py, px + wp_widths[i], py + 52.0f);
+        bool active = (static_cast<int>(filter_) == i);
+        bool hov    = PtIn(filter_rects_[i], mouse_x_, mouse_y_);
+        float ta = active ? 1.0f : (hov ? 0.62f : 0.30f);
+        brush_->SetColor(D2D1::ColorF(pal.text_primary.r, pal.text_primary.g, pal.text_primary.b, ta * page_a));
+        rt_->DrawTextW(wp_pivots[i], static_cast<UINT32>(wcslen(wp_pivots[i])), tf_wp_pivot_, filter_rects_[i], brush_);
+        px += wp_widths[i] + 14.0f;
+    }
+    rt_->PopAxisAlignedClip();
+
+    // Optional clean WP Search Box when Search toggled
+    float items_top = kTopChromeH + 88.0f;
+    if (phone_search_open_) {
+        D2D1_RECT_F sbox = D2D1::RectF(18.0f, kTopChromeH + 88.0f, W - 18.0f, kTopChromeH + 120.0f);
+        brush_->SetColor(pal.input_bg);
+        rt_->FillRectangle(sbox, brush_);
+        brush_->SetColor(GetFocus() == edit_search_ ? pal.accent : pal.input_border);
+        rt_->DrawRectangle(sbox, brush_, 2.0f);
+        items_top = kTopChromeH + 130.0f;
+    }
+
+    // 3. Full-width Lumia Message List with WP8.1 Pivot Horizontal Glide + Staggered Enter
+    rt_->PushAxisAlignedClip(D2D1::RectF(0.0f, items_top, W, content_bot), D2D1_ANTIALIAS_MODE_ALIASED);
+
+    if (messages_.empty()) {
+        brush_->SetColor(pal.text_muted);
+        const wchar_t* empty_txt = accounts_.empty() ? L"No accounts yet — tap •••" : L"No messages in this folder";
+        rt_->DrawTextW(empty_txt, static_cast<UINT32>(wcslen(empty_txt)), tf_section_,
+            D2D1::RectF(18.0f, items_top + 40.0f, W - 18.0f, items_top + 92.0f), brush_);
+    }
+
+    float base_t = list_enter_anim_.elapsed / std::max(0.01f, list_enter_anim_.duration);
+    float pivot_dx = (1.0f - phone_pivot_anim_.value) * (64.0f * phone_pivot_dir_);
+    bool show_badge = active_nav_.is_unified && accounts_.size() > 1;
+
+    for (size_t i = 0; i < messages_.size(); ++i) {
+        float y = items_top + static_cast<float>(i) * kMsgRowH - list_scroll_.pos;
+        if (y + kMsgRowH < items_top || y > content_bot) continue;
+
+        float stagger = std::min(static_cast<float>(i), 8.0f) * 0.045f;
+        float item_p = EaseMetroOut(std::clamp((base_t - stagger) / std::max(0.15f, 1.0f - stagger), 0.0f, 1.0f));
+        float dx = slide_x + pivot_dx + (1.0f - item_p) * 44.0f;
+
+        const auto& m = messages_[i];
+        bool unread  = (m.flags & BM_FLAG_SEEN) == 0;
+        bool starred = (m.flags & BM_FLAG_FLAGGED) != 0;
+        bool hov     = (static_cast<int>(i) == hover_msg_idx_);
+        bool pressed = (pressed_kind_ == 2 && pressed_idx_ == static_cast<int>(i));
+
+        D2D1_RECT_F row_r = D2D1::RectF(dx, y, W + dx, y + kMsgRowH);
+
+        D2D1::Matrix3x2F old_xf;
+        rt_->GetTransform(&old_xf);
+        if (pressed) {
+            float s = press_scale_anim_.value;
+            rt_->SetTransform(D2D1::Matrix3x2F::Scale(s, s, D2D1::Point2F(W * 0.5f, y + kMsgRowH * 0.5f)));
+        }
+
+        if (hov) {
+            brush_->SetColor(pal.list_hover);
+            rt_->FillRectangle(row_r, brush_);
+        }
+
+        // Lumia bold 4px left accent unread strip
+        if (unread) {
+            brush_->SetColor(D2D1::ColorF(pal.accent.r, pal.accent.g, pal.accent.b, item_p * page_a));
+            rt_->FillRectangle(D2D1::RectF(row_r.left, row_r.top + 8.0f, row_r.left + 4.0f, row_r.bottom - 8.0f), brush_);
+        }
+
+        std::wstring sender = Utf8ToW(m.from_name.empty() ? m.from_email.c_str() : m.from_name.c_str());
+        std::wstring date_s = FormatDateShort(m.date_ms);
+        std::wstring subj   = Utf8ToW(m.subject.c_str());
+        std::wstring snip   = Utf8ToW(m.snippet.c_str());
+
+        brush_->SetColor(D2D1::ColorF(pal.text_primary.r, pal.text_primary.g, pal.text_primary.b, item_p * page_a));
+        rt_->DrawTextW(sender.c_str(), static_cast<UINT32>(sender.size()), unread ? tf_sender_b_ : tf_sender_,
+            D2D1::RectF(row_r.left + 16.0f, row_r.top + 10.0f, row_r.right - 102.0f, row_r.top + 30.0f), brush_);
+
+        if (starred) {
+            brush_->SetColor(D2D1::ColorF(pal.accent.r, pal.accent.g, pal.accent.b, item_p * page_a));
+            DrawMetroIcon(d2d_factory_, rt_, brush_, MetroIconKind::StarFilled, row_r.right - 92.0f, row_r.top + 19.0f, 11.0f);
+        }
+
+        brush_->SetColor(D2D1::ColorF(unread ? pal.accent.r : pal.text_muted.r,
+                                      unread ? pal.accent.g : pal.text_muted.g,
+                                      unread ? pal.accent.b : pal.text_muted.b, item_p * page_a));
+        rt_->DrawTextW(date_s.c_str(), static_cast<UINT32>(date_s.size()), tf_caption_,
+            D2D1::RectF(row_r.right - 82.0f, row_r.top + 12.0f, row_r.right - 14.0f, row_r.top + 28.0f), brush_);
+
+        brush_->SetColor(unread
+            ? D2D1::ColorF(pal.accent.r, pal.accent.g, pal.accent.b, item_p * page_a)
+            : D2D1::ColorF(pal.text_primary.r, pal.text_primary.g, pal.text_primary.b, item_p * page_a * 0.9f));
+        rt_->DrawTextW(subj.c_str(), static_cast<UINT32>(subj.size()), unread ? tf_sender_b_ : tf_subject_,
+            D2D1::RectF(row_r.left + 16.0f, row_r.top + 32.0f, row_r.right - 14.0f, row_r.top + 52.0f), brush_);
+
+        brush_->SetColor(D2D1::ColorF(pal.text_muted.r, pal.text_muted.g, pal.text_muted.b, item_p * page_a));
+        rt_->DrawTextW(snip.c_str(), static_cast<UINT32>(snip.size()), tf_snippet_,
+            D2D1::RectF(row_r.left + 16.0f, row_r.top + 54.0f, row_r.right - 14.0f, row_r.top + 72.0f), brush_);
+
+        if (show_badge) {
+            std::wstring b = Utf8ToW(EmailForAccountId(m.account_id).c_str());
+            brush_->SetColor(D2D1::ColorF(pal.accent.r, pal.accent.g, pal.accent.b, item_p * page_a * 0.72f));
+            rt_->DrawTextW(b.c_str(), static_cast<UINT32>(b.size()), tf_caption_,
+                D2D1::RectF(row_r.left + 16.0f, row_r.top + 70.0f, row_r.right - 14.0f, row_r.top + 86.0f), brush_);
+        }
+
+        brush_->SetColor(pal.list_divider);
+        rt_->FillRectangle(D2D1::RectF(row_r.left + 16.0f, row_r.bottom - 1.0f, row_r.right - 16.0f, row_r.bottom), brush_);
+        rt_->SetTransform(old_xf);
+    }
+
+    float total_h = static_cast<float>(messages_.size()) * kMsgRowH + 24.0f;
+    list_scroll_.Clamp(std::max(0.0f, total_h - (content_bot - items_top)));
+    rt_->PopAxisAlignedClip();
+}
+
+void MetroApp::DrawPhoneReadingScreen(const MetroPalette& pal, float W, float H) {
+    float content_bot = H - kPhoneAppBarH;
+    float dx = (1.0f - phone_page_anim_.value) * (48.0f * phone_page_dir_);
+    float a  = phone_page_anim_.value;
+
+    brush_->SetColor(pal.reading_bg);
+    rt_->FillRectangle(D2D1::RectF(0.0f, kTopChromeH, W, content_bot), brush_);
+
+    float cx = 16.0f + dx;
+    float cw = std::max(180.0f, W - 32.0f);
+    float y  = kTopChromeH + 10.0f;
+
+    // Giant Lumia Segoe UI Light subject
+    std::wstring subj = Utf8ToW(active_msg_.subject.c_str());
+    brush_->SetColor(D2D1::ColorF(pal.text_primary.r, pal.text_primary.g, pal.text_primary.b, a));
+    rt_->DrawTextW(subj.c_str(), static_cast<UINT32>(subj.size()), tf_reading_h_,
+        D2D1::RectF(cx, y, cx + cw, y + 66.0f), brush_);
+    y += 52.0f;
+
+    // Square Metro Accent Avatar + Sender + Timestamp
+    brush_->SetColor(D2D1::ColorF(pal.accent.r, pal.accent.g, pal.accent.b, a));
+    D2D1_RECT_F av = D2D1::RectF(cx, y, cx + 38.0f, y + 38.0f);
+    rt_->FillRectangle(av, brush_);
+    std::wstring init = InitialsFor(active_msg_.from_name.empty() ? active_msg_.from_email : active_msg_.from_name);
+    brush_->SetColor(HexColor(0xFFFFFF, a));
+    rt_->DrawTextW(init.c_str(), static_cast<UINT32>(init.size()), tf_avatar_, av, brush_);
+
+    std::wstring fname = Utf8ToW(active_msg_.from_name.empty() ? active_msg_.from_email.c_str() : active_msg_.from_name.c_str());
+    std::wstring fmail = Utf8ToW(active_msg_.from_email.c_str());
+    std::wstring dstr  = FormatDateShort(active_msg_.date_ms);
+
+    brush_->SetColor(D2D1::ColorF(pal.text_primary.r, pal.text_primary.g, pal.text_primary.b, a));
+    rt_->DrawTextW(fname.c_str(), static_cast<UINT32>(fname.size()), tf_sender_b_,
+        D2D1::RectF(cx + 48.0f, y + 1.0f, cx + cw - 80.0f, y + 21.0f), brush_);
+    brush_->SetColor(D2D1::ColorF(pal.text_muted.r, pal.text_muted.g, pal.text_muted.b, a));
+    rt_->DrawTextW(fmail.c_str(), static_cast<UINT32>(fmail.size()), tf_caption_,
+        D2D1::RectF(cx + 48.0f, y + 21.0f, cx + cw - 80.0f, y + 38.0f), brush_);
+    rt_->DrawTextW(dstr.c_str(), static_cast<UINT32>(dstr.size()), tf_caption_,
+        D2D1::RectF(cx + cw - 78.0f, y + 4.0f, cx + cw, y + 22.0f), brush_);
+    y += 48.0f;
+
+    // Collapsible Inline Quick Reply card
+    if (inline_reply_anim_.value > 0.01f) {
+        float rh = 136.0f * inline_reply_anim_.value;
+        D2D1_RECT_F card = D2D1::RectF(cx, y, cx + cw, y + rh);
+        brush_->SetColor(pal.list_bg);
+        rt_->FillRectangle(card, brush_);
+        brush_->SetColor(pal.accent);
+        rt_->DrawRectangle(card, brush_, 2.0f);
+        if (inline_reply_anim_.value > 0.5f) {
+            brush_->SetColor(pal.text_primary);
+            rt_->DrawTextW(L"Quick reply (Markdown)", 22, tf_caption_,
+                D2D1::RectF(card.left + 8.0f, card.top + 8.0f, card.right - 140.0f, card.top + 26.0f), brush_);
+            inline_send_rect_    = D2D1::RectF(card.right - 134.0f, card.top + 5.0f, card.right - 72.0f, card.top + 29.0f);
+            inline_discard_rect_ = D2D1::RectF(card.right - 66.0f,  card.top + 5.0f, card.right - 6.0f,  card.top + 29.0f);
+            brush_->SetColor(PtIn(inline_send_rect_, mouse_x_, mouse_y_) ? pal.accent_hover : pal.accent);
+            rt_->FillRectangle(inline_send_rect_, brush_);
+            brush_->SetColor(HexColor(0xFFFFFF));
+            rt_->DrawTextW(L"Send", 4, tf_btn_center_, inline_send_rect_, brush_);
+            brush_->SetColor(PtIn(inline_discard_rect_, mouse_x_, mouse_y_) ? pal.list_hover : pal.reading_bg);
+            rt_->FillRectangle(inline_discard_rect_, brush_);
+            brush_->SetColor(pal.text_primary);
+            rt_->DrawTextW(L"Discard", 7, tf_btn_center_, inline_discard_rect_, brush_);
+        }
+        y += rh + 10.0f;
+    }
+
+    // Full-width Direct2D litehtml reading surface
+    html_area_rect_ = D2D1::RectF(cx, y, cx + cw, content_bot - 10.0f);
+    brush_->SetColor(D2D1::ColorF(pal.paper_bg.r, pal.paper_bg.g, pal.paper_bg.b, a));
+    rt_->FillRectangle(html_area_rect_, brush_);
+    brush_->SetColor(pal.list_divider);
+    rt_->DrawRectangle(html_area_rect_, brush_, 1.0f);
+
+    html_canvas_.Draw(
+        rt_, brush_,
+        html_area_rect_.left + 12.0f, html_area_rect_.top + 10.0f,
+        html_area_rect_.left + 1.0f,  html_area_rect_.top + 1.0f,
+        html_area_rect_.right - 1.0f, html_area_rect_.bottom - 1.0f,
+        reading_scroll_.pos, a
+    );
+    reading_scroll_.Clamp(std::max(0.0f, html_canvas_.ContentHeight() - (html_area_rect_.bottom - html_area_rect_.top) + 28.0f));
+}
+
+void MetroApp::DrawPhoneComposeScreen(const MetroPalette& pal, float W, float H) {
+    float content_bot = H - kPhoneAppBarH;
+    float dx = (1.0f - phone_page_anim_.value) * (42.0f * phone_page_dir_);
+    float a  = phone_page_anim_.value;
+
+    brush_->SetColor(pal.reading_bg);
+    rt_->FillRectangle(D2D1::RectF(0.0f, kTopChromeH, W, content_bot), brush_);
+
+    // Giant WP compose header + mode badge
+    brush_->SetColor(D2D1::ColorF(pal.text_primary.r, pal.text_primary.g, pal.text_primary.b, a));
+    rt_->DrawTextW(L"New Mail", 8, tf_page_title_, D2D1::RectF(16.0f + dx, kTopChromeH + 4.0f, W - 120.0f, kTopChromeH + 42.0f), brush_);
+
+    std::wstring badge = compose_preview_ ? L"Preview" : (compose_markdown_ ? L"Markdown / Typst" : L"Plain Text");
+    brush_->SetColor(pal.accent);
+    rt_->DrawTextW(badge.c_str(), static_cast<UINT32>(badge.size()), tf_wp_app_hdr_,
+        D2D1::RectF(W - 110.0f, kTopChromeH + 18.0f, W - 16.0f, kTopChromeH + 36.0f), brush_);
+
+    // From row (tap to switch account)
+    brush_->SetColor(pal.text_muted);
+    rt_->DrawTextW(L"From", 4, tf_caption_, D2D1::RectF(18.0f, kTopChromeH + 48.0f, 58.0f, kTopChromeH + 68.0f), brush_);
+    if (!accounts_.empty()) {
+        compose_from_rect_ = D2D1::RectF(62.0f, kTopChromeH + 44.0f, W - 18.0f, kTopChromeH + 70.0f);
+        if (PtIn(compose_from_rect_, mouse_x_, mouse_y_) && accounts_.size() > 1) {
+            brush_->SetColor(pal.list_hover);
+            rt_->FillRectangle(compose_from_rect_, brush_);
+        }
+        std::wstring fl = Utf8ToW(accounts_[static_cast<size_t>(compose_from_idx_ % static_cast<int>(accounts_.size()))].email.c_str());
+        brush_->SetColor(pal.text_primary);
+        rt_->DrawTextW(fl.c_str(), static_cast<UINT32>(fl.size()), tf_caption_,
+            D2D1::RectF(64.0f, kTopChromeH + 48.0f, W - 20.0f, kTopChromeH + 68.0f), brush_);
+    }
+    brush_->SetColor(pal.list_divider);
+    rt_->FillRectangle(D2D1::RectF(18.0f, kTopChromeH + 72.0f, W - 18.0f, kTopChromeH + 73.0f), brush_);
+
+    brush_->SetColor(pal.text_muted);
+    rt_->DrawTextW(L"To", 2, tf_caption_, D2D1::RectF(18.0f, kTopChromeH + 84.0f, 58.0f, kTopChromeH + 104.0f), brush_);
+    brush_->SetColor(pal.list_divider);
+    rt_->FillRectangle(D2D1::RectF(18.0f, kTopChromeH + 108.0f, W - 18.0f, kTopChromeH + 109.0f), brush_);
+    rt_->FillRectangle(D2D1::RectF(18.0f, kTopChromeH + 148.0f, W - 18.0f, kTopChromeH + 149.0f), brush_);
+
+    if (compose_preview_) {
+        D2D1_RECT_F pbox = D2D1::RectF(18.0f, kTopChromeH + 158.0f, W - 18.0f, content_bot - 10.0f);
+        brush_->SetColor(pal.paper_bg);
+        rt_->FillRectangle(pbox, brush_);
+        brush_->SetColor(pal.list_divider);
+        rt_->DrawRectangle(pbox, brush_, 1.0f);
+        preview_canvas_.Draw(rt_, brush_, pbox.left + 12.0f, pbox.top + 10.0f,
+            pbox.left + 2.0f, pbox.top + 2.0f, pbox.right - 2.0f, pbox.bottom - 2.0f,
+            reading_scroll_.pos, a);
+        reading_scroll_.Clamp(std::max(0.0f, preview_canvas_.ContentHeight() - (pbox.bottom - pbox.top) + 28.0f));
+    }
+}
+
+void MetroApp::DrawPhoneBottomAppBar(const MetroPalette& pal, float W, float H) {
+    float exp = phone_appbar_anim_.value;
+    float bar_h = kPhoneAppBarH + (kPhoneAppBarOpenH - kPhoneAppBarH) * exp;
+    float top = H - bar_h;
+
+    if (exp > 0.02f) {
+        brush_->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.28f * exp));
+        rt_->FillRectangle(D2D1::RectF(0.0f, kTopChromeH, W, top), brush_);
+    }
+
+    // Authentic Windows Phone 8.1 dark/accent bottom command bar!
+    brush_->SetColor(pal.appbar_bg);
+    rt_->FillRectangle(D2D1::RectF(0.0f, top, W, H), brush_);
+    brush_->SetColor(pal.accent);
+    rt_->FillRectangle(D2D1::RectF(0.0f, top, W, top + 2.0f), brush_);
+
+    phone_appbar_buttons_.clear();
+    bool seen    = has_active_msg_ && (active_msg_.flags & BM_FLAG_SEEN) != 0;
+    bool starred = has_active_msg_ && (active_msg_.flags & BM_FLAG_FLAGGED) != 0;
+
+    struct WpBtnSpec { int id; MetroIconKind icon; const wchar_t* label; bool en; };
+    WpBtnSpec specs[4]{};
+    if (phone_view_ == PhoneView::Compose) {
+        specs[0] = { kWpActSend,    MetroIconKind::Check,    L"Send",     !sending_ && !accounts_.empty() };
+        specs[1] = { kWpActDiscard, MetroIconKind::Close,    L"Discard",  true };
+        specs[2] = { kWpActFormat,  MetroIconKind::MailOpen, compose_markdown_ ? L"Markdown" : L"Plain", true };
+        specs[3] = { kWpActPreview, MetroIconKind::Eye,      compose_preview_ ? L"Write" : L"Preview", true };
+    } else if (phone_view_ == PhoneView::Reading && has_active_msg_) {
+        specs[0] = { kWpActBack,  MetroIconKind::BackArrow, L"Back",   true };
+        specs[1] = { kWpActReply, MetroIconKind::Reply,     L"Reply",  true };
+        specs[2] = { kWpActRead,  seen ? MetroIconKind::MailClosed : MetroIconKind::MailOpen, seen ? L"Unread" : L"Read", true };
+        specs[3] = { kWpActStar,  starred ? MetroIconKind::StarFilled : MetroIconKind::StarOutline, starred ? L"Unflag" : L"Flag", true };
+    } else {
+        specs[0] = { kWpActNew,     MetroIconKind::Plus,      L"New",     true };
+        specs[1] = { kWpActSync,    MetroIconKind::Sync,      L"Sync",    true };
+        specs[2] = { kWpActSearch,  MetroIconKind::Search,    L"Search",  true };
+        specs[3] = { kWpActFolders, MetroIconKind::Hamburger, L"Folders", true };
+    }
+
+    // Center the 4 classic WP8.1 circular outline icons nicely, leaving room on the right for "•••"
+    float usable_w = W - 46.0f;
+    float spacing = std::min(74.0f, usable_w / 4.0f);
+    float total_w = spacing * 4.0f;
+    float start_x = std::max(8.0f, (usable_w - total_w) * 0.5f);
+
+    for (int i = 0; i < 4; ++i) {
+        float bx = start_x + static_cast<float>(i) * spacing;
+        D2D1_RECT_F r = D2D1::RectF(bx, top + 6.0f, bx + spacing, top + 52.0f + exp * 16.0f);
+        phone_appbar_buttons_.push_back({ specs[i].id, r, specs[i].icon, specs[i].label, specs[i].en });
+
+        float cx = bx + spacing * 0.5f;
+        float cy = top + 28.0f;
+        bool hov = (hover_phone_btn_id_ == specs[i].id && specs[i].en);
+        float a = specs[i].en ? 1.0f : 0.35f;
+
+        if (hov) {
+            brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.18f));
+            rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 18.0f, 18.0f), brush_);
+        }
+        // Classic 34px Windows Phone circular ring + centered vector glyph!
+        brush_->SetColor(D2D1::ColorF(pal.appbar_fg.r, pal.appbar_fg.g, pal.appbar_fg.b, a));
+        rt_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 16.5f, 16.5f), brush_, 1.7f);
+        DrawMetroIcon(d2d_factory_, rt_, brush_, specs[i].icon, cx, cy, 15.0f, 1.7f);
+
+        if (exp > 0.15f) {
+            brush_->SetColor(D2D1::ColorF(pal.appbar_fg.r, pal.appbar_fg.g, pal.appbar_fg.b, a * exp));
+            rt_->DrawTextW(specs[i].label, static_cast<UINT32>(wcslen(specs[i].label)), tf_appbar_lbl_,
+                D2D1::RectF(bx, top + 49.0f, bx + spacing, top + 66.0f), brush_);
+        }
+    }
+
+    // Far-right classic WP8.1 "•••" AppBar expand trigger
+    phone_ellipsis_rect_ = D2D1::RectF(W - 44.0f, top + 2.0f, W - 4.0f, top + 50.0f);
+    if (PtIn(phone_ellipsis_rect_, mouse_x_, mouse_y_)) {
+        brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f));
+        rt_->FillRectangle(phone_ellipsis_rect_, brush_);
+    }
+    brush_->SetColor(pal.appbar_fg);
+    DrawMetroIcon(d2d_factory_, rt_, brush_, MetroIconKind::Ellipsis, W - 24.0f, top + 24.0f, 16.0f);
+
+    // Expanded WP8.1 lowercase AppBar drawer menu items
+    phone_menu_items_.clear();
+    if (exp > 0.25f) {
+        float my = top + 76.0f;
+        struct WpMenu { int id; const wchar_t* text; };
+        WpMenu menus[3] = {
+            { kWpMenuTheme,    dark_mode_ ? L"Switch to Light Theme" : L"Switch to Dark Theme" },
+            { kWpMenuSettings, L"Settings & Accounts" },
+            { kWpMenuDesktop,  L"Switch to Desktop Layout" }
+        };
+        for (int i = 0; i < 3; ++i) {
+            D2D1_RECT_F mr = D2D1::RectF(0.0f, my, W, my + 40.0f);
+            phone_menu_items_.push_back({ menus[i].id, mr, MetroIconKind::None, menus[i].text, true });
+            bool hov = (hover_phone_btn_id_ == menus[i].id);
+            if (hov) {
+                brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f));
+                rt_->FillRectangle(mr, brush_);
+            }
+            brush_->SetColor(D2D1::ColorF(pal.appbar_fg.r, pal.appbar_fg.g, pal.appbar_fg.b, exp));
+            rt_->DrawTextW(menus[i].text, static_cast<UINT32>(wcslen(menus[i].text)), tf_wp_menu_,
+                D2D1::RectF(20.0f, my + 8.0f, W - 20.0f, my + 38.0f), brush_);
+            my += 40.0f;
+        }
+    }
+}
+
+void MetroApp::DrawPhoneNavDrawer(const MetroPalette& pal, float W, float H) {
+    float p = phone_drawer_anim_.value;
+    float dw = std::min(280.0f, W - 52.0f);
+    float dx = -dw * (1.0f - p);
+
+    // Dim scrim
+    brush_->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.42f * p));
+    rt_->FillRectangle(D2D1::RectF(0.0f, kTopChromeH, W, H), brush_);
+
+    rt_->PushAxisAlignedClip(D2D1::RectF(0.0f, kTopChromeH, std::max(0.0f, dx + dw), H), D2D1_ANTIALIAS_MODE_ALIASED);
+    brush_->SetColor(pal.nav_bg);
+    rt_->FillRectangle(D2D1::RectF(dx, kTopChromeH, dx + dw, H), brush_);
+
+    // Header
+    brush_->SetColor(pal.nav_text);
+    rt_->DrawTextW(L"BurnMail", 8, tf_page_title_, D2D1::RectF(dx + 18.0f, kTopChromeH + 10.0f, dx + dw - 16.0f, kTopChromeH + 54.0f), brush_);
+
+    float list_top = kTopChromeH + 64.0f;
+    float list_bot = H - 56.0f;
+    float y = list_top - nav_scroll_.pos;
+
+    rt_->PushAxisAlignedClip(D2D1::RectF(dx, list_top, dx + dw, list_bot), D2D1_ANTIALIAS_MODE_ALIASED);
+    int selected_i = -1;
+    for (size_t i = 0; i < nav_items_.size(); ++i) {
+        auto& item = nav_items_[i];
+        float row_h = item.is_account ? 34.0f : 38.0f;
+        item.rect = D2D1::RectF(dx, y, dx + dw, y + row_h);
+        bool sel = (item.is_unified && active_nav_.is_unified)
+                || (!item.is_unified && !active_nav_.is_unified && !item.is_account
+                    && item.account_id == active_nav_.account_id && item.folder_id == active_nav_.folder_id);
+        if (sel) selected_i = static_cast<int>(i);
+        y += row_h + (item.is_unified ? 8.0f : 0.0f);
+    }
+
+    if (selected_i >= 0) {
+        const auto& sr = nav_items_[static_cast<size_t>(selected_i)].rect;
+        brush_->SetColor(pal.nav_selected);
+        rt_->FillRectangle(sr, brush_);
+        brush_->SetColor(HexColor(0xFFFFFF));
+        rt_->FillRectangle(D2D1::RectF(dx, sr.top, dx + 4.0f, sr.bottom), brush_);
+    }
+
+    for (size_t i = 0; i < nav_items_.size(); ++i) {
+        const auto& item = nav_items_[i];
+        if (static_cast<int>(i) == hover_nav_idx_ && static_cast<int>(i) != selected_i && !item.is_account) {
+            brush_->SetColor(pal.nav_hover);
+            rt_->FillRectangle(item.rect, brush_);
+        }
+        float pad_x = item.is_account ? 18.0f : (item.indent > 0 ? 30.0f : 18.0f);
+        brush_->SetColor(item.is_account ? pal.nav_text_muted : pal.nav_text);
+        rt_->DrawTextW(item.label.c_str(), static_cast<UINT32>(item.label.size()),
+            item.is_account ? tf_nav_small_ : tf_nav_,
+            D2D1::RectF(dx + pad_x, item.rect.top + 8.0f, dx + dw - 12.0f, item.rect.bottom), brush_);
+    }
+    nav_scroll_.Clamp(std::max(0.0f, (y + nav_scroll_.pos) - list_top - (list_bot - list_top)));
+    rt_->PopAxisAlignedClip();
+
+    // Drawer footer: Settings
+    brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f));
+    rt_->FillRectangle(D2D1::RectF(dx + 16.0f, H - 54.0f, dx + dw - 16.0f, H - 53.0f), brush_);
+    nav_settings_rect_ = D2D1::RectF(dx, H - 50.0f, dx + dw, H - 4.0f);
+    if (PtIn(nav_settings_rect_, mouse_x_, mouse_y_)) {
+        brush_->SetColor(pal.nav_hover);
+        rt_->FillRectangle(nav_settings_rect_, brush_);
+    }
+    brush_->SetColor(pal.nav_text);
+    rt_->DrawTextW(L"Settings", 8, tf_nav_, D2D1::RectF(dx + 18.0f, nav_settings_rect_.top + 10.0f, dx + dw - 12.0f, nav_settings_rect_.bottom), brush_);
+
+    rt_->PopAxisAlignedClip();
+}
+
+bool MetroApp::HandlePhoneMouseMove(float x, float y) {
+    int new_cap = -1;
+    if (PtIn(cap_min_rect_, x, y)) new_cap = 0;
+    else if (PtIn(cap_max_rect_, x, y)) new_cap = 1;
+    else if (PtIn(cap_close_rect_, x, y)) new_cap = 2;
+
+    int new_pbtn = 0;
+    if (!flyout_open_ && !phone_drawer_open_) {
+        for (const auto& b : phone_appbar_buttons_) {
+            if (PtIn(b.rect, x, y)) { new_pbtn = b.id; break; }
+        }
+        if (new_pbtn == 0 && phone_appbar_expanded_) {
+            for (const auto& m : phone_menu_items_) {
+                if (PtIn(m.rect, x, y)) { new_pbtn = m.id; break; }
+            }
+        }
+    }
+
+    int new_nav = -1;
+    if (phone_drawer_open_) {
+        for (size_t i = 0; i < nav_items_.size(); ++i) {
+            if (PtIn(nav_items_[i].rect, x, y)) { new_nav = static_cast<int>(i); break; }
+        }
+    }
+
+    int new_msg = -1;
+    float items_top = kTopChromeH + (phone_search_open_ ? 130.0f : 88.0f);
+    float content_bot = client_h_ - kPhoneAppBarH;
+    if (!flyout_open_ && !phone_drawer_open_ && !phone_appbar_expanded_
+        && phone_view_ == PhoneView::List && y >= items_top && y < content_bot) {
+        int idx = static_cast<int>((y - items_top + list_scroll_.pos) / kMsgRowH);
+        if (idx >= 0 && static_cast<size_t>(idx) < messages_.size()) new_msg = idx;
+    }
+
+    bool changed = (hover_cap_btn_ != new_cap) || (hover_phone_btn_id_ != new_pbtn)
+                || (hover_nav_idx_ != new_nav) || (hover_msg_idx_ != new_msg)
+                || flyout_open_ || phone_drawer_open_ || inline_reply_open_
+                || PtIn(phone_back_rect_, x, y) || PtIn(phone_folder_hdr_rect_, x, y)
+                || PtIn(phone_ellipsis_rect_, x, y)
+                || PtIn(filter_rects_[0], x, y) || PtIn(filter_rects_[1], x, y) || PtIn(filter_rects_[2], x, y);
+
+    hover_cap_btn_ = new_cap;
+    hover_phone_btn_id_ = new_pbtn;
+    hover_nav_idx_ = new_nav;
+    hover_msg_idx_ = new_msg;
+    if (changed && !anim_timer_on_) InvalidateRect(hwnd_, nullptr, FALSE);
+    return true;
+}
+
+bool MetroApp::HandlePhoneLButtonDown(float, float) {
+    if (hover_msg_idx_ >= 0) {
+        pressed_kind_ = 2;
+        pressed_idx_ = hover_msg_idx_;
+        press_scale_anim_.AnimateTo(0.975f, 0.08f);
+        EnsureAnimTimer();
+    }
+    return true;
+}
+
+bool MetroApp::HandlePhoneLButtonUp(float x, float y) {
+    // 1. Folders Drawer interactions
+    if (phone_drawer_open_) {
+        float dw = std::min(280.0f, client_w_ - 52.0f);
+        if (x > dw) {
+            SetPhoneDrawerOpen(false);
+            return true;
+        }
+        if (PtIn(nav_settings_rect_, x, y)) {
+            SetPhoneDrawerOpen(false);
+            SetFlyoutOpen(true);
+            return true;
+        }
+        for (const auto& item : nav_items_) {
+            if (PtIn(item.rect, x, y) && !item.is_account) {
+                active_nav_ = item;
+                list_scroll_.JumpTo(0.0f);
+                RefreshMessageList();
+                SetPhoneDrawerOpen(false);
+                if (phone_view_ != PhoneView::List) SetPhoneView(PhoneView::List, false);
+                list_enter_anim_.Restart(0.0f, 1.0f, 0.36f);
+                EnsureAnimTimer();
+                return true;
+            }
+        }
+        return true;
+    }
+
+    // 2. Top-left Back arrow
+    if (phone_view_ != PhoneView::List && PtIn(phone_back_rect_, x, y)) {
+        if (phone_view_ == PhoneView::Compose) {
+            OpenCompose(false);
+        } else {
+            SetPhoneView(PhoneView::List, false);
+        }
+        return true;
+    }
+
+    // 3. Windows Phone Bottom AppBar & Ellipsis & Menu
+    if (PtIn(phone_ellipsis_rect_, x, y)) {
+        SetPhoneAppBarExpanded(!phone_appbar_expanded_);
+        return true;
+    }
+    float cur_bar_h = phone_appbar_expanded_ ? kPhoneAppBarOpenH : kPhoneAppBarH;
+    if (y >= client_h_ - cur_bar_h) {
+        for (const auto& b : phone_appbar_buttons_) {
+            if (b.enabled && PtIn(b.rect, x, y)) {
+                SetPhoneAppBarExpanded(false);
+                switch (b.id) {
+                    case kWpActNew:     OpenCompose(true); break;
+                    case kWpActSync:    SyncCurrentViewAsync(); break;
+                    case kWpActSearch:
+                        phone_search_open_ = !phone_search_open_;
+                        LayoutNativeControls();
+                        if (phone_search_open_ && edit_search_) SetFocus(edit_search_);
+                        InvalidateRect(hwnd_, nullptr, FALSE);
+                        break;
+                    case kWpActFolders: SetPhoneDrawerOpen(true); break;
+                    case kWpActBack:    SetPhoneView(PhoneView::List, false); break;
+                    case kWpActReply:   OpenInlineReply(!inline_reply_open_); break;
+                    case kWpActRead:    if (has_active_msg_) ToggleMessageFlag(active_msg_, BM_FLAG_SEEN); break;
+                    case kWpActStar:    if (has_active_msg_) ToggleMessageFlag(active_msg_, BM_FLAG_FLAGGED); break;
+                    case kWpActSend:
+                        if (!sending_ && !accounts_.empty()) {
+                            const auto& from = accounts_[static_cast<size_t>(compose_from_idx_ % static_cast<int>(accounts_.size()))];
+                            SendMailAsync(from.account_id, GetEditUtf8(edit_compose_to_), GetEditUtf8(edit_compose_subj_),
+                                          GetEditUtf8(edit_compose_body_), "", false, compose_markdown_);
+                        }
+                        break;
+                    case kWpActDiscard: OpenCompose(false); break;
+                    case kWpActFormat:
+                        compose_markdown_ = !compose_markdown_;
+                        if (compose_preview_) UpdateComposePreview();
+                        InvalidateRect(hwnd_, nullptr, FALSE);
+                        break;
+                    case kWpActPreview:
+                        compose_preview_ = !compose_preview_;
+                        reading_scroll_.JumpTo(0.0f);
+                        LayoutNativeControls();
+                        if (compose_preview_) UpdateComposePreview();
+                        InvalidateRect(hwnd_, nullptr, FALSE);
+                        break;
+                }
+                return true;
+            }
+        }
+        if (phone_appbar_expanded_) {
+            for (const auto& m : phone_menu_items_) {
+                if (PtIn(m.rect, x, y)) {
+                    SetPhoneAppBarExpanded(false);
+                    switch (m.id) {
+                        case kWpMenuTheme:
+                            dark_mode_ = !dark_mode_;
+                            dark_switch_anim_.AnimateTo(dark_mode_ ? 1.0f : 0.0f, 0.22f);
+                            UpdateEditBrush();
+                            SaveSettingsToRegistry();
+                            EnsureAnimTimer();
+                            break;
+                        case kWpMenuSettings: SetFlyoutOpen(true); break;
+                        case kWpMenuDesktop:  TogglePhoneWindowSize(); break;
+                    }
+                    return true;
+                }
+            }
+        }
+        return true;
+    } else if (phone_appbar_expanded_) {
+        SetPhoneAppBarExpanded(false);
+        return true;
+    }
+
+    // 4. List View interactions: Folder Eyebrow, WP8.1 Pivot Tabs, Message Tap
+    if (phone_view_ == PhoneView::List) {
+        if (PtIn(phone_folder_hdr_rect_, x, y)) {
+            SetPhoneDrawerOpen(true);
+            return true;
+        }
+        for (int i = 0; i < 3; ++i) {
+            if (PtIn(filter_rects_[i], x, y)) {
+                int old_i = static_cast<int>(filter_);
+                filter_ = static_cast<FilterKind>(i);
+                phone_pivot_dir_ = (i >= old_i) ? 1.0f : -1.0f;
+                list_scroll_.JumpTo(0.0f);
+                RefreshMessageList();
+                phone_pivot_anim_.Restart(0.0f, 1.0f, 0.30f);
+                list_enter_anim_.Restart(0.0f, 1.0f, 0.30f);
+                EnsureAnimTimer();
+                return true;
+            }
+        }
+        float items_top = kTopChromeH + (phone_search_open_ ? 130.0f : 88.0f);
+        if (y >= items_top && y < client_h_ - kPhoneAppBarH) {
+            int idx = static_cast<int>((y - items_top + list_scroll_.pos) / kMsgRowH);
+            if (idx >= 0 && static_cast<size_t>(idx) < messages_.size()) {
+                OpenInlineReply(false);
+                LoadAndShowMessage(messages_[static_cast<size_t>(idx)]);
+                return true;
+            }
+        }
+        return true;
+    }
+
+    // 5. Compose View: From switcher
+    if (phone_view_ == PhoneView::Compose) {
+        if (!accounts_.empty() && PtIn(compose_from_rect_, x, y)) {
+            compose_from_idx_ = (compose_from_idx_ + 1) % static_cast<int>(accounts_.size());
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+        return true;
+    }
+
+    // 6. Reading View: Inline Reply & HTML links
+    if (inline_reply_open_) {
+        if (PtIn(inline_discard_rect_, x, y)) { OpenInlineReply(false); return true; }
+        if (PtIn(inline_send_rect_, x, y) && !sending_ && has_active_msg_) {
+            std::string subj = active_msg_.subject;
+            if (subj.rfind("Re:", 0) != 0 && subj.rfind("RE:", 0) != 0) subj = "Re: " + subj;
+            SendMailAsync(active_msg_.account_id, active_msg_.from_email, subj,
+                          GetEditUtf8(edit_inline_reply_), active_msg_.message_id, true, true);
+            return true;
+        }
+    }
+    if (has_active_msg_ && PtIn(html_area_rect_, x, y)) {
+        float lx = x - (html_area_rect_.left + 12.0f);
+        float ly = y - (html_area_rect_.top + 10.0f) + reading_scroll_.pos;
+        std::string url = html_canvas_.HitTestLink(lx, ly);
+        if (!url.empty()) {
+            std::wstring wurl = Utf8ToW(url.c_str());
+            ShellExecuteW(nullptr, L"open", wurl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            ShowToast(L"Opened Link", wurl);
+        }
+    }
+    return true;
+}
+
 void MetroApp::OnMouseMove(float x, float y) {
     mouse_x_ = x;
     mouse_y_ = y;
+
+    if (IsPhoneMode()) {
+        HandlePhoneMouseMove(x, y);
+        return;
+    }
 
     if (drag_nav_split_) {
         nav_width_ = std::clamp(drag_start_w_ + (x - drag_start_x_), 180.0f, std::min(420.0f, client_w_ - list_width_ - 320.0f));
@@ -1766,6 +2710,11 @@ void MetroApp::OnMouseMove(float x, float y) {
 void MetroApp::OnLButtonDown(float x, float y) {
     SetFocus(hwnd_);
 
+    if (IsPhoneMode()) {
+        HandlePhoneLButtonDown(x, y);
+        return;
+    }
+
     // Draggable splitters
     if (!flyout_open_ && y >= kTopChromeH) {
         if (std::fabs(x - nav_width_) <= 5.0f) {
@@ -1828,8 +2777,14 @@ void MetroApp::OnLButtonUp(float x, float y) {
 
     // Settings Charm Flyout interactions
     if (flyout_open_) {
-        if (x < client_w_ - kFlyoutW) {
+        float fw = std::min(client_w_, kFlyoutW);
+        if (x < client_w_ - fw) {
             SetFlyoutOpen(false);
+            return;
+        }
+        if (PtIn(flyout_phone_rect_, x, y)) {
+            SetFlyoutOpen(false);
+            TogglePhoneWindowSize();
             return;
         }
         if (PtIn(flyout_back_rect_, x, y)) {
@@ -1950,6 +2905,9 @@ void MetroApp::OnLButtonUp(float x, float y) {
                         case kAppBarReply: OpenInlineReply(true); break;
                         case kAppBarRead: if (has_active_msg_) ToggleMessageFlag(active_msg_, BM_FLAG_SEEN); break;
                         case kAppBarStar: if (has_active_msg_) ToggleMessageFlag(active_msg_, BM_FLAG_FLAGGED); break;
+                        case kAppBarPhone:
+                            TogglePhoneWindowSize();
+                            break;
                         case kAppBarTheme:
                             dark_mode_ = !dark_mode_;
                             dark_switch_anim_.AnimateTo(dark_mode_ ? 1.0f : 0.0f, 0.22f);
@@ -1967,6 +2925,11 @@ void MetroApp::OnLButtonUp(float x, float y) {
     }
 
     // Peek strip at bottom
+    if (IsPhoneMode()) {
+        HandlePhoneLButtonUp(x, y);
+        return;
+    }
+
     if (PtIn(peek_bar_rect_, x, y)) {
         SetAppBarOpen(true);
         return;
@@ -2093,6 +3056,7 @@ void MetroApp::OnLButtonUp(float x, float y) {
 }
 
 void MetroApp::OnLButtonDblClk(float x, float y) {
+    if (IsPhoneMode()) return;
     if (y >= kTopChromeH) {
         if (std::fabs(x - nav_width_) <= 6.0f) {
             nav_width_ = 248.0f;
@@ -2114,6 +3078,9 @@ void MetroApp::OnLButtonDblClk(float x, float y) {
 void MetroApp::OnRButtonUp(float, float) {
     if (flyout_open_) {
         SetFlyoutOpen(false);
+    } else if (IsPhoneMode()) {
+        if (phone_drawer_open_) SetPhoneDrawerOpen(false);
+        else SetPhoneAppBarExpanded(!phone_appbar_expanded_);
     } else {
         ToggleAppBar();
     }
@@ -2121,6 +3088,13 @@ void MetroApp::OnRButtonUp(float, float) {
 
 void MetroApp::OnMouseWheel(float x, float, int delta) {
     float step = -static_cast<float>(delta) * 0.75f;
+    if (IsPhoneMode()) {
+        if (phone_drawer_open_) nav_scroll_.AddDelta(step);
+        else if (phone_view_ == PhoneView::List) list_scroll_.AddDelta(step);
+        else reading_scroll_.AddDelta(step);
+        EnsureAnimTimer();
+        return;
+    }
     if (x < nav_width_) {
         nav_scroll_.AddDelta(step);
     } else if (x < nav_width_ + list_width_) {
@@ -2137,15 +3111,32 @@ void MetroApp::OnKeyDown(WPARAM vk) {
 
     if (vk == VK_ESCAPE) {
         if (flyout_open_) SetFlyoutOpen(false);
+        else if (IsPhoneMode() && phone_drawer_open_) SetPhoneDrawerOpen(false);
+        else if (IsPhoneMode() && phone_appbar_expanded_) SetPhoneAppBarExpanded(false);
+        else if (IsPhoneMode() && phone_search_open_) { phone_search_open_ = false; LayoutNativeControls(); InvalidateRect(hwnd_, nullptr, FALSE); }
         else if (appbar_open_) SetAppBarOpen(false);
         else if (inline_reply_open_) OpenInlineReply(false);
         else if (compose_open_) OpenCompose(false);
+        else if (IsPhoneMode() && phone_view_ != PhoneView::List) SetPhoneView(PhoneView::List, false);
         return;
     }
-    if (alt && vk == 'A') { ToggleAppBar(); return; }
+    if (alt && vk == 'A') {
+        if (IsPhoneMode()) SetPhoneAppBarExpanded(!phone_appbar_expanded_);
+        else ToggleAppBar();
+        return;
+    }
     if (vk == VK_F5) { SyncCurrentViewAsync(); return; }
     if (ctrl && vk == 'N') { OpenCompose(true); return; }
-    if (ctrl && vk == 'F') { if (edit_search_) SetFocus(edit_search_); return; }
+    if (ctrl && vk == 'F') {
+        if (IsPhoneMode()) {
+            if (phone_view_ != PhoneView::List) SetPhoneView(PhoneView::List, false);
+            phone_search_open_ = true;
+            LayoutNativeControls();
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+        if (edit_search_) SetFocus(edit_search_);
+        return;
+    }
     if (ctrl && vk == 'R') { if (has_active_msg_) OpenInlineReply(true); return; }
     if (ctrl && vk == 'Q') { if (has_active_msg_) ToggleMessageFlag(active_msg_, BM_FLAG_SEEN); return; }
     if (ctrl && vk == VK_SPACE && compose_open_) { TriggerComposeCompletion(); return; }
@@ -2400,11 +3391,17 @@ void MetroApp::LoadAndShowMessage(const MsgEntry& msg) {
     bm_message_detail_free(detail);
 
     reading_scroll_.JumpTo(0.0f);
-    float rw = std::max(260.0f, client_w_ - nav_width_ - list_width_ - 96.0f);
+    float rw = IsPhoneMode()
+        ? std::max(240.0f, client_w_ - 56.0f)
+        : std::max(260.0f, client_w_ - nav_width_ - list_width_ - 96.0f);
     RenderActiveBody(rw);
 
-    reading_enter_anim_.Restart(0.0f, 1.0f, 0.36f);
-    EnsureAnimTimer();
+    if (IsPhoneMode()) {
+        SetPhoneView(PhoneView::Reading, true);
+    } else {
+        reading_enter_anim_.Restart(0.0f, 1.0f, 0.36f);
+        EnsureAnimTimer();
+    }
 }
 
 void MetroApp::RenderActiveBody(float viewport_w) {
@@ -2456,8 +3453,14 @@ void MetroApp::OpenCompose(bool open) {
         SetEditUtf8(edit_compose_to_, "");
         SetEditUtf8(edit_compose_subj_, "");
         SetEditUtf8(edit_compose_body_, "");
-        reading_enter_anim_.Restart(0.0f, 1.0f, 0.34f);
-        EnsureAnimTimer();
+        if (IsPhoneMode()) {
+            SetPhoneView(PhoneView::Compose, true);
+        } else {
+            reading_enter_anim_.Restart(0.0f, 1.0f, 0.34f);
+            EnsureAnimTimer();
+        }
+    } else if (IsPhoneMode()) {
+        SetPhoneView(has_active_msg_ ? PhoneView::Reading : PhoneView::List, false);
     }
     LayoutNativeControls();
     if (open && edit_compose_to_) SetFocus(edit_compose_to_);
@@ -2512,7 +3515,9 @@ void MetroApp::UpdateComposePreview() {
         html = "<html><body style='background:#ffffff;color:#1b1b1b;font-family:Segoe UI,Microsoft YaHei;font-size:14.5px;line-height:1.65;margin:0'>"
              + EscapeHtml(body) + "</body></html>";
     }
-    float rw = std::max(260.0f, client_w_ - nav_width_ - list_width_ - 96.0f);
+    float rw = IsPhoneMode()
+        ? std::max(240.0f, client_w_ - 56.0f)
+        : std::max(260.0f, client_w_ - nav_width_ - list_width_ - 96.0f);
     preview_canvas_.SetInlineAssets(std::move(assets));
     preview_canvas_.LoadHtml(html, rw);
 }
