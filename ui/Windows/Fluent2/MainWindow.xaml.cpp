@@ -1398,6 +1398,9 @@ void MainWindow::ShowFullCompose(const std::wstring& to, const std::wstring& sub
     ComposeCcBox().Text(L"");
     ComposeSubjectBox().Text(subject);
     ComposeBodyBox().Text(L"");
+    ComposeModeSelector().SelectedItem(ComposeWriteTab());
+    ComposeBodyBox().Visibility(Visibility::Visible);
+    ComposePreviewScrollViewer().Visibility(Visibility::Collapsed);
     ReadingModePane().Visibility(Visibility::Collapsed);
     ComposeModePane().Visibility(Visibility::Visible);
     PlayEntranceAnimation(ComposeModePane(), ComposeTransform());
@@ -1410,6 +1413,80 @@ void MainWindow::HideFullCompose()
     compose_mode_ = false;
     ComposeModePane().Visibility(Visibility::Collapsed);
     ReadingModePane().Visibility(Visibility::Visible);
+}
+
+void MainWindow::RenderComposePreview()
+{
+    std::string md = WToUtf8(ComposeBodyBox().Text());
+    if (md.empty()) {
+        md = "*Nothing to preview yet...*";
+    }
+
+    auto chk = ComposeMarkdownToggle().IsChecked();
+    bool use_md = chk ? chk.Value() : true;
+    std::string html;
+    if (use_md) {
+        bm_markdown_options_t mopts{};
+        mopts.struct_size = sizeof(mopts);
+        mopts.flags = BM_MD_GFM | BM_MD_LATEX_MATH | BM_MD_GITHUB_ALERTS;
+        if (dark_paper_) mopts.flags |= BM_MD_DARK_THEME;
+
+        bm_compiled_markdown_t* compiled = nullptr;
+        bm_error_t* err = nullptr;
+        if (bm_markdown_compile(md.data(), md.size(), &mopts, &compiled, &err) == BM_OK && compiled && compiled->html) {
+            html = compiled->html;
+        }
+        bm_error_free(err);
+        bm_compiled_markdown_free(compiled);
+    } else {
+        const char* bg = dark_paper_ ? "#1f1f1f" : "#ffffff";
+        const char* fg = dark_paper_ ? "#e6e6e6" : "#1b1b1b";
+        html = std::string("<html><body style='background:") + bg
+            + ";color:" + fg
+            + ";font-family:Segoe UI,Microsoft YaHei;font-size:14.5px;line-height:1.65;margin:8px'>"
+            + EscapeHtml(md) + "</body></html>";
+    }
+
+    ComposePreviewCard().Background(SolidColorBrush(
+        dark_paper_ ? Windows::UI::Color{255, 31, 31, 31} : Windows::UI::Color{255, 255, 255, 255}));
+
+    float viewport_w = static_cast<float>(ComposeModePane().ActualWidth()) - 88.0f;
+    if (viewport_w < 320.0f) viewport_w = 600.0f;
+    float scale = static_cast<float>(RootGrid().XamlRoot() ? RootGrid().XamlRoot().RasterizationScale() : 1.0);
+
+    if (compose_preview_renderer_.LoadHtml(html, viewport_w)) {
+        Media::Imaging::WriteableBitmap wb{ nullptr };
+        float lw = 0.0f, lh = 0.0f;
+        if (compose_preview_renderer_.RenderToBitmap(viewport_w, scale, wb, lw, lh)) {
+            ComposePreviewImage().Width(lw);
+            ComposePreviewImage().Height(lh);
+            ComposePreviewImage().Source(wb);
+        }
+    }
+}
+
+void MainWindow::OnComposeMarkdownToggled(IInspectable const&, RoutedEventArgs const&)
+{
+    if (!ComposeBodyBox() || !ComposeModeSelector()) return;
+    auto chk = ComposeMarkdownToggle().IsChecked();
+    bool use_md = chk ? chk.Value() : true;
+    ComposeBodyBox().PlaceholderText(use_md
+        ? L"Write in Markdown (GFM tables, checklists, > [!NOTE], $LaTeX$)... (Ctrl+Enter to send)"
+        : L"Write plain text message... (Ctrl+Enter to send)");
+    if (ComposeModeSelector().SelectedItem() == ComposePreviewTab()) {
+        RenderComposePreview();
+    }
+}
+
+void MainWindow::OnComposeModeSelectionChanged(SelectorBar const&, SelectorBarSelectionChangedEventArgs const&)
+{
+    if (!ComposeBodyBox() || !ComposePreviewScrollViewer() || !ComposePreviewTab()) return;
+    bool is_preview = (ComposeModeSelector().SelectedItem() == ComposePreviewTab());
+    ComposeBodyBox().Visibility(is_preview ? Visibility::Collapsed : Visibility::Visible);
+    ComposePreviewScrollViewer().Visibility(is_preview ? Visibility::Visible : Visibility::Collapsed);
+    if (is_preview) {
+        RenderComposePreview();
+    }
 }
 
 void MainWindow::ShowInlineReply()
@@ -1439,7 +1516,8 @@ void MainWindow::SendMailAsync(
     const std::string& subject,
     const std::string& body,
     const std::string& in_reply_to,
-    bool is_inline_reply
+    bool is_inline_reply,
+    bool compile_markdown
 ) {
     if (!client_ || from_account_id.empty()) return;
     if (to.empty()) {
@@ -1452,7 +1530,30 @@ void MainWindow::SendMailAsync(
     InlineReplySendBtn().IsEnabled(false);
 
     auto dq = DispatcherQueue();
-    std::thread([this, dq, from_account_id, to, cc, subject, body, in_reply_to, is_inline_reply]() {
+    std::thread([this, dq, from_account_id, to, cc, subject, body, in_reply_to, is_inline_reply, compile_markdown]() {
+        bm_compiled_markdown_t* compiled = nullptr;
+        std::vector<bm_attachment_input_t> inline_atts;
+        if (compile_markdown) {
+            bm_markdown_options_t mopts{};
+            mopts.struct_size = sizeof(mopts);
+            mopts.flags = BM_MD_GFM | BM_MD_LATEX_MATH | BM_MD_GITHUB_ALERTS;
+            bm_error_t* merr = nullptr;
+            if (bm_markdown_compile(body.data(), body.size(), &mopts, &compiled, &merr) == BM_OK && compiled) {
+                for (size_t i = 0; i < compiled->inline_asset_count; ++i) {
+                    const auto& a = compiled->inline_assets[i];
+                    bm_attachment_input_t att{};
+                    att.filename = a.filename;
+                    att.mime_type = a.mime_type;
+                    att.data = a.data;
+                    att.data_len = a.data_len;
+                    att.content_id = a.content_id;
+                    att.is_inline = true;
+                    inline_atts.push_back(att);
+                }
+            }
+            bm_error_free(merr);
+        }
+
         bm_address_t to_addr{nullptr, to.c_str()};
         bm_address_t cc_addr{nullptr, cc.c_str()};
         bm_draft_t draft{};
@@ -1464,7 +1565,14 @@ void MainWindow::SendMailAsync(
             draft.cc_count = 1;
         }
         draft.subject = subject.c_str();
-        draft.body_plain = body.c_str();
+        draft.body_plain = (compiled && compiled->plain_text) ? compiled->plain_text : body.c_str();
+        if (compiled && compiled->html) {
+            draft.body_html = compiled->html;
+        }
+        if (!inline_atts.empty()) {
+            draft.attachments = inline_atts.data();
+            draft.attachment_count = inline_atts.size();
+        }
         if (!in_reply_to.empty()) {
             draft.in_reply_to = in_reply_to.c_str();
             draft.references = in_reply_to.c_str();
@@ -1474,6 +1582,7 @@ void MainWindow::SendMailAsync(
         bm_status_t st = bm_send_message(client_, from_account_id.c_str(), &draft, nullptr, &err);
         std::wstring err_msg = (st != BM_OK && err) ? Utf8ToW(err->message) : L"";
         bm_error_free(err);
+        bm_compiled_markdown_free(compiled);
 
         dq.TryEnqueue([this, st, err_msg, is_inline_reply]() {
             FullComposeSendBtn().IsEnabled(true);
@@ -1507,6 +1616,8 @@ void MainWindow::OnFullComposeSendClick(IInspectable const&, RoutedEventArgs con
     int32_t from_idx = ComposeFromCombo().SelectedIndex();
     if (from_idx < 0 || static_cast<size_t>(from_idx) >= accounts_.size()) from_idx = 0;
 
+    auto chk = ComposeMarkdownToggle().IsChecked();
+    bool use_md = chk ? chk.Value() : true;
     SendMailAsync(
         accounts_[static_cast<size_t>(from_idx)].account_id,
         WToUtf8(ComposeToBox().Text()),
@@ -1514,7 +1625,8 @@ void MainWindow::OnFullComposeSendClick(IInspectable const&, RoutedEventArgs con
         WToUtf8(ComposeSubjectBox().Text()),
         WToUtf8(ComposeBodyBox().Text()),
         "",
-        false
+        false,
+        use_md
     );
 }
 
@@ -1537,6 +1649,7 @@ void MainWindow::OnInlineReplySendClick(IInspectable const&, RoutedEventArgs con
         subj,
         WToUtf8(InlineReplyBodyBox().Text()),
         active_msg_.message_id,
+        true,
         true
     );
 }

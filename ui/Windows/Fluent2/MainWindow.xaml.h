@@ -30,6 +30,8 @@ namespace winrt::BurnMailFluent2::implementation
 
         void OnFullComposeSendClick(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnFullComposeDiscardClick(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnComposeMarkdownToggled(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnComposeModeSelectionChanged(winrt::Microsoft::UI::Xaml::Controls::SelectorBar const&, winrt::Microsoft::UI::Xaml::Controls::SelectorBarSelectionChangedEventArgs const&);
         void OnInlineReplySendClick(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnInlineReplyDiscardClick(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
 
@@ -102,6 +104,7 @@ namespace winrt::BurnMailFluent2::implementation
         void ToggleFlagForMsg(const std::string& account_id, const std::string& folder_id, const std::string& uid, uint32_t current_flags, uint32_t flag);
         void ShowFullCompose(const std::wstring& to, const std::wstring& subject);
         void HideFullCompose();
+        void RenderComposePreview();
         void ShowInlineReply();
         void HideInlineReply();
         void SendMailAsync(
@@ -111,7 +114,8 @@ namespace winrt::BurnMailFluent2::implementation
             const std::string& subject,
             const std::string& body,
             const std::string& in_reply_to,
-            bool is_inline_reply
+            bool is_inline_reply,
+            bool compile_markdown
         );
         std::string EmailForAccountId(const std::string& account_id) const;
         void OpenAddAccountDialog();
@@ -151,6 +155,7 @@ namespace winrt::BurnMailFluent2::implementation
         bool current_is_plain_ = false;
         std::string current_plain_text_;
         BurnMail::Fluent2::HtmlRendererD2D html_renderer_;
+        BurnMail::Fluent2::HtmlRendererD2D compose_preview_renderer_;
     };
 }
 
