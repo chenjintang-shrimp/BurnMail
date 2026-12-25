@@ -1,0 +1,392 @@
+#include "pch.h"
+#include "HtmlRendererD2D.h"
+
+#include <wrl/client.h>
+#include <robuffer.h>
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace BurnMail::Fluent2 {
+namespace {
+
+std::wstring Utf8ToWide(const char* s) {
+    if (!s || s[0] == '\0') return {};
+    int len = MultiByteToWideChar(CP_UTF8, 0, s, -1, nullptr, 0);
+    if (len <= 1) return {};
+    std::wstring out(static_cast<size_t>(len - 1), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s, -1, out.data(), len);
+    return out;
+}
+
+D2D1_COLOR_F ToD2DColor(const bm_color_t& c) {
+    return D2D1::ColorF(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, c.a / 255.0f);
+}
+
+struct DWriteFontObj {
+    winrt::com_ptr<IDWriteTextFormat> format;
+    bool underline = false;
+    bool linethrough = false;
+    float size_px = 15.0f;
+};
+
+} // namespace
+
+HtmlRendererD2D::HtmlRendererD2D() {
+    D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d_factory_.put());
+    DWriteCreateFactory(
+        DWRITE_FACTORY_TYPE_SHARED,
+        __uuidof(IDWriteFactory),
+        reinterpret_cast<IUnknown**>(dwrite_factory_.put())
+    );
+    CoCreateInstance(
+        CLSID_WICImagingFactory,
+        nullptr,
+        CLSCTX_INPROC_SERVER,
+        IID_PPV_ARGS(wic_factory_.put())
+    );
+}
+
+HtmlRendererD2D::~HtmlRendererD2D() {
+    if (doc_) {
+        bm_html_doc_destroy(doc_);
+        doc_ = nullptr;
+    }
+}
+
+uintptr_t BURNMAIL_CALL HtmlRendererD2D::CreateFontCb(
+    const bm_font_desc_t* desc,
+    bm_font_metrics_t* out_metrics,
+    void* user_data
+) {
+    auto* self = static_cast<HtmlRendererD2D*>(user_data);
+    if (!self || !self->dwrite_factory_ || !desc) return 0;
+
+    std::wstring family = L"Segoe UI";
+    if (desc->family && desc->family[0] != '\0') {
+        std::string raw(desc->family);
+        size_t comma = raw.find(',');
+        if (comma != std::string::npos) raw = raw.substr(0, comma);
+        raw.erase(std::remove(raw.begin(), raw.end(), '"'), raw.end());
+        raw.erase(std::remove(raw.begin(), raw.end(), '\''), raw.end());
+        if (!raw.empty() && raw != "sans-serif" && raw != "system-ui" && raw != "-apple-system") {
+            if (raw == "monospace") family = L"Cascadia Mono";
+            else if (raw == "serif") family = L"Georgia";
+            else family = Utf8ToWide(raw.c_str());
+        }
+    }
+
+    float size_px = desc->size_px > 0.0f ? desc->size_px : 15.0f;
+    DWRITE_FONT_WEIGHT weight = static_cast<DWRITE_FONT_WEIGHT>(
+        std::clamp(desc->weight > 0 ? desc->weight : 400, 100, 950)
+    );
+    DWRITE_FONT_STYLE style = desc->italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL;
+
+    auto* obj = new DWriteFontObj{};
+    obj->underline = desc->underline;
+    obj->linethrough = desc->linethrough;
+    obj->size_px = size_px;
+
+    HRESULT hr = self->dwrite_factory_->CreateTextFormat(
+        family.c_str(),
+        nullptr,
+        weight,
+        style,
+        DWRITE_FONT_STRETCH_NORMAL,
+        size_px,
+        L"zh-CN",
+        obj->format.put()
+    );
+    if (FAILED(hr) || !obj->format) {
+        self->dwrite_factory_->CreateTextFormat(
+            L"Segoe UI",
+            nullptr,
+            weight,
+            style,
+            DWRITE_FONT_STRETCH_NORMAL,
+            size_px,
+            L"zh-CN",
+            obj->format.put()
+        );
+    }
+
+    if (obj->format) {
+        obj->format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    }
+
+    // Measure actual DirectWrite line metrics (covers Segoe UI + Microsoft YaHei CJK fallback)
+    if (out_metrics) {
+        out_metrics->height = size_px * 1.45f;
+        out_metrics->ascent = size_px * 1.10f;
+        out_metrics->descent = size_px * 0.35f;
+        out_metrics->x_height = size_px * 0.52f;
+
+        if (obj->format) {
+            winrt::com_ptr<IDWriteTextLayout> sample;
+            const wchar_t* probe = L"Ag\u4E2D";
+            if (SUCCEEDED(self->dwrite_factory_->CreateTextLayout(
+                    probe, 3, obj->format.get(), 10000.0f, 10000.0f, sample.put()))) {
+                DWRITE_LINE_METRICS lm{};
+                UINT32 actual = 0;
+                if (SUCCEEDED(sample->GetLineMetrics(&lm, 1, &actual)) && actual >= 1 && lm.height > 0.0f) {
+                    out_metrics->height = lm.height;
+                    out_metrics->ascent = lm.baseline;
+                    out_metrics->descent = std::max(1.0f, lm.height - lm.baseline);
+                }
+            }
+        }
+    }
+
+    return reinterpret_cast<uintptr_t>(obj);
+}
+
+void BURNMAIL_CALL HtmlRendererD2D::DeleteFontCb(uintptr_t font_handle, void*) {
+    delete reinterpret_cast<DWriteFontObj*>(font_handle);
+}
+
+float BURNMAIL_CALL HtmlRendererD2D::MeasureTextCb(
+    const char* text_utf8,
+    uintptr_t font_handle,
+    void* user_data
+) {
+    auto* self = static_cast<HtmlRendererD2D*>(user_data);
+    auto* font = reinterpret_cast<DWriteFontObj*>(font_handle);
+    if (!self || !self->dwrite_factory_ || !font || !font->format || !text_utf8 || text_utf8[0] == '\0') {
+        return 0.0f;
+    }
+
+    std::wstring wtext = Utf8ToWide(text_utf8);
+    if (wtext.empty()) return 0.0f;
+
+    winrt::com_ptr<IDWriteTextLayout> layout;
+    if (FAILED(self->dwrite_factory_->CreateTextLayout(
+            wtext.c_str(),
+            static_cast<UINT32>(wtext.size()),
+            font->format.get(),
+            100000.0f,
+            100000.0f,
+            layout.put()))) {
+        return static_cast<float>(wtext.size()) * font->size_px * 0.55f;
+    }
+
+    DWRITE_TEXT_METRICS metrics{};
+    if (SUCCEEDED(layout->GetMetrics(&metrics))) {
+        return metrics.widthIncludingTrailingWhitespace;
+    }
+    return 0.0f;
+}
+
+bool HtmlRendererD2D::LoadHtml(const std::string& html_utf8, float viewport_width) {
+    if (doc_) {
+        bm_html_doc_destroy(doc_);
+        doc_ = nullptr;
+    }
+
+    bm_html_host_t host{};
+    host.struct_size = sizeof(host);
+    host.default_font_family = "Segoe UI";
+    host.default_font_size_px = 14.5f;
+    host.dpi = 96.0f;
+    host.create_font = &HtmlRendererD2D::CreateFontCb;
+    host.delete_font = &HtmlRendererD2D::DeleteFontCb;
+    host.measure_text = &HtmlRendererD2D::MeasureTextCb;
+    host.user_data = this;
+
+    bm_error_t* err = nullptr;
+    if (bm_html_doc_create(html_utf8.c_str(), nullptr, &host, &doc_, &err) != BM_OK) {
+        bm_error_free(err);
+        return false;
+    }
+
+    last_width_ = std::max(240.0f, viewport_width);
+    float cw = 0.0f, ch = 0.0f;
+    return bm_html_doc_layout(doc_, last_width_, &cw, &ch) == BM_OK;
+}
+
+bool HtmlRendererD2D::RenderToBitmap(
+    float viewport_width,
+    float dpi_scale,
+    winrt::Microsoft::UI::Xaml::Media::Imaging::WriteableBitmap& out_bitmap,
+    float& out_logical_width,
+    float& out_logical_height
+) {
+    if (!doc_ || !d2d_factory_ || !wic_factory_) return false;
+
+    float layout_w = std::max(240.0f, viewport_width);
+    float content_w = 0.0f, content_h = 0.0f;
+    if (bm_html_doc_layout(doc_, layout_w, &content_w, &content_h) != BM_OK) {
+        return false;
+    }
+
+    out_logical_width = std::max(layout_w, content_w);
+    out_logical_height = std::clamp(content_h + 24.0f, 80.0f, 8192.0f);
+
+    float scale = std::clamp(dpi_scale, 1.0f, 3.0f);
+    UINT px_w = static_cast<UINT>(std::ceil(out_logical_width * scale));
+    UINT px_h = static_cast<UINT>(std::ceil(out_logical_height * scale));
+    if (px_w == 0 || px_h == 0) return false;
+
+    bm_draw_list_t* list = nullptr;
+    bm_error_t* err = nullptr;
+    bm_rect_t clip{0.0f, 0.0f, out_logical_width, out_logical_height};
+    if (bm_html_doc_paint(doc_, 0.0f, 0.0f, &clip, &list, &err) != BM_OK || !list) {
+        bm_error_free(err);
+        return false;
+    }
+
+    winrt::com_ptr<IWICBitmap> wic_bmp;
+    HRESULT hr = wic_factory_->CreateBitmap(
+        px_w, px_h, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, wic_bmp.put()
+    );
+    if (FAILED(hr)) {
+        bm_draw_list_free(list);
+        return false;
+    }
+
+    D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.0f * scale,
+        96.0f * scale
+    );
+    winrt::com_ptr<ID2D1RenderTarget> rt;
+    hr = d2d_factory_->CreateWicBitmapRenderTarget(wic_bmp.get(), props, rt.put());
+    if (FAILED(hr)) {
+        bm_draw_list_free(list);
+        return false;
+    }
+
+    rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    rt->BeginDraw();
+    rt->Clear(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+
+    winrt::com_ptr<ID2D1SolidColorBrush> brush;
+    rt->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::Black), brush.put());
+
+    int clip_depth = 0;
+    for (size_t i = 0; i < list->count; ++i) {
+        const auto& cmd = list->commands[i];
+        D2D1_RECT_F r = D2D1::RectF(
+            cmd.rect.x,
+            cmd.rect.y,
+            cmd.rect.x + cmd.rect.width,
+            cmd.rect.y + cmd.rect.height
+        );
+
+        switch (cmd.kind) {
+            case BM_DRAW_FILL_RECT: {
+                brush->SetColor(ToD2DColor(cmd.color));
+                float rx = cmd.radius.top_left_x;
+                float ry = cmd.radius.top_left_y;
+                if (rx > 0.0f || ry > 0.0f) {
+                    rt->FillRoundedRectangle(D2D1::RoundedRect(r, rx, ry), brush.get());
+                } else {
+                    rt->FillRectangle(r, brush.get());
+                }
+                break;
+            }
+            case BM_DRAW_TEXT: {
+                auto* font = reinterpret_cast<DWriteFontObj*>(cmd.font_handle);
+                if (font && font->format && cmd.text) {
+                    std::wstring wtext = Utf8ToWide(cmd.text);
+                    if (!wtext.empty()) {
+                        brush->SetColor(ToD2DColor(cmd.color));
+                        winrt::com_ptr<IDWriteTextLayout> layout;
+                        if (SUCCEEDED(dwrite_factory_->CreateTextLayout(
+                                wtext.c_str(),
+                                static_cast<UINT32>(wtext.size()),
+                                font->format.get(),
+                                100000.0f,
+                                100000.0f,
+                                layout.put()))) {
+                            DWRITE_TEXT_RANGE range{0, static_cast<UINT32>(wtext.size())};
+                            if (font->underline) layout->SetUnderline(TRUE, range);
+                            if (font->linethrough) layout->SetStrikethrough(TRUE, range);
+                            rt->DrawTextLayout(D2D1::Point2F(cmd.rect.x, cmd.rect.y), layout.get(), brush.get());
+                        }
+                    }
+                }
+                break;
+            }
+            case BM_DRAW_BORDER: {
+                auto draw_side = [&](const bm_border_side_t& s, D2D1_POINT_2F p0, D2D1_POINT_2F p1) {
+                    if (s.style == BM_BORDER_NONE || s.width <= 0.0f || s.color.a == 0) return;
+                    brush->SetColor(ToD2DColor(s.color));
+                    rt->DrawLine(p0, p1, brush.get(), s.width);
+                };
+                draw_side(cmd.borders.top, D2D1::Point2F(r.left, r.top), D2D1::Point2F(r.right, r.top));
+                draw_side(cmd.borders.bottom, D2D1::Point2F(r.left, r.bottom), D2D1::Point2F(r.right, r.bottom));
+                draw_side(cmd.borders.left, D2D1::Point2F(r.left, r.top), D2D1::Point2F(r.left, r.bottom));
+                draw_side(cmd.borders.right, D2D1::Point2F(r.right, r.top), D2D1::Point2F(r.right, r.bottom));
+                break;
+            }
+            case BM_DRAW_LIST_MARKER: {
+                brush->SetColor(ToD2DColor(cmd.color));
+                D2D1_ELLIPSE el = D2D1::Ellipse(
+                    D2D1::Point2F((r.left + r.right) * 0.5f, (r.top + r.bottom) * 0.5f),
+                    std::max(2.5f, cmd.rect.width * 0.4f),
+                    std::max(2.5f, cmd.rect.height * 0.4f)
+                );
+                if (cmd.marker == BM_MARKER_CIRCLE) rt->DrawEllipse(el, brush.get(), 1.0f);
+                else if (cmd.marker == BM_MARKER_SQUARE) rt->FillRectangle(r, brush.get());
+                else rt->FillEllipse(el, brush.get());
+                break;
+            }
+            case BM_DRAW_PUSH_CLIP:
+                rt->PushAxisAlignedClip(r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                ++clip_depth;
+                break;
+            case BM_DRAW_POP_CLIP:
+                if (clip_depth > 0) {
+                    rt->PopAxisAlignedClip();
+                    --clip_depth;
+                }
+                break;
+            case BM_DRAW_IMAGE:
+                brush->SetColor(D2D1::ColorF(0.92f, 0.94f, 0.97f, 1.0f));
+                rt->FillRoundedRectangle(D2D1::RoundedRect(r, 6.0f, 6.0f), brush.get());
+                break;
+        }
+    }
+    while (clip_depth-- > 0) {
+        rt->PopAxisAlignedClip();
+    }
+
+    rt->EndDraw();
+    bm_draw_list_free(list);
+
+    winrt::Microsoft::UI::Xaml::Media::Imaging::WriteableBitmap wb(
+        static_cast<int32_t>(px_w), static_cast<int32_t>(px_h)
+    );
+    auto buf = wb.PixelBuffer();
+    auto byte_access = buf.as<Windows::Storage::Streams::IBufferByteAccess>();
+    uint8_t* dst = nullptr;
+    if (FAILED(byte_access->Buffer(&dst)) || !dst) return false;
+
+    WICRect lock_rect{0, 0, static_cast<INT>(px_w), static_cast<INT>(px_h)};
+    winrt::com_ptr<IWICBitmapLock> lock;
+    if (FAILED(wic_bmp->Lock(&lock_rect, WICBitmapLockRead, lock.put()))) return false;
+
+    UINT stride = 0, buf_size = 0;
+    BYTE* src = nullptr;
+    lock->GetStride(&stride);
+    lock->GetDataPointer(&buf_size, &src);
+    UINT row_bytes = px_w * 4;
+    for (UINT y = 0; y < px_h; ++y) {
+        std::memcpy(dst + y * row_bytes, src + y * stride, row_bytes);
+    }
+
+    out_bitmap = wb;
+    return true;
+}
+
+std::string HtmlRendererD2D::HitTestLink(float logical_x, float logical_y) {
+    if (!doc_) return {};
+    char* url = bm_html_doc_hit_test_link(doc_, logical_x, logical_y);
+    if (!url) return {};
+    std::string result(url);
+    bm_string_free(url);
+    return result;
+}
+
+} // namespace BurnMail::Fluent2
