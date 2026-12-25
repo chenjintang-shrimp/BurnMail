@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "Fluent1App.h"
+#include "../Common/WinMathPngRenderer.h"
 
 namespace BurnMail::Fluent1 {
 namespace {
@@ -1927,14 +1928,35 @@ void Fluent1App::UpdateComposePreview() {
     std::string body = WToUtf8(tb_comp_body_.Text().c_str());
     if (body.empty()) body = "*Nothing to preview yet...*";
     std::string html;
+    std::unordered_map<std::string, std::vector<uint8_t>> assets;
+    bool is_typst = (body.rfind("#import", 0) == 0 || body.rfind("#include", 0) == 0 ||
+                     body.rfind("#set ", 0) == 0 || body.rfind("#show ", 0) == 0 || body.rfind("// typst", 0) == 0);
     if (compose_markdown_) {
-        bm_markdown_options_t opts{};
-        opts.struct_size = sizeof(opts);
-        opts.flags = BM_MD_GFM | BM_MD_LATEX_MATH | BM_MD_GITHUB_ALERTS;
         bm_compiled_markdown_t* res = nullptr;
         bm_error_t* err = nullptr;
-        if (bm_markdown_compile(body.data(), body.size(), &opts, &res, &err) == BM_OK && res && res->html) {
+        bm_status_t st = BM_ERR_INTERNAL;
+        if (is_typst) {
+            bm_typst_options_t topts{};
+            topts.struct_size = sizeof(topts);
+            topts.flags       = BM_TYPST_DEFAULT;
+            st = bm_typst_compile(body.data(), body.size(), &topts, &res, &err);
+        } else {
+            BurnMail::WinCommon::WinMathRenderConfig math_cfg{ false, 14.5f };
+            bm_markdown_options_t opts{};
+            opts.struct_size    = sizeof(opts);
+            opts.flags          = BM_MD_GFM | BM_MD_LATEX_MATH | BM_MD_GITHUB_ALERTS;
+            opts.math_renderer  = &BurnMail::WinCommon::RenderLatexToPngWin;
+            opts.math_user_data = &math_cfg;
+            st = bm_markdown_compile(body.data(), body.size(), &opts, &res, &err);
+        }
+        if (st == BM_OK && res && res->html) {
             html = res->html;
+            for (size_t i = 0; i < res->inline_asset_count; ++i) {
+                const auto& a = res->inline_assets[i];
+                if (a.content_id && a.data && a.data_len > 0) {
+                    assets[a.content_id] = std::vector<uint8_t>(a.data, a.data + a.data_len);
+                }
+            }
         }
         bm_error_free(err);
         bm_compiled_markdown_free(res);
@@ -1943,6 +1965,7 @@ void Fluent1App::UpdateComposePreview() {
              + EscapeHtml(body) + "</body></html>";
     }
     float vp_w = std::max(280.0f, static_cast<float>(reading_pane_bg_.ActualWidth()) - 86.0f);
+    preview_renderer_.SetInlineAssets(std::move(assets));
     preview_renderer_.LoadHtml(html, vp_w);
     WriteableBitmap wb{ nullptr };
     float lw = 0.0f, lh = 0.0f;
@@ -1975,11 +1998,25 @@ void Fluent1App::SendMailAsync(
         bm_compiled_markdown_t* compiled = nullptr;
         std::vector<bm_attachment_input_t> inline_atts;
         if (compile_markdown) {
-            bm_markdown_options_t mopts{};
-            mopts.struct_size = sizeof(mopts);
-            mopts.flags = BM_MD_GFM | BM_MD_LATEX_MATH | BM_MD_GITHUB_ALERTS;
+            bool is_typst = (body.rfind("#import", 0) == 0 || body.rfind("#include", 0) == 0 ||
+                             body.rfind("#set ", 0) == 0 || body.rfind("#show ", 0) == 0 || body.rfind("// typst", 0) == 0);
             bm_error_t* merr = nullptr;
-            if (bm_markdown_compile(body.data(), body.size(), &mopts, &compiled, &merr) == BM_OK && compiled) {
+            bm_status_t cst = BM_ERR_INTERNAL;
+            if (is_typst) {
+                bm_typst_options_t topts{};
+                topts.struct_size = sizeof(topts);
+                topts.flags       = BM_TYPST_DEFAULT;
+                cst = bm_typst_compile(body.data(), body.size(), &topts, &compiled, &merr);
+            } else {
+                BurnMail::WinCommon::WinMathRenderConfig math_cfg{ false, 14.5f };
+                bm_markdown_options_t mopts{};
+                mopts.struct_size    = sizeof(mopts);
+                mopts.flags          = BM_MD_GFM | BM_MD_LATEX_MATH | BM_MD_GITHUB_ALERTS;
+                mopts.math_renderer  = &BurnMail::WinCommon::RenderLatexToPngWin;
+                mopts.math_user_data = &math_cfg;
+                cst = bm_markdown_compile(body.data(), body.size(), &mopts, &compiled, &merr);
+            }
+            if (cst == BM_OK && compiled) {
                 for (size_t i = 0; i < compiled->inline_asset_count; ++i) {
                     const auto& a = compiled->inline_assets[i];
                     inline_atts.push_back({ a.filename, a.mime_type, a.data, a.data_len, a.content_id, true });

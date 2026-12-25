@@ -1,4 +1,5 @@
 #include "MetroHtmlCanvas.h"
+#include "../Common/WinMathPngRenderer.h"
 
 #include <windows.h>
 
@@ -54,6 +55,62 @@ std::wstring PickPrimaryFontFamily(const char* family_list) {
 
 MetroHtmlCanvas::~MetroHtmlCanvas() {
     Clear();
+    ClearBitmapCache();
+    if (wic_) { wic_->Release(); wic_ = nullptr; }
+}
+
+void MetroHtmlCanvas::ClearBitmapCache() {
+    for (auto& kv : bitmap_cache_) if (kv.second) kv.second->Release();
+    bitmap_cache_.clear();
+    cached_rt_ = nullptr;
+}
+
+void MetroHtmlCanvas::SetInlineAssets(std::unordered_map<std::string, std::vector<uint8_t>> assets) {
+    ClearBitmapCache();
+    decoded_b64_.clear();
+    inline_assets_ = std::move(assets);
+}
+
+void MetroHtmlCanvas::ClearInlineAssets() {
+    ClearBitmapCache();
+    decoded_b64_.clear();
+    inline_assets_.clear();
+}
+
+const std::vector<uint8_t>* MetroHtmlCanvas::ResolveImageBytes(const std::string& src) {
+    if (src.empty()) return nullptr;
+    if (src.rfind("cid:", 0) == 0) {
+        auto it = inline_assets_.find(src.substr(4));
+        return (it != inline_assets_.end() && !it->second.empty()) ? &it->second : nullptr;
+    }
+    if (src.rfind("data:image/png;base64,", 0) == 0) {
+        auto it = decoded_b64_.find(src);
+        if (it == decoded_b64_.end()) {
+            it = decoded_b64_.emplace(src, WinCommon::detail::DecodeBase64(src.substr(22))).first;
+        }
+        return !it->second.empty() ? &it->second : nullptr;
+    }
+    return nullptr;
+}
+
+ID2D1Bitmap* MetroHtmlCanvas::ResolveBitmap(ID2D1RenderTarget* rt, const std::string& src) {
+    if (!rt || src.empty()) return nullptr;
+    if (cached_rt_ != rt) {
+        ClearBitmapCache();
+        cached_rt_ = rt;
+    }
+    auto it = bitmap_cache_.find(src);
+    if (it != bitmap_cache_.end()) return it->second;
+
+    if (!wic_) {
+        CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic_));
+    }
+    ID2D1Bitmap* bmp = nullptr;
+    if (const auto* bytes = ResolveImageBytes(src)) {
+        bmp = WinCommon::detail::DecodeImageBytesToD2DBitmap(wic_, rt, bytes->data(), bytes->size());
+    }
+    bitmap_cache_[src] = bmp;
+    return bmp;
 }
 
 void MetroHtmlCanvas::Clear() {
@@ -88,46 +145,33 @@ uintptr_t BURNMAIL_CALL MetroHtmlCanvas::CbCreateFont(
 
     IDWriteTextFormat* fmt = nullptr;
     HRESULT hr = self->dwrite_->CreateTextFormat(
-        family.c_str(),
-        nullptr,
-        weight,
-        style,
-        DWRITE_FONT_STRETCH_NORMAL,
-        size,
-        L"zh-CN",
-        &fmt
+        family.c_str(), nullptr, weight, style, DWRITE_FONT_STRETCH_NORMAL, size, L"zh-CN", &fmt
     );
     if (FAILED(hr) || !fmt) {
         hr = self->dwrite_->CreateTextFormat(
-            L"Segoe UI",
-            nullptr,
-            weight,
-            style,
-            DWRITE_FONT_STRETCH_NORMAL,
-            size,
-            L"zh-CN",
-            &fmt
+            L"Segoe UI", nullptr, weight, style, DWRITE_FONT_STRETCH_NORMAL, size, L"zh-CN", &fmt
         );
     }
     if (FAILED(hr) || !fmt) return 0;
     fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
 
+    float real_h = size * 1.28f;
+    float real_base = size * 0.96f;
+    IDWriteTextLayout* layout = nullptr;
+    if (SUCCEEDED(self->dwrite_->CreateTextLayout(L"Ag\u4E2D", 3, fmt, 1000.0f, 1000.0f, &layout)) && layout) {
+        DWRITE_LINE_METRICS lm{};
+        UINT32 count = 0;
+        if (SUCCEEDED(layout->GetLineMetrics(&lm, 1, &count)) && count >= 1 && lm.height > 1.0f) {
+            real_h = lm.height;
+            real_base = lm.baseline;
+        }
+        layout->Release();
+    }
+
     uintptr_t h = self->next_font_++;
-    self->fonts_[h] = { fmt, size, desc->underline, desc->linethrough };
+    self->fonts_[h] = { fmt, size, real_base, desc->underline, desc->linethrough };
 
     if (out_metrics) {
-        IDWriteTextLayout* layout = nullptr;
-        float real_h = size * 1.28f;
-        float real_base = size * 0.96f;
-        if (SUCCEEDED(self->dwrite_->CreateTextLayout(L"Ag中", 3, fmt, 1000.0f, 1000.0f, &layout)) && layout) {
-            DWRITE_LINE_METRICS lm{};
-            UINT32 count = 0;
-            if (SUCCEEDED(layout->GetLineMetrics(&lm, 1, &count)) && count >= 1 && lm.height > 1.0f) {
-                real_h = lm.height;
-                real_base = lm.baseline;
-            }
-            layout->Release();
-        }
         out_metrics->height = real_h;
         out_metrics->ascent = real_base;
         out_metrics->descent = std::max(1.0f, real_h - real_base);
@@ -165,9 +209,19 @@ float BURNMAIL_CALL MetroHtmlCanvas::CbMeasureText(const char* text_utf8, uintpt
     return tm.widthIncludingTrailingWhitespace;
 }
 
-void BURNMAIL_CALL MetroHtmlCanvas::CbGetImageSize(const char*, const char*, float* out_w, float* out_h, void*) {
+void BURNMAIL_CALL MetroHtmlCanvas::CbGetImageSize(const char* src, const char*, float* out_w, float* out_h, void* ud) {
+    auto* self = static_cast<MetroHtmlCanvas*>(ud);
     if (out_w) *out_w = 0.0f;
     if (out_h) *out_h = 0.0f;
+    if (!self || !src || !src[0]) return;
+    if (const auto* bytes = self->ResolveImageBytes(src)) {
+        uint32_t pw = 0, ph = 0;
+        if (WinCommon::detail::ParsePngDims(bytes->data(), bytes->size(), pw, ph)) {
+            float scale = (std::strncmp(src, "cid:math-", 9) == 0 || std::strncmp(src, "cid:typst-", 10) == 0) ? 2.0f : 1.0f;
+            if (out_w) *out_w = static_cast<float>(pw) / scale;
+            if (out_h) *out_h = static_cast<float>(ph) / scale;
+        }
+    }
 }
 
 bool MetroHtmlCanvas::LoadHtml(const std::string& html, float viewport_width) {
@@ -257,7 +311,6 @@ void MetroHtmlCanvas::Draw(
             continue;
         }
 
-        // Fast vertical culling for long emails
         if (cmd.rect.y + cmd.rect.height < vis_top || cmd.rect.y > vis_bot) {
             continue;
         }
@@ -302,23 +355,20 @@ void MetroHtmlCanvas::Draw(
                 if (wt.empty()) break;
 
                 brush->SetColor(ToD2DColor(cmd.color, alpha));
-                D2D1_RECT_F tr = D2D1::RectF(x, y, x + std::max(w + 64.0f, 200.0f), y + std::max(h + 16.0f, 32.0f));
-                rt->DrawTextW(
-                    wt.c_str(),
-                    static_cast<UINT32>(wt.size()),
-                    it->second.format,
-                    tr,
-                    brush,
-                    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT
-                );
-
-                if (it->second.underline) {
-                    float uy = y + h - 2.0f;
-                    rt->DrawLine(D2D1::Point2F(x, uy), D2D1::Point2F(x + w, uy), brush, 1.0f);
-                }
-                if (it->second.linethrough) {
-                    float sy = y + h * 0.52f;
-                    rt->DrawLine(D2D1::Point2F(x, sy), D2D1::Point2F(x + w, sy), brush, 1.0f);
+                IDWriteTextLayout* layout = nullptr;
+                if (dwrite_ && SUCCEEDED(dwrite_->CreateTextLayout(wt.c_str(), static_cast<UINT32>(wt.size()),
+                        it->second.format, 100000.0f, 1000.0f, &layout)) && layout) {
+                    DWRITE_LINE_METRICS lm{};
+                    UINT32 cnt = 0;
+                    float draw_y = y;
+                    if (SUCCEEDED(layout->GetLineMetrics(&lm, 1, &cnt)) && cnt >= 1 && lm.baseline > 0.0f) {
+                        draw_y = y + (it->second.ascent - lm.baseline);
+                    }
+                    DWRITE_TEXT_RANGE range{ 0, static_cast<UINT32>(wt.size()) };
+                    if (it->second.underline) layout->SetUnderline(TRUE, range);
+                    if (it->second.linethrough) layout->SetStrikethrough(TRUE, range);
+                    rt->DrawTextLayout(D2D1::Point2F(x, draw_y), layout, brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+                    layout->Release();
                 }
                 break;
             }
@@ -328,6 +378,18 @@ void MetroHtmlCanvas::Draw(
                 brush->SetColor(ToD2DColor(cmd.color, alpha));
                 float r = std::max(2.0f, std::min(w, h) * 0.4f);
                 rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + w * 0.5f, y + h * 0.5f), r, r), brush);
+                break;
+            }
+            case BM_DRAW_IMAGE:
+            {
+                if (cmd.src && cmd.src[0] && w > 0.5f && h > 0.5f) {
+                    if (ID2D1Bitmap* bmp = ResolveBitmap(rt, cmd.src)) {
+                        rt->DrawBitmap(bmp, D2D1::RectF(x, y, x + w, y + h), alpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                        break;
+                    }
+                }
+                brush->SetColor(D2D1::ColorF(0.92f, 0.94f, 0.97f, alpha));
+                rt->FillRectangle(D2D1::RectF(x, y, x + w, y + h), brush);
                 break;
             }
             default:

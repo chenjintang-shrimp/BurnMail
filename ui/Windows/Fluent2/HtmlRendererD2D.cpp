@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "HtmlRendererD2D.h"
+#include "../Common/WinMathPngRenderer.h"
 
 #include <wrl/client.h>
 #include <robuffer.h>
@@ -28,6 +29,7 @@ struct DWriteFontObj {
     bool underline = false;
     bool linethrough = false;
     float size_px = 15.0f;
+    float ascent = 12.0f;
 };
 
 } // namespace
@@ -52,6 +54,32 @@ HtmlRendererD2D::~HtmlRendererD2D() {
         bm_html_doc_destroy(doc_);
         doc_ = nullptr;
     }
+}
+
+void HtmlRendererD2D::SetInlineAssets(std::unordered_map<std::string, std::vector<uint8_t>> assets) {
+    decoded_b64_.clear();
+    inline_assets_ = std::move(assets);
+}
+
+void HtmlRendererD2D::ClearInlineAssets() {
+    decoded_b64_.clear();
+    inline_assets_.clear();
+}
+
+const std::vector<uint8_t>* HtmlRendererD2D::ResolveImageBytes(const std::string& src) {
+    if (src.empty()) return nullptr;
+    if (src.rfind("cid:", 0) == 0) {
+        auto it = inline_assets_.find(src.substr(4));
+        return (it != inline_assets_.end() && !it->second.empty()) ? &it->second : nullptr;
+    }
+    if (src.rfind("data:image/png;base64,", 0) == 0) {
+        auto it = decoded_b64_.find(src);
+        if (it == decoded_b64_.end()) {
+            it = decoded_b64_.emplace(src, WinCommon::detail::DecodeBase64(src.substr(22))).first;
+        }
+        return !it->second.empty() ? &it->second : nullptr;
+    }
+    return nullptr;
 }
 
 uintptr_t BURNMAIL_CALL HtmlRendererD2D::CreateFontCb(
@@ -86,55 +114,43 @@ uintptr_t BURNMAIL_CALL HtmlRendererD2D::CreateFontCb(
     obj->underline = desc->underline;
     obj->linethrough = desc->linethrough;
     obj->size_px = size_px;
+    obj->ascent = size_px * 1.10f;
 
     HRESULT hr = self->dwrite_factory_->CreateTextFormat(
-        family.c_str(),
-        nullptr,
-        weight,
-        style,
-        DWRITE_FONT_STRETCH_NORMAL,
-        size_px,
-        L"zh-CN",
-        obj->format.put()
+        family.c_str(), nullptr, weight, style, DWRITE_FONT_STRETCH_NORMAL, size_px, L"zh-CN", obj->format.put()
     );
     if (FAILED(hr) || !obj->format) {
         self->dwrite_factory_->CreateTextFormat(
-            L"Segoe UI",
-            nullptr,
-            weight,
-            style,
-            DWRITE_FONT_STRETCH_NORMAL,
-            size_px,
-            L"zh-CN",
-            obj->format.put()
+            L"Segoe UI", nullptr, weight, style, DWRITE_FONT_STRETCH_NORMAL, size_px, L"zh-CN", obj->format.put()
         );
     }
 
+    if (obj->format) obj->format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+
+    float hgt = size_px * 1.45f;
+    float asc = size_px * 1.10f;
+    float dsc = size_px * 0.35f;
     if (obj->format) {
-        obj->format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-    }
-
-    // Measure actual DirectWrite line metrics (covers Segoe UI + Microsoft YaHei CJK fallback)
-    if (out_metrics) {
-        out_metrics->height = size_px * 1.45f;
-        out_metrics->ascent = size_px * 1.10f;
-        out_metrics->descent = size_px * 0.35f;
-        out_metrics->x_height = size_px * 0.52f;
-
-        if (obj->format) {
-            winrt::com_ptr<IDWriteTextLayout> sample;
-            const wchar_t* probe = L"Ag\u4E2D";
-            if (SUCCEEDED(self->dwrite_factory_->CreateTextLayout(
-                    probe, 3, obj->format.get(), 10000.0f, 10000.0f, sample.put()))) {
-                DWRITE_LINE_METRICS lm{};
-                UINT32 actual = 0;
-                if (SUCCEEDED(sample->GetLineMetrics(&lm, 1, &actual)) && actual >= 1 && lm.height > 0.0f) {
-                    out_metrics->height = lm.height;
-                    out_metrics->ascent = lm.baseline;
-                    out_metrics->descent = std::max(1.0f, lm.height - lm.baseline);
-                }
+        winrt::com_ptr<IDWriteTextLayout> sample;
+        const wchar_t* probe = L"Ag\u4E2D";
+        if (SUCCEEDED(self->dwrite_factory_->CreateTextLayout(
+                probe, 3, obj->format.get(), 10000.0f, 10000.0f, sample.put()))) {
+            DWRITE_LINE_METRICS lm{};
+            UINT32 actual = 0;
+            if (SUCCEEDED(sample->GetLineMetrics(&lm, 1, &actual)) && actual >= 1 && lm.height > 0.0f) {
+                hgt = lm.height;
+                asc = lm.baseline;
+                dsc = std::max(1.0f, lm.height - lm.baseline);
             }
         }
+    }
+    obj->ascent = asc;
+
+    if (out_metrics) {
+        out_metrics->height = hgt;
+        out_metrics->ascent = asc;
+        out_metrics->descent = dsc;
+        out_metrics->x_height = size_px * 0.52f;
     }
 
     return reinterpret_cast<uintptr_t>(obj);
@@ -160,12 +176,7 @@ float BURNMAIL_CALL HtmlRendererD2D::MeasureTextCb(
 
     winrt::com_ptr<IDWriteTextLayout> layout;
     if (FAILED(self->dwrite_factory_->CreateTextLayout(
-            wtext.c_str(),
-            static_cast<UINT32>(wtext.size()),
-            font->format.get(),
-            100000.0f,
-            100000.0f,
-            layout.put()))) {
+            wtext.c_str(), static_cast<UINT32>(wtext.size()), font->format.get(), 100000.0f, 100000.0f, layout.put()))) {
         return static_cast<float>(wtext.size()) * font->size_px * 0.55f;
     }
 
@@ -174,6 +185,21 @@ float BURNMAIL_CALL HtmlRendererD2D::MeasureTextCb(
         return metrics.widthIncludingTrailingWhitespace;
     }
     return 0.0f;
+}
+
+void BURNMAIL_CALL HtmlRendererD2D::GetImageSizeCb(const char* src, const char*, float* out_w, float* out_h, void* user_data) {
+    auto* self = static_cast<HtmlRendererD2D*>(user_data);
+    if (out_w) *out_w = 0.0f;
+    if (out_h) *out_h = 0.0f;
+    if (!self || !src || !src[0]) return;
+    if (const auto* bytes = self->ResolveImageBytes(src)) {
+        uint32_t pw = 0, ph = 0;
+        if (WinCommon::detail::ParsePngDims(bytes->data(), bytes->size(), pw, ph)) {
+            float scale = (std::strncmp(src, "cid:math-", 9) == 0 || std::strncmp(src, "cid:typst-", 10) == 0) ? 2.0f : 1.0f;
+            if (out_w) *out_w = static_cast<float>(pw) / scale;
+            if (out_h) *out_h = static_cast<float>(ph) / scale;
+        }
+    }
 }
 
 bool HtmlRendererD2D::LoadHtml(const std::string& html_utf8, float viewport_width) {
@@ -190,6 +216,7 @@ bool HtmlRendererD2D::LoadHtml(const std::string& html_utf8, float viewport_widt
     host.create_font = &HtmlRendererD2D::CreateFontCb;
     host.delete_font = &HtmlRendererD2D::DeleteFontCb;
     host.measure_text = &HtmlRendererD2D::MeasureTextCb;
+    host.get_image_size = &HtmlRendererD2D::GetImageSizeCb;
     host.user_data = this;
 
     bm_error_t* err = nullptr;
@@ -258,11 +285,12 @@ bool HtmlRendererD2D::RenderToBitmap(
 
     rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     rt->BeginDraw();
-    rt->Clear(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+    rt->Clear(dark_bg_ ? D2D1::ColorF(0.118f, 0.118f, 0.118f, 1.0f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
 
     winrt::com_ptr<ID2D1SolidColorBrush> brush;
     rt->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::Black), brush.put());
 
+    std::unordered_map<std::string, ID2D1Bitmap*> pass_bmps;
     int clip_depth = 0;
     for (size_t i = 0; i < list->count; ++i) {
         const auto& cmd = list->commands[i];
@@ -299,10 +327,16 @@ bool HtmlRendererD2D::RenderToBitmap(
                                 100000.0f,
                                 100000.0f,
                                 layout.put()))) {
+                            DWRITE_LINE_METRICS lm{};
+                            UINT32 cnt = 0;
+                            float draw_y = cmd.rect.y;
+                            if (SUCCEEDED(layout->GetLineMetrics(&lm, 1, &cnt)) && cnt >= 1 && lm.baseline > 0.0f) {
+                                draw_y = cmd.rect.y + (font->ascent - lm.baseline);
+                            }
                             DWRITE_TEXT_RANGE range{0, static_cast<UINT32>(wtext.size())};
                             if (font->underline) layout->SetUnderline(TRUE, range);
                             if (font->linethrough) layout->SetStrikethrough(TRUE, range);
-                            rt->DrawTextLayout(D2D1::Point2F(cmd.rect.x, cmd.rect.y), layout.get(), brush.get());
+                            rt->DrawTextLayout(D2D1::Point2F(cmd.rect.x, draw_y), layout.get(), brush.get());
                         }
                     }
                 }
@@ -342,10 +376,28 @@ bool HtmlRendererD2D::RenderToBitmap(
                     --clip_depth;
                 }
                 break;
-            case BM_DRAW_IMAGE:
-                brush->SetColor(D2D1::ColorF(0.92f, 0.94f, 0.97f, 1.0f));
-                rt->FillRoundedRectangle(D2D1::RoundedRect(r, 6.0f, 6.0f), brush.get());
+            case BM_DRAW_IMAGE: {
+                ID2D1Bitmap* bmp = nullptr;
+                if (cmd.src && cmd.src[0] && cmd.rect.width > 0.5f && cmd.rect.height > 0.5f) {
+                    std::string key(cmd.src);
+                    auto bit = pass_bmps.find(key);
+                    if (bit != pass_bmps.end()) {
+                        bmp = bit->second;
+                    } else {
+                        if (const auto* bytes = ResolveImageBytes(key)) {
+                            bmp = WinCommon::detail::DecodeImageBytesToD2DBitmap(wic_factory_.get(), rt.get(), bytes->data(), bytes->size());
+                        }
+                        pass_bmps[key] = bmp;
+                    }
+                }
+                if (bmp) {
+                    rt->DrawBitmap(bmp, r, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                } else {
+                    brush->SetColor(D2D1::ColorF(0.92f, 0.94f, 0.97f, 1.0f));
+                    rt->FillRoundedRectangle(D2D1::RoundedRect(r, 6.0f, 6.0f), brush.get());
+                }
                 break;
+            }
         }
     }
     while (clip_depth-- > 0) {
@@ -353,6 +405,7 @@ bool HtmlRendererD2D::RenderToBitmap(
     }
 
     rt->EndDraw();
+    for (auto& kv : pass_bmps) if (kv.second) kv.second->Release();
     bm_draw_list_free(list);
 
     winrt::Microsoft::UI::Xaml::Media::Imaging::WriteableBitmap wb(

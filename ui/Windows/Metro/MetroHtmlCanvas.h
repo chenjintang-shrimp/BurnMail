@@ -4,9 +4,12 @@
 
 #include <d2d1.h>
 #include <dwrite.h>
+#include <wincodec.h>
 
+#include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace BurnMail::Metro {
 
@@ -19,6 +22,8 @@ public:
     MetroHtmlCanvas& operator=(const MetroHtmlCanvas&) = delete;
 
     void SetDWriteFactory(IDWriteFactory* dwrite) { dwrite_ = dwrite; }
+    void SetInlineAssets(std::unordered_map<std::string, std::vector<uint8_t>> assets);
+    void ClearInlineAssets();
 
     bool LoadHtml(const std::string& html, float viewport_width);
     void Layout(float viewport_width);
@@ -47,6 +52,7 @@ private:
     struct FontEntry {
         IDWriteTextFormat* format      = nullptr;
         float              size        = 15.0f;
+        float              ascent      = 12.0f;
         bool               underline   = false;
         bool               linethrough = false;
     };
@@ -56,11 +62,20 @@ private:
     static float BURNMAIL_CALL CbMeasureText(const char* text_utf8, uintptr_t font, void* ud);
     static void BURNMAIL_CALL CbGetImageSize(const char* src, const char* baseurl, float* out_w, float* out_h, void* ud);
 
+    const std::vector<uint8_t>* ResolveImageBytes(const std::string& src);
+    ID2D1Bitmap* ResolveBitmap(ID2D1RenderTarget* rt, const std::string& src);
+    void ClearBitmapCache();
+
     IDWriteFactory*                         dwrite_    = nullptr;
+    IWICImagingFactory*                     wic_       = nullptr;
+    ID2D1RenderTarget*                      cached_rt_ = nullptr;
     bm_html_doc_t*                          doc_       = nullptr;
     bm_draw_list_t*                         draw_list_ = nullptr;
     uintptr_t                               next_font_ = 1;
     std::unordered_map<uintptr_t, FontEntry> fonts_;
+    std::unordered_map<std::string, std::vector<uint8_t>> inline_assets_;
+    std::unordered_map<std::string, std::vector<uint8_t>> decoded_b64_;
+    std::unordered_map<std::string, ID2D1Bitmap*>         bitmap_cache_;
     float                                   layout_w_  = 0.0f;
     float                                   content_w_ = 0.0f;
     float                                   content_h_ = 0.0f;

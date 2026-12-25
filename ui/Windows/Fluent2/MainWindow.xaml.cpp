@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "MainWindow.xaml.h"
 #include "../Common/UiSwitcher.h"
+#include "../Common/WinMathPngRenderer.h"
 #if __has_include("MainWindow.g.cpp")
 #    include "MainWindow.g.cpp"
 #endif
@@ -1483,16 +1484,35 @@ void MainWindow::RenderComposePreview()
     auto chk = ComposeMarkdownToggle().IsChecked();
     bool use_md = chk ? chk.Value() : true;
     std::string html;
+    std::unordered_map<std::string, std::vector<uint8_t>> assets;
+    bool is_typst = (md.rfind("#import", 0) == 0 || md.rfind("#include", 0) == 0 ||
+                     md.rfind("#set ", 0) == 0 || md.rfind("#show ", 0) == 0 || md.rfind("// typst", 0) == 0);
     if (use_md) {
-        bm_markdown_options_t mopts{};
-        mopts.struct_size = sizeof(mopts);
-        mopts.flags = BM_MD_GFM | BM_MD_LATEX_MATH | BM_MD_GITHUB_ALERTS;
-        if (dark_paper_) mopts.flags |= BM_MD_DARK_THEME;
-
         bm_compiled_markdown_t* compiled = nullptr;
         bm_error_t* err = nullptr;
-        if (bm_markdown_compile(md.data(), md.size(), &mopts, &compiled, &err) == BM_OK && compiled && compiled->html) {
+        bm_status_t st = BM_ERR_INTERNAL;
+        if (is_typst) {
+            bm_typst_options_t topts{};
+            topts.struct_size = sizeof(topts);
+            topts.flags       = BM_TYPST_DEFAULT | (dark_paper_ ? BM_TYPST_DARK_THEME : 0);
+            st = bm_typst_compile(md.data(), md.size(), &topts, &compiled, &err);
+        } else {
+            BurnMail::WinCommon::WinMathRenderConfig math_cfg{ dark_paper_, 14.5f };
+            bm_markdown_options_t mopts{};
+            mopts.struct_size    = sizeof(mopts);
+            mopts.flags          = BM_MD_GFM | BM_MD_LATEX_MATH | BM_MD_GITHUB_ALERTS | (dark_paper_ ? BM_MD_DARK_THEME : 0);
+            mopts.math_renderer  = &BurnMail::WinCommon::RenderLatexToPngWin;
+            mopts.math_user_data = &math_cfg;
+            st = bm_markdown_compile(md.data(), md.size(), &mopts, &compiled, &err);
+        }
+        if (st == BM_OK && compiled && compiled->html) {
             html = compiled->html;
+            for (size_t i = 0; i < compiled->inline_asset_count; ++i) {
+                const auto& a = compiled->inline_assets[i];
+                if (a.content_id && a.data && a.data_len > 0) {
+                    assets[a.content_id] = std::vector<uint8_t>(a.data, a.data + a.data_len);
+                }
+            }
         }
         bm_error_free(err);
         bm_compiled_markdown_free(compiled);
@@ -1512,6 +1532,8 @@ void MainWindow::RenderComposePreview()
     if (viewport_w < 320.0f) viewport_w = 600.0f;
     float scale = static_cast<float>(RootGrid().XamlRoot() ? RootGrid().XamlRoot().RasterizationScale() : 1.0);
 
+    compose_preview_renderer_.SetDarkBackground(dark_paper_);
+    compose_preview_renderer_.SetInlineAssets(std::move(assets));
     if (compose_preview_renderer_.LoadHtml(html, viewport_w)) {
         Media::Imaging::WriteableBitmap wb{ nullptr };
         float lw = 0.0f, lh = 0.0f;
@@ -1592,11 +1614,25 @@ void MainWindow::SendMailAsync(
         bm_compiled_markdown_t* compiled = nullptr;
         std::vector<bm_attachment_input_t> inline_atts;
         if (compile_markdown) {
-            bm_markdown_options_t mopts{};
-            mopts.struct_size = sizeof(mopts);
-            mopts.flags = BM_MD_GFM | BM_MD_LATEX_MATH | BM_MD_GITHUB_ALERTS;
+            bool is_typst = (body.rfind("#import", 0) == 0 || body.rfind("#include", 0) == 0 ||
+                             body.rfind("#set ", 0) == 0 || body.rfind("#show ", 0) == 0 || body.rfind("// typst", 0) == 0);
             bm_error_t* merr = nullptr;
-            if (bm_markdown_compile(body.data(), body.size(), &mopts, &compiled, &merr) == BM_OK && compiled) {
+            bm_status_t cst = BM_ERR_INTERNAL;
+            if (is_typst) {
+                bm_typst_options_t topts{};
+                topts.struct_size = sizeof(topts);
+                topts.flags       = BM_TYPST_DEFAULT;
+                cst = bm_typst_compile(body.data(), body.size(), &topts, &compiled, &merr);
+            } else {
+                BurnMail::WinCommon::WinMathRenderConfig math_cfg{ false, 14.5f };
+                bm_markdown_options_t mopts{};
+                mopts.struct_size    = sizeof(mopts);
+                mopts.flags          = BM_MD_GFM | BM_MD_LATEX_MATH | BM_MD_GITHUB_ALERTS;
+                mopts.math_renderer  = &BurnMail::WinCommon::RenderLatexToPngWin;
+                mopts.math_user_data = &math_cfg;
+                cst = bm_markdown_compile(body.data(), body.size(), &mopts, &compiled, &merr);
+            }
+            if (cst == BM_OK && compiled) {
                 for (size_t i = 0; i < compiled->inline_asset_count; ++i) {
                     const auto& a = compiled->inline_assets[i];
                     bm_attachment_input_t att{};

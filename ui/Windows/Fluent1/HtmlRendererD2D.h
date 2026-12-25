@@ -2,6 +2,11 @@
 
 #include "pch.h"
 
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
 namespace BurnMail::Fluent1 {
 
 class HtmlRendererD2D {
@@ -11,6 +16,10 @@ public:
 
     HtmlRendererD2D(const HtmlRendererD2D&) = delete;
     HtmlRendererD2D& operator=(const HtmlRendererD2D&) = delete;
+
+    void SetInlineAssets(std::unordered_map<std::string, std::vector<uint8_t>> assets);
+    void ClearInlineAssets();
+    void SetDarkBackground(bool dark) { dark_bg_ = dark; }
 
     bool LoadHtml(const std::string& html_utf8, float viewport_width);
     bool RenderToBitmap(
@@ -28,6 +37,9 @@ private:
     static uintptr_t BURNMAIL_CALL CreateFontCb(const bm_font_desc_t* desc, bm_font_metrics_t* out_metrics, void* user_data);
     static void BURNMAIL_CALL DeleteFontCb(uintptr_t font_handle, void* user_data);
     static float BURNMAIL_CALL MeasureTextCb(const char* text_utf8, uintptr_t font_handle, void* user_data);
+    static void BURNMAIL_CALL GetImageSizeCb(const char* src, const char* baseurl, float* out_w, float* out_h, void* user_data);
+
+    const std::vector<uint8_t>* ResolveImageBytes(const std::string& src);
 
     winrt::com_ptr<ID2D1Factory> d2d_factory_;
     winrt::com_ptr<IDWriteFactory> dwrite_factory_;
@@ -35,6 +47,9 @@ private:
 
     bm_html_doc_t* doc_ = nullptr;
     float last_width_ = 0.0f;
+    bool dark_bg_ = false;
+    std::unordered_map<std::string, std::vector<uint8_t>> inline_assets_;
+    std::unordered_map<std::string, std::vector<uint8_t>> decoded_b64_;
 };
 
 } // namespace BurnMail::Fluent1
