@@ -32,6 +32,8 @@ extern "C"
 		/* Custom provider endpoints (ignored when provider != BM_OAUTH_CUSTOM) */
 		const char *        auth_endpoint;
 		const char *        token_endpoint;
+		const char *        ca_bundle_path; /* Optional custom CA bundle PEM path */
+		bm_proxy_config_t   proxy;          /* Zero-init defaults to BM_PROXY_SYSTEM */
 	} bm_oauth_config_t;
 
 	typedef struct bm_oauth_auth_request

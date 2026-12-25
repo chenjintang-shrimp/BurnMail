@@ -36,7 +36,7 @@ extern "C"
 		const char *message; /* UTF-8 diagnostic message, owned by bm_error_t. */
 	} bm_error_t;
 
-BURNMAIL_API void BURNMAIL_CALL bm_error_free(bm_error_t *err);
+	BURNMAIL_API void BURNMAIL_CALL bm_error_free(bm_error_t *err);
 
 	#ifdef __cplusplus
 }

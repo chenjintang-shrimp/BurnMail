@@ -54,6 +54,7 @@ extern "C"
 		/* Optional custom CA bundle PEM path (useful on Win7/Android) */
 		int32_t connect_timeout_ms; /* 0 uses default (15000 ms) */
 		int32_t request_timeout_ms; /* 0 uses default (60000 ms) */
+		bm_proxy_config_t proxy; /* Zero-init defaults to BM_PROXY_SYSTEM */
 		bm_token_refreshed_cb on_token_refreshed;
 		void *user_data;
 	} bm_client_options_t;

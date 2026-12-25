@@ -38,6 +38,21 @@ extern "C"
 		BM_AUTH_OAUTH2_XOAUTH2 = 1
 	} bm_auth_kind_t;
 
+	typedef enum bm_proxy_mode
+	{
+		BM_PROXY_SYSTEM = 0, /* Default: auto-detect and apply OS system proxy */
+		BM_PROXY_DIRECT = 1, /* Force direct connection (bypass system & env proxies) */
+		BM_PROXY_MANUAL = 2  /* Use explicit proxy_url */
+	} bm_proxy_mode_t;
+
+	typedef struct bm_proxy_config
+	{
+		bm_proxy_mode_t mode;
+		const char *    proxy_url;
+		/* Used when mode == BM_PROXY_MANUAL, e.g. http://127.0.0.1:7890 or socks5h://... */
+		const char *    no_proxy; /* Optional comma-separated bypass hosts */
+	} bm_proxy_config_t;
+
 	typedef struct bm_address
 	{
 		const char *display_name; /* Optional, UTF-8 */

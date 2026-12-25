@@ -7,5 +7,6 @@
 #include "burnmail/oauth.h"
 #include "burnmail/client.h"
 #include "burnmail/mail.h"
+#include "burnmail/html_render.h"
 
 #endif /* BURNMAIL_H */
