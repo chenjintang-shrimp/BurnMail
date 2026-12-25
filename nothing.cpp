@@ -6,6 +6,7 @@
 #include "burnmail/error.h"
 #include "burnmail/export.h"
 #include "burnmail/html_render.h"
+#include "burnmail/lsp.h"
 #include "burnmail/mail.h"
 #include "burnmail/markdown.h"
 #include "burnmail/oauth.h"

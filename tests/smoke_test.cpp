@@ -1,8 +1,16 @@
 #include "burnmail/burnmail.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iostream>
+#include <string>
+#include <thread>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 #define CHECK(cond)                                                              \
     do {                                                                         \
@@ -12,8 +20,94 @@
         }                                                                        \
     } while (0)
 
-int main()
+namespace {
+
+void send_mock_lsp(const std::string &body)
 {
+	std::string frame = "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+	std::fwrite(frame.data(), 1, frame.size(), stdout);
+	std::fflush(stdout);
+}
+
+int run_mock_lsp_server()
+{
+#ifdef _WIN32
+	_setmode(_fileno(stdin), _O_BINARY);
+	_setmode(_fileno(stdout), _O_BINARY);
+#endif
+	for (;;)
+	{
+		std::string line;
+		size_t      cl = 0;
+		int         ch = 0;
+		bool        got = false;
+		while ((ch = std::fgetc(stdin)) != EOF)
+		{
+			if (ch == '\r') continue;
+			if (ch == '\n')
+			{
+				if (line.empty()) { if (got) break; continue; }
+				got = true;
+				if (line.rfind("Content-Length:", 0) == 0)
+					cl = static_cast<size_t>(std::strtoull(line.c_str() + 15, nullptr, 10));
+				line.clear();
+			}
+			else line.push_back(static_cast<char>(ch));
+		}
+		if (!got || cl == 0) break;
+		std::string body(cl, '\0');
+		if (std::fread(body.data(), 1, cl, stdin) != cl) break;
+
+		auto extract_id = [&]() -> std::string {
+			auto p = body.find("\"id\":");
+			if (p == std::string::npos) return "null";
+			p += 5;
+			while (p < body.size() && (body[p] == ' ' || body[p] == '\t')) ++p;
+			size_t e = p;
+			while (e < body.size() && body[e] >= '0' && body[e] <= '9') ++e;
+			return body.substr(p, e - p);
+		};
+
+		if (body.find("\"method\":\"initialize\"") != std::string::npos)
+		{
+			send_mock_lsp("{\"jsonrpc\":\"2.0\",\"id\":" + extract_id() + ",\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"completionProvider\":{}}}}");
+		}
+		else if (body.find("\"method\":\"textDocument/didOpen\"") != std::string::npos)
+		{
+			send_mock_lsp("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///draft.typ\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":0,\"character\":2},\"end\":{\"line\":0,\"character\":8}},\"severity\":2,\"code\":\"W01\",\"message\":\"Mock Typst warning\"}]}}");
+		}
+		else if (body.find("\"method\":\"textDocument/completion\"") != std::string::npos)
+		{
+			send_mock_lsp("{\"jsonrpc\":\"2.0\",\"id\":" + extract_id() + ",\"result\":{\"isIncomplete\":false,\"items\":[{\"label\":\"#heading\",\"kind\":3,\"detail\":\"Typst heading\",\"insertText\":\"#heading[\"}]}}");
+		}
+		else if (body.find("\"method\":\"textDocument/hover\"") != std::string::npos)
+		{
+			send_mock_lsp("{\"jsonrpc\":\"2.0\",\"id\":" + extract_id() + ",\"result\":{\"contents\":{\"kind\":\"markdown\",\"value\":\"**#heading** renders a section heading\"}}}");
+		}
+		else if (body.find("\"method\":\"tinymist/exportPdf\"") != std::string::npos)
+		{
+			send_mock_lsp("{\"jsonrpc\":\"2.0\",\"id\":" + extract_id() + ",\"result\":{\"exported\":true}}");
+		}
+		else if (body.find("\"method\":\"shutdown\"") != std::string::npos)
+		{
+			send_mock_lsp("{\"jsonrpc\":\"2.0\",\"id\":" + extract_id() + ",\"result\":null}");
+		}
+		else if (body.find("\"method\":\"exit\"") != std::string::npos)
+		{
+			break;
+		}
+	}
+	return 0;
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+	if (argc > 1 && std::strcmp(argv[1], "--mock-lsp") == 0)
+	{
+		return run_mock_lsp_server();
+	}
 	CHECK(bm_abi_version() == BURNMAIL_ABI_VERSION);
 	CHECK(std::strcmp(bm_version_string(), "0.1.0") == 0);
 	CHECK(bm_global_init() == BM_OK);
@@ -229,6 +323,64 @@ int main()
 		CHECK(std::strstr(with_png->html, "cid:math-1@burnmail") != nullptr);
 		CHECK(std::strstr(with_png->html, "cid:math-2@burnmail") != nullptr);
 		bm_compiled_markdown_free(with_png);
+	}
+
+	// 7. Test generic stdio JSON-RPC LSP bridge end-to-end (self re-exec --mock-lsp)
+	{
+		const char *mock_args[1] = {"--mock-lsp"};
+		bm_lsp_options_t lopts{};
+		lopts.struct_size     = sizeof(lopts);
+		lopts.command         = argv[0];
+		lopts.args            = mock_args;
+		lopts.arg_count       = 1;
+		lopts.init_timeout_ms = 3000;
+
+		bm_lsp_session_t *lsp = nullptr;
+		bm_error_t       *err = nullptr;
+		CHECK(bm_lsp_session_start(&lopts, &lsp, &err) == BM_OK);
+		CHECK(err == nullptr);
+		CHECK(lsp != nullptr);
+		CHECK(bm_lsp_session_is_alive(lsp));
+
+		CHECK(bm_lsp_did_open(lsp, "file:///draft.typ", "typst", 1, "= Hello\n#hea", &err) == BM_OK);
+		CHECK(bm_lsp_did_change(lsp, "file:///draft.typ", 2, "= Hello\n#head", &err) == BM_OK);
+
+		// Wait briefly for async publishDiagnostics notification to arrive
+		bm_lsp_diagnostic_list_t *diags = nullptr;
+		for (int attempt = 0; attempt < 20; ++attempt)
+		{
+			CHECK(bm_lsp_poll_diagnostics(lsp, "file:///draft.typ", &diags, &err) == BM_OK);
+			if (diags && diags->count > 0) break;
+			bm_lsp_diagnostic_list_free(diags);
+			diags = nullptr;
+			std::this_thread::sleep_for(std::chrono::milliseconds(25));
+		}
+		CHECK(diags != nullptr && diags->count == 1);
+		CHECK(diags->items[0].severity == 2);
+		CHECK(std::strcmp(diags->items[0].code, "W01") == 0);
+		CHECK(std::strcmp(diags->items[0].message, "Mock Typst warning") == 0);
+		bm_lsp_diagnostic_list_free(diags);
+
+		bm_lsp_completion_list_t *comp = nullptr;
+		CHECK(bm_lsp_complete(lsp, "file:///draft.typ", 1, 5, 2000, &comp, &err) == BM_OK);
+		CHECK(comp != nullptr && comp->count == 1);
+		CHECK(std::strcmp(comp->items[0].label, "#heading") == 0);
+		CHECK(std::strcmp(comp->items[0].insert_text, "#heading[") == 0);
+		bm_lsp_completion_list_free(comp);
+
+		bm_lsp_hover_t *hover = nullptr;
+		CHECK(bm_lsp_hover(lsp, "file:///draft.typ", 1, 2, 2000, &hover, &err) == BM_OK);
+		CHECK(hover != nullptr && hover->contents != nullptr);
+		CHECK(std::strstr(hover->contents, "#heading") != nullptr);
+		bm_lsp_hover_free(hover);
+
+		char *raw_res = nullptr;
+		CHECK(bm_lsp_raw_request(lsp, "tinymist/exportPdf", "{\"uri\":\"file:///draft.typ\"}", 2000, &raw_res, &err) == BM_OK);
+		CHECK(raw_res != nullptr && std::strstr(raw_res, "\"exported\":true") != nullptr);
+		bm_string_free(raw_res);
+
+		CHECK(bm_lsp_did_close(lsp, "file:///draft.typ", &err) == BM_OK);
+		bm_lsp_session_stop(lsp);
 	}
 
 	bm_global_cleanup();
