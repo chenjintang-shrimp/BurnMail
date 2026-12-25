@@ -91,8 +91,8 @@ private:
 
     void ApplyDwmBackdropForCurrentPreset();
     bool UseCustomTitleBar() const { return glass_backend_ != GlassBackend::NativeWin7Frame; }
-    float GlassBarH() const { return UseCustomTitleBar() ? 32.0f : 0.0f; }
-    float TopTotalH() const { return GlassBarH() + 44.0f; }
+    float GlassBarH() const { return UseCustomTitleBar() ? 29.0f : 0.0f; }
+    float TopTotalH() const { return GlassBarH() + 34.0f; }
     float OverlayFieldsTop() const { return TopTotalH() + (UseCustomTitleBar() ? 266.0f : 226.0f); }
     float FrameInset() const;
     void DrawGlassTitleBar(const AeroGlassPreset& p, float W);

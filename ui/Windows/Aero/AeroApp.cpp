@@ -16,11 +16,12 @@ namespace {
 
 constexpr UINT WM_APP_UITASK = WM_APP + 1;
 
-constexpr float kGlassBarH   = 32.0f;
-constexpr float kStatusBarH  = 24.0f;
-constexpr float kMsgRowH     = 76.0f;
+constexpr float kGlassBarH   = 29.0f;
+constexpr float kStatusBarH  = 22.0f;
+constexpr float kListHdrH    = 30.0f;
+constexpr float kMsgRowH     = 68.0f;
 constexpr float kOverlayW    = 360.0f;
-constexpr float kGlassFrameW = 7.0f;
+constexpr float kGlassFrameW = 5.0f;
 
 constexpr int kCmdNew      = 101;
 constexpr int kCmdSync     = 102;
@@ -347,8 +348,8 @@ void AeroApp::LayoutNativeControls() {
     float inner_r = client_w_ - fx;
 
     // Windows 7 Explorer-style rounded search box on the right of the glossy Command Bar
-    float search_w = std::clamp((client_w_ - fx * 2.0f) * 0.22f, 180.0f, 256.0f);
-    place(edit_search_, inner_r - search_w - 6.0f, gbar + 12.0f, search_w - 30.0f, 19.0f, !overlay_open_);
+    float search_w = std::clamp((client_w_ - fx * 2.0f) * 0.22f, 180.0f, 248.0f);
+    place(edit_search_, inner_r - search_w - 4.0f, gbar + 8.0f, search_w - 28.0f, 18.0f, !overlay_open_);
 
     // Full-pane Compose controls (dedicated From row above To/Subject)
     float rx = fx + nav_width_ + list_width_ + 2.0f;
@@ -764,16 +765,16 @@ void AeroApp::DrawGlassTitleBar(const AeroGlassPreset& p, float W) {
     float fx = FrameInset();
 
     // Glossy Frutiger Aero blue orb app icon + soft radial Gaussian title glow (ZERO flat white box!)
-    DrawAeroOrb(rt_, brush_, fx + 12.0f, kGlassBarH * 0.5f, 8.0f, 0x5CC8FF, p.accent_dark, 1.0f);
+    DrawAeroOrb(rt_, brush_, fx + 10.0f, kGlassBarH * 0.5f, 7.5f, 0x5CC8FF, p.accent_dark, 1.0f);
 
     if (!p.dark_glass) {
-        DrawAeroTextGlow(rt_, fx + 54.0f, kGlassBarH * 0.5f, 44.0f, 13.0f, 0.78f);
+        DrawAeroTextGlow(rt_, fx + 50.0f, kGlassBarH * 0.5f, 42.0f, 12.0f, 0.78f);
     }
     brush_->SetColor(p.dark_glass ? Hex(0xFFFFFF) : Hex(0x0B1928));
-    rt_->DrawTextW(L"BurnMail", 8, tf_title_, D2D1::RectF(fx + 27.0f, 7.0f, 220.0f, kGlassBarH), brush_);
+    rt_->DrawTextW(L"BurnMail", 8, tf_title_, D2D1::RectF(fx + 23.0f, 5.5f, 220.0f, kGlassBarH), brush_);
 
     // Authentic flush-top unified Windows 7 Aero Glass Caption Button Housing (29 | 28 | 47, height 20px)
-    float right = W - std::max(fx, 6.0f);
+    float right = W - std::max(fx, 5.0f);
     float top = 0.0f;
     float bot = 20.0f;
     cap_rects_[2] = D2D1::RectF(right - 47.0f, top, right, bot);
@@ -808,60 +809,60 @@ void AeroApp::DrawAeroCommandBar(const AeroGlassPreset& p, float fx, float fw) {
         }
     }
 
-    float bx = fx + 8.0f;
-    float by = gbar + 7.0f;
-    float bh = 30.0f;
+    float bx = fx + 6.0f;
+    float by = gbar + 4.0f;
+    float bh = 26.0f;
     for (size_t i = 0; i < cmd_buttons_.size(); ++i) {
         auto& b = cmd_buttons_[i];
         if (i == 2 || i == 5) {
             brush_->SetColor(Hex(0xB4C7DC));
-            rt_->FillRectangle(D2D1::RectF(bx + 2.0f, by + 4.0f, bx + 3.0f, by + bh - 4.0f), brush_);
+            rt_->FillRectangle(D2D1::RectF(bx + 1.0f, by + 3.0f, bx + 2.0f, by + bh - 3.0f), brush_);
             brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.78f));
-            rt_->FillRectangle(D2D1::RectF(bx + 3.0f, by + 4.0f, bx + 4.0f, by + bh - 4.0f), brush_);
-            bx += 10.0f;
+            rt_->FillRectangle(D2D1::RectF(bx + 2.0f, by + 3.0f, bx + 3.0f, by + bh - 3.0f), brush_);
+            bx += 7.0f;
         }
 
-        float bw = 34.0f + static_cast<float>(b.label.size()) * 7.4f + 12.0f;
+        float bw = 28.0f + static_cast<float>(b.label.size()) * 6.9f + 10.0f;
         b.rect = D2D1::RectF(bx, by, bx + bw, by + bh);
 
         bool pressed = (pressed_cmd_id_ == b.id && b.enabled);
         float g = b.glow;
         if (pressed) {
-            DrawAeroGlossRect(rt_, brush_, b.rect, 3.0f,
+            DrawAeroGlossRect(rt_, brush_, b.rect, 2.5f,
                 Hex(0xD8EEFB), Hex(0xC0E2F8), Hex(0x98D1F4), Hex(0xB4DFF8),
                 Hex(0x2C628B), D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.4f),
                 Hex(0x66D2FF, 0.58f));
         } else if (g > 0.01f) {
-            DrawAeroGlossRect(rt_, brush_, b.rect, 3.0f,
+            DrawAeroGlossRect(rt_, brush_, b.rect, 2.5f,
                 Hex(0xF2FAFF, g), Hex(0xDDF0FD, g), Hex(0xBBE3FB, g), Hex(0xD2ECFC, g),
                 Hex(0x3C7FB1, g * 0.9f), D2D1::ColorF(1.0f, 1.0f, 1.0f, g * 0.85f),
                 Hex(0x88E2FF, 0.72f * g));
         }
 
         float alpha = b.enabled ? 1.0f : 0.42f;
-        float icx = b.rect.left + 16.0f;
+        float icx = b.rect.left + 13.5f;
         float icy = (b.rect.top + b.rect.bottom) * 0.5f;
-        if (!sys_icons_.Draw(rt_, b.icon, icx, icy, 16.0f, alpha)) {
-            DrawAeroIcon(d2d_factory_, rt_, brush_, b.icon, icx, icy, 15.0f, Hex(p.accent_dark, alpha), Hex(p.glass_tint, 0.45f * alpha));
+        if (!sys_icons_.Draw(rt_, b.icon, icx, icy, 15.0f, alpha)) {
+            DrawAeroIcon(d2d_factory_, rt_, brush_, b.icon, icx, icy, 14.0f, Hex(p.accent_dark, alpha), Hex(p.glass_tint, 0.45f * alpha));
         }
 
         brush_->SetColor(Hex(0x1B2B3C, alpha));
         rt_->DrawTextW(b.label.c_str(), static_cast<UINT32>(b.label.size()), tf_cmd_,
-            D2D1::RectF(b.rect.left + 29.0f, b.rect.top + 6.5f, b.rect.right - 6.0f, b.rect.bottom), brush_);
+            D2D1::RectF(b.rect.left + 25.0f, b.rect.top + 4.5f, b.rect.right - 5.0f, b.rect.bottom), brush_);
 
-        bx += bw + 4.0f;
+        bx += bw + 2.0f;
     }
 
     if (!overlay_open_) {
-        float search_w = std::clamp(fw * 0.22f, 180.0f, 256.0f);
-        D2D1_RECT_F sr = D2D1::RectF(fx + fw - search_w - 10.0f, gbar + 8.0f, fx + fw - 8.0f, gbar + 35.0f);
+        float search_w = std::clamp(fw * 0.22f, 180.0f, 248.0f);
+        D2D1_RECT_F sr = D2D1::RectF(fx + fw - search_w - 6.0f, gbar + 5.0f, fx + fw - 6.0f, gbar + 29.0f);
         bool focused = (GetFocus() == edit_search_);
         brush_->SetColor(Hex(0xFFFFFF));
-        rt_->FillRoundedRectangle(D2D1::RoundedRect(sr, 2.5f, 2.5f), brush_);
+        rt_->FillRoundedRectangle(D2D1::RoundedRect(sr, 2.0f, 2.0f), brush_);
         brush_->SetColor(focused ? Hex(0x3C7FB1) : Hex(0xABBFD6));
-        rt_->DrawRoundedRectangle(D2D1::RoundedRect(sr, 2.5f, 2.5f), brush_, 1.1f);
-        if (!sys_icons_.Draw(rt_, AeroIconKind::Search, sr.right - 14.0f, (sr.top + sr.bottom) * 0.5f, 15.0f, 1.0f)) {
-            DrawAeroIcon(d2d_factory_, rt_, brush_, AeroIconKind::Search, sr.right - 14.0f, (sr.top + sr.bottom) * 0.5f, 13.0f, Hex(p.accent), Hex(p.glass_tint, 0.35f));
+        rt_->DrawRoundedRectangle(D2D1::RoundedRect(sr, 2.0f, 2.0f), brush_, 1.0f);
+        if (!sys_icons_.Draw(rt_, AeroIconKind::Search, sr.right - 13.0f, (sr.top + sr.bottom) * 0.5f, 14.0f, 1.0f)) {
+            DrawAeroIcon(d2d_factory_, rt_, brush_, AeroIconKind::Search, sr.right - 13.0f, (sr.top + sr.bottom) * 0.5f, 12.5f, Hex(p.accent), Hex(p.glass_tint, 0.35f));
         }
     }
 }
@@ -876,21 +877,21 @@ void AeroApp::DrawNavPane(const AeroGlassPreset& p, float fx, float bot) {
 
     rt_->PushAxisAlignedClip(D2D1::RectF(fx, top_h, fx + nav_width_, bot), D2D1_ANTIALIAS_MODE_ALIASED);
 
-    float list_top = top_h + 8.0f;
+    float list_top = top_h + 4.0f;
     float y = list_top - nav_scroll_.pos;
 
     int selected_i = -1;
     for (size_t i = 0; i < nav_items_.size(); ++i) {
         auto& item = nav_items_[i];
-        float row_h = item.is_account ? 28.0f : 30.0f;
-        item.rect = D2D1::RectF(fx + 6.0f, y, fx + nav_width_ - 6.0f, y + row_h);
+        float row_h = item.is_account ? 22.0f : 24.0f;
+        item.rect = D2D1::RectF(fx + 4.0f, y, fx + nav_width_ - 4.0f, y + row_h);
 
         bool sel = false;
         if (item.is_unified && active_nav_.is_unified) sel = true;
         else if (!item.is_unified && !active_nav_.is_unified && !item.is_account
                  && item.account_id == active_nav_.account_id && item.folder_id == active_nav_.folder_id) sel = true;
         if (sel) selected_i = static_cast<int>(i);
-        y += row_h + (item.is_unified ? 8.0f : 2.0f);
+        y += row_h + (item.is_unified ? 4.0f : 1.0f);
     }
 
     if (selected_i >= 0) {
@@ -903,7 +904,7 @@ void AeroApp::DrawNavPane(const AeroGlassPreset& p, float fx, float bot) {
             EnsureAnimLoop();
         }
         float draw_y = list_top - nav_scroll_.pos + nav_sel_y_anim_.value;
-        DrawAeroGlossRect(rt_, brush_, D2D1::RectF(fx + 6.0f, draw_y, fx + nav_width_ - 6.0f, draw_y + 30.0f), 3.0f,
+        DrawAeroGlossRect(rt_, brush_, D2D1::RectF(fx + 4.0f, draw_y, fx + nav_width_ - 4.0f, draw_y + 24.0f), 2.5f,
             Hex(0xE8F3FE), Hex(0xD7EAFC), Hex(0xC1DDFB), Hex(0xCFE6FC),
             Hex(0x7DA2CE), D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.78f),
             Hex(0xA4E4FF, 0.45f));
@@ -913,7 +914,7 @@ void AeroApp::DrawNavPane(const AeroGlassPreset& p, float fx, float bot) {
         const auto& item = nav_items_[i];
         bool hov = (static_cast<int>(i) == hover_nav_idx_ && static_cast<int>(i) != selected_i && !item.is_account);
         if (hov) {
-            DrawAeroGlossRect(rt_, brush_, item.rect, 3.0f,
+            DrawAeroGlossRect(rt_, brush_, item.rect, 2.5f,
                 Hex(0xF6FAFF), Hex(0xEBF4FE), Hex(0xE1EFFD), Hex(0xEAF3FE),
                 Hex(0xB8D6FB), D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.85f),
                 Hex(0xB8E8FF, 0.35f));
@@ -922,18 +923,18 @@ void AeroApp::DrawNavPane(const AeroGlassPreset& p, float fx, float bot) {
         if (item.is_account) {
             brush_->SetColor(Hex(0x4E6680));
             rt_->DrawTextW(item.label.c_str(), static_cast<UINT32>(item.label.size()), tf_nav_b_,
-                D2D1::RectF(item.rect.left + 8.0f, item.rect.top + 6.0f, item.rect.right - 6.0f, item.rect.bottom), brush_);
+                D2D1::RectF(item.rect.left + 6.0f, item.rect.top + 3.0f, item.rect.right - 4.0f, item.rect.bottom), brush_);
         } else {
-            float ix = item.rect.left + (item.indent > 0 ? 22.0f : 12.0f);
+            float ix = item.rect.left + (item.indent > 0 ? 18.0f : 12.0f);
             float iy = (item.rect.top + item.rect.bottom) * 0.5f;
             AeroIconKind fk = IconForFolderRole(item.role);
-            if (!sys_icons_.Draw(rt_, fk, ix, iy, 16.0f, 1.0f)) {
-                DrawAeroIcon(d2d_factory_, rt_, brush_, fk, ix, iy, 14.0f, Hex(p.accent_dark), Hex(p.glass_tint, 0.45f));
+            if (!sys_icons_.Draw(rt_, fk, ix, iy, 15.0f, 1.0f)) {
+                DrawAeroIcon(d2d_factory_, rt_, brush_, fk, ix, iy, 13.5f, Hex(p.accent_dark), Hex(p.glass_tint, 0.45f));
             }
             brush_->SetColor(Hex(0x162433));
             rt_->DrawTextW(item.label.c_str(), static_cast<UINT32>(item.label.size()),
                 (static_cast<int>(i) == selected_i) ? tf_nav_b_ : tf_nav_,
-                D2D1::RectF(ix + 14.0f, item.rect.top + 6.0f, item.rect.right - 8.0f, item.rect.bottom), brush_);
+                D2D1::RectF(ix + 12.0f, item.rect.top + 3.5f, item.rect.right - 6.0f, item.rect.bottom), brush_);
         }
     }
 
@@ -1052,7 +1053,7 @@ void AeroApp::DrawMessageList(const AeroGlassPreset& p, float list_x, float list
     rt_->FillRectangle(D2D1::RectF(list_x + list_w, top_h, list_x + list_w + 1.0f, bot), brush_);
 
     // Smooth Windows 7 list header strip (continuous soft gradient, ZERO harsh midpoint cut!)
-    float hdr_h = 34.0f;
+    float hdr_h = kListHdrH;
     {
         D2D1_GRADIENT_STOP hstops[2] = { { 0.0f, Hex(0xFFFFFF) }, { 1.0f, Hex(0xF1F5FA) } };
         ID2D1GradientStopCollection* sc = nullptr;
@@ -1071,10 +1072,10 @@ void AeroApp::DrawMessageList(const AeroGlassPreset& p, float list_x, float list
     rt_->FillRectangle(D2D1::RectF(list_x, top_h + hdr_h - 1.0f, list_x + list_w, top_h + hdr_h), brush_);
 
     const wchar_t* flabels[3] = { L"All", L"Unread", L"Flagged" };
-    float fx = list_x + 10.0f;
+    float fx = list_x + 6.0f;
     for (int i = 0; i < 3; ++i) {
-        float fw = (i == 0) ? 42.0f : (i == 1 ? 62.0f : 66.0f);
-        filter_rects_[i] = D2D1::RectF(fx, top_h + 5.0f, fx + fw, top_h + hdr_h - 5.0f);
+        float fw = (i == 0) ? 40.0f : (i == 1 ? 58.0f : 62.0f);
+        filter_rects_[i] = D2D1::RectF(fx, top_h + 3.5f, fx + fw, top_h + hdr_h - 3.5f);
         bool active = (static_cast<int>(filter_) == i);
         bool hov = PtIn(filter_rects_[i], mouse_x_, mouse_y_);
         if (active || hov) {
@@ -1124,14 +1125,14 @@ void AeroApp::DrawMessageList(const AeroGlassPreset& p, float list_x, float list
                         && active_msg_.folder_id == m.folder_id && active_msg_.uid == m.uid;
         bool hov = (static_cast<int>(i) == hover_msg_idx_);
 
-        D2D1_RECT_F card = D2D1::RectF(list_x + 5.0f, y + 3.0f, content_r - 5.0f, y + kMsgRowH - 3.0f);
+        D2D1_RECT_F card = D2D1::RectF(list_x + 3.0f, y + 2.0f, content_r - 3.0f, y + kMsgRowH - 2.0f);
         if (selected) {
-            DrawAeroGlossRect(rt_, brush_, card, 3.0f,
+            DrawAeroGlossRect(rt_, brush_, card, 2.5f,
                 Hex(0xE8F3FE), Hex(0xD7EAFC), Hex(0xC1DDFB), Hex(0xCFE6FC),
                 Hex(0x7DA2CE), D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.8f),
                 Hex(0xA4E4FF, 0.42f));
         } else if (hov) {
-            DrawAeroGlossRect(rt_, brush_, card, 3.0f,
+            DrawAeroGlossRect(rt_, brush_, card, 2.5f,
                 Hex(0xF8FBFF), Hex(0xEDF5FE), Hex(0xE3F0FD), Hex(0xEDF5FE),
                 Hex(0xB8D6FB), D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.85f),
                 Hex(0xBCEAFF, 0.30f));
@@ -1139,7 +1140,7 @@ void AeroApp::DrawMessageList(const AeroGlassPreset& p, float list_x, float list
 
         // Iconic glossy Frutiger Aero blue radial orb for unread messages!
         if (unread) {
-            DrawAeroOrb(rt_, brush_, list_x + 15.0f, y + 20.0f, 4.5f, 0x5CC8FF, p.accent_dark, 1.0f);
+            DrawAeroOrb(rt_, brush_, list_x + 12.0f, y + 16.0f, 4.0f, 0x5CC8FF, p.accent_dark, 1.0f);
         }
 
         std::wstring sender = Utf8ToW(m.from_name.empty() ? m.from_email.c_str() : m.from_name.c_str());
@@ -1149,35 +1150,35 @@ void AeroApp::DrawMessageList(const AeroGlassPreset& p, float list_x, float list
 
         brush_->SetColor(Hex(0x162433));
         rt_->DrawTextW(sender.c_str(), static_cast<UINT32>(sender.size()), unread ? tf_sender_b_ : tf_sender_,
-            D2D1::RectF(list_x + 26.0f, y + 9.0f, content_r - 102.0f, y + 28.0f), brush_);
+            D2D1::RectF(list_x + 21.0f, y + 6.0f, content_r - 96.0f, y + 24.0f), brush_);
 
         if (starred) {
-            if (!sys_icons_.Draw(rt_, AeroIconKind::StarFilled, content_r - 94.0f, y + 17.0f, 13.0f, 1.0f)) {
-                DrawAeroIcon(d2d_factory_, rt_, brush_, AeroIconKind::StarFilled, content_r - 94.0f, y + 17.0f, 11.5f, Hex(p.accent), Hex(p.glass_tint, 0.45f));
+            if (!sys_icons_.Draw(rt_, AeroIconKind::StarFilled, content_r - 88.0f, y + 14.0f, 13.0f, 1.0f)) {
+                DrawAeroIcon(d2d_factory_, rt_, brush_, AeroIconKind::StarFilled, content_r - 88.0f, y + 14.0f, 11.5f, Hex(p.accent), Hex(p.glass_tint, 0.45f));
             }
         }
 
         brush_->SetColor(Hex(0x5E7287));
         rt_->DrawTextW(date_s.c_str(), static_cast<UINT32>(date_s.size()), tf_caption_,
-            D2D1::RectF(content_r - 84.0f, y + 11.0f, content_r - 10.0f, y + 26.0f), brush_);
+            D2D1::RectF(content_r - 78.0f, y + 8.0f, content_r - 8.0f, y + 22.0f), brush_);
 
         brush_->SetColor(unread ? Hex(p.accent_dark) : Hex(0x2A3B4C));
         rt_->DrawTextW(subj.c_str(), static_cast<UINT32>(subj.size()), unread ? tf_sender_b_ : tf_subject_,
-            D2D1::RectF(list_x + 26.0f, y + 29.0f, content_r - 12.0f, y + 47.0f), brush_);
+            D2D1::RectF(list_x + 21.0f, y + 24.0f, content_r - 10.0f, y + 41.0f), brush_);
 
         brush_->SetColor(Hex(0x6D7F94));
         rt_->DrawTextW(snip.c_str(), static_cast<UINT32>(snip.size()), tf_snippet_,
-            D2D1::RectF(list_x + 26.0f, y + 48.0f, content_r - 12.0f, y + 66.0f), brush_);
+            D2D1::RectF(list_x + 21.0f, y + 42.0f, content_r - 10.0f, y + 59.0f), brush_);
 
         if (show_badge) {
             std::wstring b = Utf8ToW(EmailForAccountId(m.account_id).c_str());
             brush_->SetColor(Hex(p.accent, 0.8f));
             rt_->DrawTextW(b.c_str(), static_cast<UINT32>(b.size()), tf_caption_,
-                D2D1::RectF(list_x + 26.0f, y + 61.0f, content_r - 12.0f, y + 74.0f), brush_);
+                D2D1::RectF(list_x + 21.0f, y + 54.0f, content_r - 10.0f, y + 66.0f), brush_);
         }
 
         brush_->SetColor(Hex(0xE8EEF5));
-        rt_->FillRectangle(D2D1::RectF(list_x + 12.0f, y + kMsgRowH - 1.0f, content_r - 12.0f, y + kMsgRowH), brush_);
+        rt_->FillRectangle(D2D1::RectF(list_x + 8.0f, y + kMsgRowH - 1.0f, content_r - 8.0f, y + kMsgRowH), brush_);
     }
 
     if (list_scroll_.max_pos > 1.0f) {
@@ -1298,9 +1299,9 @@ void AeroApp::DrawReadingOrCompose(const AeroGlassPreset& p, float rx, float rw,
     }
 
     float a = reading_fade_anim_.value;
-    float y = top_h + 8.0f;
-    float cx = rx + 14.0f;
-    float cw = std::max(220.0f, rw - 28.0f);
+    float y = top_h + 6.0f;
+    float cx = rx + 10.0f;
+    float cw = std::max(220.0f, rw - 20.0f);
 
     // Classic Vista / Windows 7 Soft Sky-Blue Glossy Header Card
     D2D1_RECT_F hdr = D2D1::RectF(cx, y, cx + cw, y + 88.0f);
@@ -1410,7 +1411,7 @@ void AeroApp::DrawStatusBar(const AeroGlassPreset& p, float fx, float fw, float 
     std::wstring left = status_text_ + L"   |   " + active_nav_.label + L" (" + std::to_wstring(messages_.size()) + L")";
     brush_->SetColor(Hex(0x3E5266));
     rt_->DrawTextW(left.c_str(), static_cast<UINT32>(left.size()), tf_caption_,
-        D2D1::RectF(fx + 10.0f, bot + 5.0f, fx + fw - 330.0f, bot + kStatusBarH), brush_);
+        D2D1::RectF(fx + 8.0f, bot + 4.0f, fx + fw - 330.0f, bot + kStatusBarH), brush_);
 
     const wchar_t* mode_lbl = L"Layered Aero";
     if (glass_backend_ == GlassBackend::NativeWin7Frame) {
@@ -1424,7 +1425,7 @@ void AeroApp::DrawStatusBar(const AeroGlassPreset& p, float fx, float fw, float 
     std::wstring right = std::wstring(p.name) + L" (" + mode_lbl + L")   |   " + std::to_wstring(accounts_.size())
                        + (accounts_.size() == 1 ? L" Account" : L" Accounts");
     rt_->DrawTextW(right.c_str(), static_cast<UINT32>(right.size()), tf_caption_,
-        D2D1::RectF(fx + fw - 325.0f, bot + 5.0f, fx + fw - 10.0f, bot + kStatusBarH), brush_);
+        D2D1::RectF(fx + fw - 325.0f, bot + 4.0f, fx + fw - 8.0f, bot + kStatusBarH), brush_);
 }
 
 void AeroApp::DrawAccountsOverlay(const AeroGlassPreset& p, float W, float H) {
@@ -1671,7 +1672,7 @@ void AeroApp::OnMouseMove(float x, float y) {
     }
 
     int new_msg = -1;
-    float items_top = top_h + 34.0f + (syncing_ ? 29.0f : 0.0f);
+    float items_top = top_h + kListHdrH + (syncing_ ? 29.0f : 0.0f);
     if (!overlay_open_ && x > fx + nav_width_ && x <= fx + nav_width_ + list_width_ && y >= items_top && y < bot) {
         int idx = static_cast<int>((y - items_top + list_scroll_.pos) / kMsgRowH);
         if (idx >= 0 && static_cast<size_t>(idx) < messages_.size()) new_msg = idx;
@@ -1680,7 +1681,7 @@ void AeroApp::OnMouseMove(float x, float y) {
     bool near_sb = (std::fabs(x - (fx + nav_width_)) <= 18.0f)
                 || (std::fabs(x - (fx + nav_width_ + list_width_)) <= 18.0f)
                 || (x >= client_w_ - fx - 38.0f);
-    bool near_filter = (y >= top_h && y <= top_h + 36.0f && x >= fx + nav_width_ && x <= fx + nav_width_ + list_width_);
+    bool near_filter = (y >= top_h && y <= top_h + kListHdrH + 2.0f && x >= fx + nav_width_ && x <= fx + nav_width_ + list_width_);
     bool glow_changed = (hover_cap_ != new_cap) || (hover_cmd_id_ != new_cmd);
     bool other_changed = (hover_nav_idx_ != new_nav) || (hover_msg_idx_ != new_msg)
                       || overlay_open_ || compose_open_ || inline_reply_open_ || near_sb || near_filter;
@@ -1883,7 +1884,7 @@ void AeroApp::OnLButtonUp(float x, float y) {
     }
 
     // Message list click
-    float items_top = top_h + 34.0f + (syncing_ ? 29.0f : 0.0f);
+    float items_top = top_h + kListHdrH + (syncing_ ? 29.0f : 0.0f);
     if (x > fx + nav_width_ && x <= fx + nav_width_ + list_width_ && y >= items_top && y < bot) {
         int idx = static_cast<int>((y - items_top + list_scroll_.pos) / kMsgRowH);
         if (idx >= 0 && static_cast<size_t>(idx) < messages_.size()) {
