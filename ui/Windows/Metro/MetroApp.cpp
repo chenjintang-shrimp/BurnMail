@@ -1647,6 +1647,28 @@ void MetroApp::DrawSettingsFlyout(const MetroPalette& pal, float W, float H) {
         brush_->SetColor(HexColor(0xFFFFFF));
         rt_->DrawTextW(L"Save & Connect", 14, tf_btn_center_, flyout_save_rect_, brush_);
     }
+
+    // 4. Interface Era Switcher pinned at bottom of Settings Charm
+    float ey = H - 72.0f;
+    brush_->SetColor(pal.list_divider);
+    rt_->FillRectangle(D2D1::RectF(fx + 20.0f, ey - 8.0f, fx + kFlyoutW - 20.0f, ey - 7.0f), brush_);
+    brush_->SetColor(pal.text_primary);
+    rt_->DrawTextW(L"Interface Era (Restart & Remember)", 34, tf_caption_,
+        D2D1::RectF(fx + 26.0f, ey - 1.0f, fx + kFlyoutW - 26.0f, ey + 17.0f), brush_);
+    auto saved_era = BurnMail::Windows::LoadPreferredEra();
+    float ew = (kFlyoutW - 52.0f - 16.0f) / 5.0f;
+    for (int i = 0; i < BurnMail::Windows::kUiEraCount; ++i) {
+        auto era = static_cast<BurnMail::Windows::UiEra>(i);
+        float ex = fx + 26.0f + static_cast<float>(i) * (ew + 4.0f);
+        flyout_era_rects_[i] = D2D1::RectF(ex, ey + 20.0f, ex + ew, ey + 50.0f);
+        bool act = (saved_era == era);
+        bool hv  = PtIn(flyout_era_rects_[i], mouse_x_, mouse_y_);
+        brush_->SetColor(act ? pal.accent : (hv ? pal.list_hover : pal.list_bg));
+        rt_->FillRectangle(flyout_era_rects_[i], brush_);
+        brush_->SetColor(act ? HexColor(0xFFFFFF) : pal.text_primary);
+        const wchar_t* lbl = BurnMail::Windows::UiEraShortName(era);
+        rt_->DrawTextW(lbl, static_cast<UINT32>(wcslen(lbl)), tf_btn_center_, flyout_era_rects_[i], brush_);
+    }
 }
 
 void MetroApp::DrawToast(const MetroPalette& pal, float W) {
@@ -1831,6 +1853,19 @@ void MetroApp::OnLButtonUp(float x, float y) {
             SaveSettingsToRegistry();
             EnsureAnimTimer();
             return;
+        }
+        for (int i = 0; i < BurnMail::Windows::kUiEraCount; ++i) {
+            if (PtIn(flyout_era_rects_[i], x, y)) {
+                auto era = static_cast<BurnMail::Windows::UiEra>(i);
+                auto concrete = (era == BurnMail::Windows::UiEra::Auto) ? BurnMail::Windows::DetectOsDefaultEra() : era;
+                if (!BurnMail::Windows::SwitchUiAndRestart(era, BurnMail::Windows::UiEra::Metro, hwnd_)) {
+                    ShowToast(L"UI Not Built", L"Build the target UI with xmake first.");
+                } else if (concrete == BurnMail::Windows::UiEra::Metro) {
+                    ShowToast(L"Preference Saved", BurnMail::Windows::UiEraDisplayName(era));
+                    InvalidateRect(hwnd_, nullptr, FALSE);
+                }
+                return;
+            }
         }
         if (PtIn(flyout_add_toggle_rect_, x, y)) {
             flyout_add_mode_ = !flyout_add_mode_;

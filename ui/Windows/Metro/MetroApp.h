@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CredentialStore.h"
+#include "../Common/UiSwitcher.h"
 #include "MetroAnim.h"
 #include "MetroHtmlCanvas.h"
 #include "MetroIcons.h"
@@ -285,6 +286,7 @@ private:
     D2D1_RECT_F             flyout_back_rect_{};
     D2D1_RECT_F             flyout_dark_rect_{};
     D2D1_RECT_F             flyout_accent_rects_[kAccentPresetCount]{};
+    D2D1_RECT_F             flyout_era_rects_[BurnMail::Windows::kUiEraCount]{};
     D2D1_RECT_F             flyout_add_toggle_rect_{};
     D2D1_RECT_F             flyout_proxy_rect_{};
     D2D1_RECT_F             flyout_save_rect_{};

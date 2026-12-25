@@ -3,6 +3,7 @@
 #include "pch.h"
 #include "CredentialStore.h"
 #include "HtmlRendererD2D.h"
+#include "../Common/UiSwitcher.h"
 
 namespace BurnMail::Fluent1 {
 
@@ -219,6 +220,8 @@ private:
     winrt::Windows::UI::Xaml::Controls::ToggleSwitch ts_dark_mode_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::ToggleSwitch ts_acrylic_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::StackPanel  accent_swatches_panel_{ nullptr };
+    winrt::Windows::UI::Xaml::Controls::ComboBox    cb_ui_era_{ nullptr };
+    winrt::Windows::UI::Xaml::Controls::Button      btn_ui_switch_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::Button      btn_acc_add_toggle_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::StackPanel  acc_list_panel_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::StackPanel  acc_add_form_{ nullptr };

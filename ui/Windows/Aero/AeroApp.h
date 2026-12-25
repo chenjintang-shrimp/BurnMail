@@ -5,6 +5,7 @@
 #include "AeroSystemIcons.h"
 #include "AeroTheme.h"
 #include "CredentialStore.h"
+#include "../Common/UiSwitcher.h"
 
 #include <burnmail/burnmail.h>
 
@@ -266,6 +267,7 @@ private:
     D2D1_RECT_F            overlay_close_rect_{};
     D2D1_RECT_F            overlay_glass_rects_[kGlassPresetCount]{};
     D2D1_RECT_F            overlay_blur_rects_[kGlassBlurModeCount]{};
+    D2D1_RECT_F            overlay_era_rects_[BurnMail::Windows::kUiEraCount]{};
     D2D1_RECT_F            overlay_add_toggle_rect_{};
     D2D1_RECT_F            overlay_proxy_rect_{};
     D2D1_RECT_F            overlay_save_rect_{};

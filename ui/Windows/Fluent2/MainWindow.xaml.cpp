@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "MainWindow.xaml.h"
+#include "../Common/UiSwitcher.h"
 #if __has_include("MainWindow.g.cpp")
 #    include "MainWindow.g.cpp"
 #endif
@@ -536,15 +537,57 @@ void MainWindow::OnFilterSelectionChanged(SelectorBar const& sender, SelectorBar
 
 void MainWindow::OnAccountSetupClick(IInspectable const&, RoutedEventArgs const&)
 {
-    if (accounts_.empty()) {
-        OpenAddAccountDialog();
-        return;
-    }
-
-    // Account Manager dialog: view/remove existing accounts or add a new one
+    // Account & Interface Manager dialog: switch/remember Windows UI era, view/remove accounts, or add one
     StackPanel panel;
     panel.Spacing(10);
-    panel.MinWidth(380);
+    panel.MinWidth(400);
+
+    // Interface Era Switcher (persisted in HKCU\Software\BurnMail\Launcher)
+    TextBlock eraTitle;
+    eraTitle.Text(L"Interface style (restart & remember)");
+    eraTitle.FontWeight(Microsoft::UI::Text::FontWeights::SemiBold());
+    panel.Children().Append(eraTitle);
+
+    Grid eraRow;
+    ColumnDefinition ec0, ec1;
+    ec0.Width(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
+    ec1.Width(GridLengthHelper::Auto());
+    eraRow.ColumnDefinitions().Append(ec0);
+    eraRow.ColumnDefinitions().Append(ec1);
+    eraRow.ColumnSpacing(8);
+
+    ComboBox eraCombo;
+    eraCombo.HorizontalAlignment(HorizontalAlignment::Stretch);
+    for (int i = 0; i < BurnMail::Windows::kUiEraCount; ++i) {
+        eraCombo.Items().Append(box_value(BurnMail::Windows::UiEraDisplayName(static_cast<BurnMail::Windows::UiEra>(i))));
+    }
+    eraCombo.SelectedIndex(static_cast<int>(BurnMail::Windows::LoadPreferredEra()));
+    Grid::SetColumn(eraCombo, 0);
+
+    Button switchBtn;
+    switchBtn.Content(box_value(L"Switch & Restart"));
+    Grid::SetColumn(switchBtn, 1);
+    eraRow.Children().Append(eraCombo);
+    eraRow.Children().Append(switchBtn);
+    panel.Children().Append(eraRow);
+
+    Border sep;
+    sep.Height(1);
+    sep.Margin(ThicknessHelper::FromLengths(0, 4, 0, 2));
+    sep.Background(Application::Current().Resources().Lookup(box_value(L"DividerStrokeColorDefaultBrush")).as<Brush>());
+    panel.Children().Append(sep);
+
+    TextBlock accTitle;
+    accTitle.Text(L"Connected accounts");
+    accTitle.FontWeight(Microsoft::UI::Text::FontWeights::SemiBold());
+    panel.Children().Append(accTitle);
+
+    if (accounts_.empty()) {
+        TextBlock emptyAcc;
+        emptyAcc.Text(L"No accounts connected yet. Click Add Account below.");
+        emptyAcc.Opacity(0.7);
+        panel.Children().Append(emptyAcc);
+    }
 
     for (const auto& acc : accounts_) {
         Border rowBorder;
@@ -602,11 +645,26 @@ void MainWindow::OnAccountSetupClick(IInspectable const&, RoutedEventArgs const&
 
     ContentDialog dlg;
     dlg.XamlRoot(RootGrid().XamlRoot());
-    dlg.Title(box_value(L"Mail Accounts"));
+    dlg.Title(box_value(L"Settings & Accounts"));
     dlg.Content(panel);
     dlg.PrimaryButtonText(L"Add Account");
     dlg.CloseButtonText(L"Done");
     dlg.DefaultButton(ContentDialogButton::Primary);
+
+    switchBtn.Click([this, eraCombo, dlg](auto const&, auto const&) {
+        int idx = std::clamp(eraCombo.SelectedIndex(), 0, BurnMail::Windows::kUiEraCount - 1);
+        auto era = static_cast<BurnMail::Windows::UiEra>(idx);
+        auto concrete = (era == BurnMail::Windows::UiEra::Auto) ? BurnMail::Windows::DetectOsDefaultEra() : era;
+        if (!BurnMail::Windows::SwitchUiAndRestart(era, BurnMail::Windows::UiEra::Fluent2, nullptr)) {
+            ShowToast(L"UI Not Built", L"Build the target UI with xmake first.", InfoBarSeverity::Warning);
+        } else if (concrete == BurnMail::Windows::UiEra::Fluent2) {
+            ShowToast(L"Preference Saved", BurnMail::Windows::UiEraDisplayName(era), InfoBarSeverity::Success);
+            dlg.Hide();
+        } else {
+            dlg.Hide();
+            this->Close();
+        }
+    });
 
     auto op = dlg.ShowAsync();
     op.Completed([this](auto const& asyncOp, auto) {

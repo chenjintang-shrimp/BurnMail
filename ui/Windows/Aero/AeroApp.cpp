@@ -1583,6 +1583,34 @@ void AeroApp::DrawAccountsOverlay(const AeroGlassPreset& p, float W, float H) {
         brush_->SetColor(Hex(0xFFFFFF));
         rt_->DrawTextW(L"Save & Connect", 14, tf_center_, overlay_save_rect_, brush_);
     }
+
+    // 3. Interface Era Switcher pinned cleanly at drawer bottom (persisted in HKCU\Software\BurnMail\Launcher)
+    float ey = inner_b - 68.0f;
+    brush_->SetColor(Hex(0xC5D5E8));
+    rt_->FillRectangle(D2D1::RectF(ox + 16.0f, ey - 8.0f, ox + kOverlayW - 16.0f, ey - 7.0f), brush_);
+    brush_->SetColor(Hex(0x2B4259));
+    rt_->DrawTextW(L"Interface Era (Restart & Remember)", 34, tf_caption_,
+        D2D1::RectF(ox + 22.0f, ey - 2.0f, ox + kOverlayW - 22.0f, ey + 15.0f), brush_);
+    auto saved_era = BurnMail::Windows::LoadPreferredEra();
+    float ew = (kOverlayW - 44.0f - 16.0f) / 5.0f;
+    for (int i = 0; i < BurnMail::Windows::kUiEraCount; ++i) {
+        auto era = static_cast<BurnMail::Windows::UiEra>(i);
+        float ex = ox + 22.0f + static_cast<float>(i) * (ew + 4.0f);
+        overlay_era_rects_[i] = D2D1::RectF(ex, ey + 18.0f, ex + ew, ey + 46.0f);
+        bool act = (saved_era == era);
+        bool hv  = PtIn(overlay_era_rects_[i], mouse_x_, mouse_y_);
+        DrawAeroGlossRect(rt_, brush_, overlay_era_rects_[i], 3.0f,
+            act || hv ? Hex(0xEFF8FF) : Hex(0xFCFDFF),
+            act || hv ? Hex(0xD9EEFC) : Hex(0xEFF3F8),
+            act || hv ? Hex(0xBBE2FB) : Hex(0xDDE5EF),
+            act || hv ? Hex(0xD0ECFC) : Hex(0xEAEFF6),
+            act ? Hex(0x3C7FB1) : (hv ? Hex(0x7AA4D2) : Hex(0x9FB2C7)),
+            D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.85f),
+            act || hv ? Hex(0x98E0FF, act ? 0.52f : 0.32f) : D2D1::ColorF(0, 0, 0, 0));
+        brush_->SetColor(act ? Hex(p.accent_dark) : Hex(0x1C2B3B));
+        const wchar_t* lbl = BurnMail::Windows::UiEraShortName(era);
+        rt_->DrawTextW(lbl, static_cast<UINT32>(wcslen(lbl)), tf_center_, overlay_era_rects_[i], brush_);
+    }
 }
 
 void AeroApp::DrawAeroToast(const AeroGlassPreset& p, float W) {
@@ -1724,6 +1752,19 @@ void AeroApp::OnLButtonUp(float x, float y) {
                     InvalidateRect(hwnd_, nullptr, FALSE);
                     return;
                 }
+            }
+        }
+        for (int i = 0; i < BurnMail::Windows::kUiEraCount; ++i) {
+            if (PtIn(overlay_era_rects_[i], x, y)) {
+                auto era = static_cast<BurnMail::Windows::UiEra>(i);
+                auto concrete = (era == BurnMail::Windows::UiEra::Auto) ? BurnMail::Windows::DetectOsDefaultEra() : era;
+                if (!BurnMail::Windows::SwitchUiAndRestart(era, BurnMail::Windows::UiEra::Aero, hwnd_)) {
+                    ShowToast(L"UI Not Built", L"Build the target UI with xmake first.");
+                } else if (concrete == BurnMail::Windows::UiEra::Aero) {
+                    ShowToast(L"Preference Saved", BurnMail::Windows::UiEraDisplayName(era));
+                    InvalidateRect(hwnd_, nullptr, FALSE);
+                }
+                return;
             }
         }
         if (PtIn(overlay_add_toggle_rect_, x, y)) {

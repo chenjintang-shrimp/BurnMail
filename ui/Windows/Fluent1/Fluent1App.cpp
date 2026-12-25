@@ -509,6 +509,16 @@ constexpr wchar_t kMainXamlPart3[] = LR"XAML(
             <ToggleSwitch x:Name="TsAcrylic" Header="Fluent 1.0 Acrylic pane" OnContent="On" OffContent="Off" IsOn="True"/>
             <TextBlock Text="Accent color" FontSize="13" Margin="0,4,0,0"/>
             <StackPanel x:Name="AccentSwatchesPanel" Orientation="Horizontal" Spacing="8"/>
+            <TextBlock Text="Interface style (restart &amp; remember)" FontSize="13" Margin="0,6,0,0"/>
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <ComboBox x:Name="CbUiEra" Grid.Column="0" HorizontalAlignment="Stretch" CornerRadius="0"/>
+              <Button x:Name="BtnUiSwitch" Grid.Column="1" Content="Switch" Height="32" Padding="14,0"
+                      Margin="8,0,0,0" Foreground="White" BorderThickness="0" CornerRadius="0"/>
+            </Grid>
           </StackPanel>
 
           <Border Height="1" Background="#1F808080"/>
@@ -873,6 +883,8 @@ bool Fluent1App::BuildXamlTree() {
     ts_dark_mode_         = find(L"TsDarkMode").as<ToggleSwitch>();
     ts_acrylic_           = find(L"TsAcrylic").as<ToggleSwitch>();
     accent_swatches_panel_= find(L"AccentSwatchesPanel").as<StackPanel>();
+    cb_ui_era_            = find(L"CbUiEra").as<ComboBox>();
+    btn_ui_switch_        = find(L"BtnUiSwitch").as<Button>();
     btn_acc_add_toggle_   = find(L"BtnAccAddToggle").as<Button>();
     acc_list_panel_       = find(L"AccListPanel").as<StackPanel>();
     acc_add_form_         = find(L"AccAddForm").as<StackPanel>();
@@ -923,6 +935,12 @@ bool Fluent1App::BuildXamlTree() {
         });
         accent_swatches_panel_.Children().Append(sw);
     }
+
+    // Populate Windows Interface Era Switcher
+    for (int i = 0; i < BurnMail::Windows::kUiEraCount; ++i) {
+        cb_ui_era_.Items().Append(box_value(BurnMail::Windows::UiEraDisplayName(static_cast<BurnMail::Windows::UiEra>(i))));
+    }
+    cb_ui_era_.SelectedIndex(static_cast<int>(BurnMail::Windows::LoadPreferredEra()));
 
     toast_timer_ = DispatcherTimer();
     toast_timer_.Interval(std::chrono::milliseconds(3200));
@@ -1111,6 +1129,17 @@ void Fluent1App::WireEvents() {
         ApplyThemeAndAccent();
         SaveSettingsToRegistry();
     });
+    btn_ui_switch_.Click([this](auto const&, auto const&) {
+        int idx = std::clamp(cb_ui_era_.SelectedIndex(), 0, BurnMail::Windows::kUiEraCount - 1);
+        auto era = static_cast<BurnMail::Windows::UiEra>(idx);
+        auto concrete = (era == BurnMail::Windows::UiEra::Auto) ? BurnMail::Windows::DetectOsDefaultEra() : era;
+        if (!BurnMail::Windows::SwitchUiAndRestart(era, BurnMail::Windows::UiEra::Fluent1, hwnd_)) {
+            ShowToast(L"UI Not Built", L"Build the target UI with xmake first.");
+        } else if (concrete == BurnMail::Windows::UiEra::Fluent1) {
+            ShowToast(L"Preference Saved", BurnMail::Windows::UiEraDisplayName(era));
+        }
+    });
+
     btn_acc_add_toggle_.Click([this](auto const&, auto const&) {
         acc_add_mode_ = !acc_add_mode_;
         acc_add_form_.Visibility(acc_add_mode_ ? Visibility::Visible : Visibility::Collapsed);
@@ -1210,6 +1239,7 @@ void Fluent1App::ApplyThemeAndAccent() {
     btn_comp_send_.Background(accent_brush);
     btn_acc_add_toggle_.Background(accent_brush);
     btn_acc_save_.Background(accent_brush);
+    btn_ui_switch_.Background(accent_brush);
     toast_accent_bar_.Background(accent_brush);
 
     // Highlight active swatch border
