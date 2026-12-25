@@ -5,16 +5,20 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #ifdef _WIN32
@@ -34,6 +38,376 @@ using json = nlohmann::json;
 
 namespace
 {
+	namespace fs = std::filesystem;
+
+	std::mutex                                  g_lsp_search_mtx;
+	std::unordered_map<std::string, std::string> g_lsp_server_overrides;
+	std::vector<std::string>                    g_lsp_custom_search_dirs;
+
+	std::string to_lower_ascii(std::string_view sv)
+	{
+		std::string out;
+		out.reserve(sv.size());
+		for (unsigned char c : sv) out.push_back(static_cast<char>(std::tolower(c)));
+		return out;
+	}
+
+	std::string normalize_server_key(std::string_view name)
+	{
+		std::string low = to_lower_ascii(name);
+		if (low.size() > 4 && low.compare(low.size() - 4, 4, ".exe") == 0)
+		{
+			low.resize(low.size() - 4);
+		}
+		return low;
+	}
+
+	std::string server_env_var_name(std::string_view name)
+	{
+		std::string key = normalize_server_key(name);
+		std::string out = "BURNMAIL_LSP_";
+		out.reserve(out.size() + key.size());
+		for (unsigned char c : key)
+		{
+			if (std::isalnum(c)) out.push_back(static_cast<char>(std::toupper(c)));
+			else out.push_back('_');
+		}
+		return out;
+	}
+
+	bool has_path_separator(std::string_view sv)
+	{
+		return sv.find('/') != std::string_view::npos || sv.find('\\') != std::string_view::npos;
+	}
+
+	std::string path_to_utf8(const fs::path &p)
+	{
+#ifdef _WIN32
+		std::wstring w = p.wstring();
+		if (w.empty()) return {};
+		int len = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+		if (len <= 0) return {};
+		std::string out(static_cast<size_t>(len), '\0');
+		WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), out.data(), len, nullptr, nullptr);
+		return out;
+#else
+		return p.string();
+#endif
+	}
+
+	fs::path utf8_to_path(std::string_view sv)
+	{
+#ifdef _WIN32
+		if (sv.empty()) return {};
+		int len = MultiByteToWideChar(CP_UTF8, 0, sv.data(), static_cast<int>(sv.size()), nullptr, 0);
+		if (len <= 0) return {};
+		std::wstring w(static_cast<size_t>(len), L'\0');
+		MultiByteToWideChar(CP_UTF8, 0, sv.data(), static_cast<int>(sv.size()), w.data(), len);
+		return fs::path(std::move(w));
+#else
+		return fs::path(std::string(sv));
+#endif
+	}
+
+	bool is_executable_file(const fs::path &p)
+	{
+		std::error_code ec;
+		if (!fs::exists(p, ec) || !fs::is_regular_file(p, ec)) return false;
+#ifdef _WIN32
+		std::string ext = to_lower_ascii(path_to_utf8(p.extension()));
+		return ext == ".exe" || ext == ".cmd" || ext == ".bat" || ext == ".com" || ext.empty();
+#else
+		return ::access(p.c_str(), X_OK) == 0;
+#endif
+	}
+
+	bool try_exact_file_in_dir(const fs::path &dir, std::string_view exe_name, fs::path &out)
+	{
+		std::string base = normalize_server_key(exe_name);
+		fs::path    p1   = dir / utf8_to_path(exe_name);
+		if (is_executable_file(p1))
+		{
+			out = p1;
+			return true;
+		}
+#ifdef _WIN32
+		fs::path p2 = dir / utf8_to_path(base + ".exe");
+		if (is_executable_file(p2))
+		{
+			out = p2;
+			return true;
+		}
+		fs::path p3 = dir / utf8_to_path(base + ".cmd");
+		if (is_executable_file(p3))
+		{
+			out = p3;
+			return true;
+		}
+#endif
+		return false;
+	}
+
+	bool try_prefix_file_in_dir(const fs::path &dir, std::string_view exe_name, fs::path &out)
+	{
+		std::error_code ec;
+		if (!fs::exists(dir, ec) || !fs::is_directory(dir, ec)) return false;
+		std::string base = normalize_server_key(exe_name);
+		for (const auto &entry : fs::directory_iterator(dir, ec))
+		{
+			if (ec) break;
+			if (!entry.is_regular_file(ec)) continue;
+			std::string fname = to_lower_ascii(path_to_utf8(entry.path().filename()));
+			bool        match = (fname.rfind(base + "-", 0) == 0 || fname.rfind(base + "_", 0) == 0);
+			if (!match) continue;
+#ifdef _WIN32
+			std::string ext = to_lower_ascii(path_to_utf8(entry.path().extension()));
+			if (ext != ".exe" && ext != ".cmd" && ext != ".bat") continue;
+#endif
+			if (is_executable_file(entry.path()))
+			{
+				out = entry.path();
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// Scan dir directly, then dir/bin, then 1-level subdirs dir/* and dir/*/bin (supports ./Tools/lsp/*).
+	bool find_in_directory_tree(const fs::path &root_dir, std::string_view exe_name, fs::path &out)
+	{
+		std::error_code ec;
+		if (root_dir.empty() || !fs::exists(root_dir, ec) || !fs::is_directory(root_dir, ec)) return false;
+
+		if (try_exact_file_in_dir(root_dir, exe_name, out)) return true;
+		if (try_exact_file_in_dir(root_dir / "bin", exe_name, out)) return true;
+
+		std::vector<fs::path> subdirs;
+		for (const auto &entry : fs::directory_iterator(root_dir, ec))
+		{
+			if (ec) break;
+			if (entry.is_directory(ec)) subdirs.push_back(entry.path());
+		}
+		std::sort(subdirs.begin(), subdirs.end());
+
+		for (const auto &sd : subdirs)
+		{
+			if (try_exact_file_in_dir(sd, exe_name, out)) return true;
+			if (try_exact_file_in_dir(sd / "bin", exe_name, out)) return true;
+		}
+
+		// Fallback: platform-suffixed release binaries (e.g. marksman-windows.exe, tinymist-x86_64-...)
+		if (try_prefix_file_in_dir(root_dir, exe_name, out)) return true;
+		for (const auto &sd : subdirs)
+		{
+			if (try_prefix_file_in_dir(sd, exe_name, out)) return true;
+			if (try_prefix_file_in_dir(sd / "bin", exe_name, out)) return true;
+		}
+		return false;
+	}
+
+	bool resolve_explicit_path(const fs::path &candidate, std::string_view exe_name, fs::path &out)
+	{
+		std::error_code ec;
+		if (candidate.empty()) return false;
+		if (is_executable_file(candidate))
+		{
+			out = fs::weakly_canonical(candidate, ec);
+			if (ec || out.empty()) out = candidate;
+			return true;
+		}
+#ifdef _WIN32
+		if (candidate.extension().empty())
+		{
+			fs::path with_exe = candidate;
+			with_exe += L".exe";
+			if (is_executable_file(with_exe))
+			{
+				out = fs::weakly_canonical(with_exe, ec);
+				if (ec || out.empty()) out = with_exe;
+				return true;
+			}
+		}
+#endif
+		if (fs::exists(candidate, ec) && fs::is_directory(candidate, ec))
+		{
+			fs::path found;
+			if (find_in_directory_tree(candidate, exe_name, found))
+			{
+				out = fs::weakly_canonical(found, ec);
+				if (ec || out.empty()) out = found;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	fs::path get_executable_dir()
+	{
+#ifdef _WIN32
+		wchar_t buf[MAX_PATH * 4]{};
+		DWORD   n = GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(std::size(buf)));
+		if (n > 0 && n < std::size(buf))
+		{
+			return fs::path(std::wstring(buf, n)).parent_path();
+		}
+		return {};
+#else
+		char    buf[4096]{};
+		ssize_t n = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+		if (n > 0)
+		{
+			buf[n] = '\0';
+			return fs::path(buf).parent_path();
+		}
+		return {};
+#endif
+	}
+
+	fs::path get_user_config_dir()
+	{
+#ifdef _WIN32
+		const char *appdata = std::getenv("APPDATA");
+		if (appdata && appdata[0]) return utf8_to_path(appdata) / "BurnMail";
+		return {};
+#else
+		const char *xdg = std::getenv("XDG_CONFIG_HOME");
+		if (xdg && xdg[0]) return fs::path(xdg) / "burnmail";
+		const char *home = std::getenv("HOME");
+		if (home && home[0]) return fs::path(home) / ".config" / "burnmail";
+		return {};
+#endif
+	}
+
+	std::vector<fs::path> collect_bundled_lsp_roots()
+	{
+		std::vector<fs::path>       roots;
+		std::unordered_set<std::string> seen;
+		std::error_code             ec;
+
+		auto add_root = [&](const fs::path &p)
+		{
+			if (p.empty()) return;
+			fs::path norm = fs::weakly_canonical(p, ec);
+			if (ec || norm.empty()) norm = p.lexically_normal();
+			std::string key = to_lower_ascii(path_to_utf8(norm));
+			if (seen.insert(key).second) roots.push_back(norm);
+		};
+
+		fs::path cwd = fs::current_path(ec);
+		if (!cwd.empty())
+		{
+			add_root(cwd / "Tools" / "lsp");
+			add_root(cwd / "tools" / "lsp");
+		}
+
+		fs::path exe_dir = get_executable_dir();
+		if (!exe_dir.empty())
+		{
+			fs::path cur = exe_dir;
+			for (int depth = 0; depth < 5 && !cur.empty(); ++depth)
+			{
+				add_root(cur / "Tools" / "lsp");
+				add_root(cur / "tools" / "lsp");
+				fs::path parent = cur.parent_path();
+				if (parent == cur) break;
+				cur = parent;
+			}
+		}
+		return roots;
+	}
+
+	struct LspJsonConfig
+	{
+		std::string           explicit_server_path;
+		std::vector<fs::path> search_dirs;
+	};
+
+	LspJsonConfig load_lsp_json_config(std::string_view exe_name)
+	{
+		LspJsonConfig         cfg;
+		std::string           target_key = normalize_server_key(exe_name);
+		std::vector<fs::path> json_candidates;
+		std::error_code       ec;
+
+		fs::path user_cfg = get_user_config_dir();
+		if (!user_cfg.empty()) json_candidates.push_back(user_cfg / "lsp.json");
+
+		for (const auto &root : collect_bundled_lsp_roots())
+		{
+			json_candidates.push_back(root / "lsp.json");
+		}
+
+		for (const auto &jp : json_candidates)
+		{
+			if (!fs::exists(jp, ec) || !fs::is_regular_file(jp, ec)) continue;
+			std::ifstream ifs(jp);
+			if (!ifs.is_open()) continue;
+			try
+			{
+				json j;
+				ifs >> j;
+				if (!j.is_object()) continue;
+				fs::path base_dir = jp.parent_path();
+
+				if (cfg.explicit_server_path.empty() && j.contains("servers") && j["servers"].is_object())
+				{
+					for (auto it = j["servers"].begin(); it != j["servers"].end(); ++it)
+					{
+						if (normalize_server_key(it.key()) == target_key && it.value().is_string())
+						{
+							std::string raw = it.value().get<std::string>();
+							if (!raw.empty())
+							{
+								fs::path p = utf8_to_path(raw);
+								if (p.is_relative()) p = base_dir / p;
+								cfg.explicit_server_path = path_to_utf8(p);
+								break;
+							}
+						}
+					}
+				}
+				if (j.contains("search_dirs") && j["search_dirs"].is_array())
+				{
+					for (const auto &v : j["search_dirs"])
+					{
+						if (!v.is_string()) continue;
+						std::string raw = v.get<std::string>();
+						if (raw.empty()) continue;
+						fs::path p = utf8_to_path(raw);
+						if (p.is_relative()) p = base_dir / p;
+						cfg.search_dirs.push_back(p);
+					}
+				}
+			}
+			catch (...)
+			{
+				// Ignore malformed optional lsp.json
+			}
+		}
+		return cfg;
+	}
+
+	void append_env_dir_list(const char *env_name, std::vector<fs::path> &out)
+	{
+		const char *val = std::getenv(env_name);
+		if (!val || !val[0]) return;
+#ifdef _WIN32
+		constexpr char sep = ';';
+#else
+		constexpr char sep = ':';
+#endif
+		std::string_view sv(val);
+		size_t           pos = 0;
+		while (pos <= sv.size())
+		{
+			size_t           next = sv.find(sep, pos);
+			std::string_view part = (next == std::string_view::npos) ? sv.substr(pos) : sv.substr(pos, next - pos);
+			if (!part.empty()) out.push_back(utf8_to_path(part));
+			if (next == std::string_view::npos) break;
+			pos = next + 1;
+		}
+	}
+
 #ifdef _WIN32
 	std::wstring utf8_to_wide(std::string_view sv)
 	{
@@ -484,6 +858,50 @@ struct bm_lsp_session
 extern "C"
 {
 
+bm_status_t BURNMAIL_CALL bm_lsp_set_server_path(
+	const char  *executable_name,
+	const char  *path,
+	bm_error_t **out_error)
+{
+	bm::clear_out_error(out_error);
+	if (!executable_name || executable_name[0] == '\0')
+	{
+		return bm::set_out_error(out_error, bm::Error::make(BM_ERR_INVALID_ARG, "executable_name is required"));
+	}
+	std::string key = normalize_server_key(executable_name);
+	std::lock_guard<std::mutex> lk(g_lsp_search_mtx);
+	if (!path || path[0] == '\0')
+	{
+		g_lsp_server_overrides.erase(key);
+	}
+	else
+	{
+		g_lsp_server_overrides[key] = path;
+	}
+	return BM_OK;
+}
+
+bm_status_t BURNMAIL_CALL bm_lsp_add_search_dir(
+	const char  *dir_path,
+	bm_error_t **out_error)
+{
+	bm::clear_out_error(out_error);
+	if (!dir_path || dir_path[0] == '\0')
+	{
+		return bm::set_out_error(out_error, bm::Error::make(BM_ERR_INVALID_ARG, "dir_path is required"));
+	}
+	std::lock_guard<std::mutex> lk(g_lsp_search_mtx);
+	g_lsp_custom_search_dirs.emplace_back(dir_path);
+	return BM_OK;
+}
+
+void BURNMAIL_CALL bm_lsp_clear_search_overrides(void)
+{
+	std::lock_guard<std::mutex> lk(g_lsp_search_mtx);
+	g_lsp_server_overrides.clear();
+	g_lsp_custom_search_dirs.clear();
+}
+
 bm_status_t BURNMAIL_CALL bm_lsp_find_server(
 	const char  *executable_name,
 	char       **out_path,
@@ -496,39 +914,118 @@ bm_status_t BURNMAIL_CALL bm_lsp_find_server(
 	}
 	*out_path = nullptr;
 
-#ifdef _WIN32
-	std::wstring wname = utf8_to_wide(executable_name);
-	wchar_t      buf[MAX_PATH * 4]{};
-	DWORD        n = SearchPathW(nullptr, wname.c_str(), L".exe", static_cast<DWORD>(std::size(buf)), buf, nullptr);
-	if (n == 0 || n >= std::size(buf))
+	std::string_view req(executable_name);
+	fs::path         resolved;
+
+	// 1. Direct path (contains '/' or '\')
+	if (has_path_separator(req))
 	{
-		return bm::set_out_error(out_error, bm::Error::make(BM_ERR_NOT_FOUND, std::string("LSP server not found in PATH: ") + executable_name));
-	}
-	*out_path = bm::dup_cstr(wide_to_utf8(std::wstring_view(buf, n)));
-	return BM_OK;
-#else
-	const char *path_env = std::getenv("PATH");
-	if (!path_env)
-	{
-		return bm::set_out_error(out_error, bm::Error::make(BM_ERR_NOT_FOUND, "PATH is not set"));
-	}
-	std::string_view pv(path_env);
-	size_t           start = 0;
-	while (start <= pv.size())
-	{
-		size_t           colon = pv.find(':', start);
-		std::string_view dir   = (colon == std::string_view::npos) ? pv.substr(start) : pv.substr(start, colon - start);
-		std::string      cand  = std::string(dir) + "/" + executable_name;
-		if (::access(cand.c_str(), X_OK) == 0)
+		if (resolve_explicit_path(utf8_to_path(req), req, resolved))
 		{
-			*out_path = bm::dup_cstr(cand);
+			*out_path = bm::dup_cstr(path_to_utf8(resolved));
 			return BM_OK;
 		}
-		if (colon == std::string_view::npos) break;
-		start = colon + 1;
+		return bm::set_out_error(out_error, bm::Error::make(BM_ERR_NOT_FOUND, std::string("LSP server not found at path: ") + executable_name));
 	}
-	return bm::set_out_error(out_error, bm::Error::make(BM_ERR_NOT_FOUND, std::string("LSP server not found in PATH: ") + executable_name));
+
+	// 2. Runtime explicit override via bm_lsp_set_server_path()
+	std::string              runtime_override;
+	std::vector<std::string> runtime_dirs;
+	{
+		std::lock_guard<std::mutex> lk(g_lsp_search_mtx);
+		auto it = g_lsp_server_overrides.find(normalize_server_key(req));
+		if (it != g_lsp_server_overrides.end()) runtime_override = it->second;
+		runtime_dirs = g_lsp_custom_search_dirs;
+	}
+	if (!runtime_override.empty() && resolve_explicit_path(utf8_to_path(runtime_override), req, resolved))
+	{
+		*out_path = bm::dup_cstr(path_to_utf8(resolved));
+		return BM_OK;
+	}
+
+	// 3. Per-server environment variable override (e.g. BURNMAIL_LSP_TINYMIST)
+	{
+		std::string env_key = server_env_var_name(req);
+		const char *env_val = std::getenv(env_key.c_str());
+		if (env_val && env_val[0] && resolve_explicit_path(utf8_to_path(env_val), req, resolved))
+		{
+			*out_path = bm::dup_cstr(path_to_utf8(resolved));
+			return BM_OK;
+		}
+	}
+
+	// 4. Optional lsp.json "servers" explicit mapping
+	LspJsonConfig json_cfg = load_lsp_json_config(req);
+	if (!json_cfg.explicit_server_path.empty() &&
+	    resolve_explicit_path(utf8_to_path(json_cfg.explicit_server_path), req, resolved))
+	{
+		*out_path = bm::dup_cstr(path_to_utf8(resolved));
+		return BM_OK;
+	}
+
+	// 5. System PATH
+#ifdef _WIN32
+	{
+		std::wstring wname = utf8_to_wide(executable_name);
+		wchar_t      buf[MAX_PATH * 4]{};
+		DWORD        n = SearchPathW(nullptr, wname.c_str(), L".exe", static_cast<DWORD>(std::size(buf)), buf, nullptr);
+		if (n > 0 && n < std::size(buf))
+		{
+			*out_path = bm::dup_cstr(wide_to_utf8(std::wstring_view(buf, n)));
+			return BM_OK;
+		}
+	}
+#else
+	{
+		const char *path_env = std::getenv("PATH");
+		if (path_env && path_env[0])
+		{
+			std::string_view pv(path_env);
+			size_t           start = 0;
+			while (start <= pv.size())
+			{
+				size_t           colon = pv.find(':', start);
+				std::string_view dir   = (colon == std::string_view::npos) ? pv.substr(start) : pv.substr(start, colon - start);
+				if (!dir.empty())
+				{
+					std::string cand = std::string(dir) + "/" + executable_name;
+					if (::access(cand.c_str(), X_OK) == 0)
+					{
+						*out_path = bm::dup_cstr(cand);
+						return BM_OK;
+					}
+				}
+				if (colon == std::string_view::npos) break;
+				start = colon + 1;
+			}
+		}
+	}
 #endif
+
+	// 6. Custom search dirs (runtime + BURNMAIL_LSP_DIR/PATH + lsp.json "search_dirs")
+	std::vector<fs::path> search_dirs;
+	for (const auto &d : runtime_dirs) search_dirs.push_back(utf8_to_path(d));
+	append_env_dir_list("BURNMAIL_LSP_DIR", search_dirs);
+	append_env_dir_list("BURNMAIL_LSP_PATH", search_dirs);
+	for (const auto &d : json_cfg.search_dirs) search_dirs.push_back(d);
+
+	// 7. Bundled ./Tools/lsp/* and <exe_dir>/Tools/lsp/* fallback
+	for (const auto &root : collect_bundled_lsp_roots()) search_dirs.push_back(root);
+
+	std::error_code ec;
+	for (const auto &dir : search_dirs)
+	{
+		if (find_in_directory_tree(dir, req, resolved))
+		{
+			fs::path canon = fs::weakly_canonical(resolved, ec);
+			*out_path = bm::dup_cstr(path_to_utf8((!ec && !canon.empty()) ? canon : resolved));
+			return BM_OK;
+		}
+	}
+
+	return bm::set_out_error(
+		out_error,
+		bm::Error::make(BM_ERR_NOT_FOUND, std::string("LSP server not found in PATH or ./Tools/lsp/*: ") + executable_name));
 }
 
 bm_status_t BURNMAIL_CALL bm_lsp_session_start(

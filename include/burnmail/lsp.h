@@ -64,7 +64,34 @@ extern "C"
 		char *contents; /* Markdown or plain text hover documentation */
 	} bm_lsp_hover_t;
 
-	/* Locate an LSP server binary in PATH (e.g. "tinymist", "marksman"). Caller frees via bm_string_free(). */
+	/*
+	 * Register an explicit binary path or directory override for a named LSP server
+	 * (e.g. "tinymist" -> "D:/Tools/tinymist.exe"). Pass NULL or "" as path to clear.
+	 */
+	BURNMAIL_API bm_status_t BURNMAIL_CALL bm_lsp_set_server_path(
+		const char  *executable_name,
+		const char  *path,
+		bm_error_t **out_error);
+
+	/* Append an extra directory (scanned recursively up to 2 levels) for LSP discovery. */
+	BURNMAIL_API bm_status_t BURNMAIL_CALL bm_lsp_add_search_dir(
+		const char  *dir_path,
+		bm_error_t **out_error);
+
+	/* Clear all runtime overrides added via bm_lsp_set_server_path / bm_lsp_add_search_dir. */
+	BURNMAIL_API void BURNMAIL_CALL bm_lsp_clear_search_overrides(void);
+
+	/*
+	 * Locate an LSP server binary (e.g. "tinymist", "marksman") using priority order:
+	 *   1. Direct path (if executable_name contains '/' or '\\')
+	 *   2. Runtime override (bm_lsp_set_server_path)
+	 *   3. Env override BURNMAIL_LSP_<NAME> (e.g. BURNMAIL_LSP_TINYMIST)
+	 *   4. lsp.json config ("servers" map in user config or ./Tools/lsp/lsp.json)
+	 *   5. System PATH
+	 *   6. Custom search dirs (bm_lsp_add_search_dir, BURNMAIL_LSP_DIR/PATH, lsp.json "search_dirs")
+	 *   7. Bundled ./Tools/lsp/<subdir> and <exe_dir>/Tools/lsp/<subdir> (including nested bin/ and prefixed binaries)
+	 * Caller frees *out_path via bm_string_free().
+	 */
 	BURNMAIL_API bm_status_t BURNMAIL_CALL bm_lsp_find_server(
 		const char  *executable_name,
 		char       **out_path,

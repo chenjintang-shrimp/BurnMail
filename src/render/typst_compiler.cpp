@@ -19,6 +19,7 @@
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #if defined(_WIN32)
@@ -288,7 +289,254 @@ ProcResult RunProcess(const std::string& bin, const std::vector<std::string>& ar
     return res;
 }
 
+std::string ToLowerAscii(std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size());
+    for (unsigned char c : sv) out.push_back(static_cast<char>(std::tolower(c)));
+    return out;
+}
+
+std::string PathToUtf8(const fs::path& p) {
+#if defined(_WIN32)
+    std::wstring w = p.wstring();
+    if (w.empty()) return {};
+    int len = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return {};
+    std::string out(static_cast<size_t>(len), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), out.data(), len, nullptr, nullptr);
+    return out;
+#else
+    return p.string();
+#endif
+}
+
+fs::path Utf8ToPath(std::string_view sv) {
+#if defined(_WIN32)
+    return fs::path(Utf8ToWide(std::string(sv)));
+#else
+    return fs::path(std::string(sv));
+#endif
+}
+
+bool IsExecutableFile(const fs::path& p) {
+    std::error_code ec;
+    if (!fs::exists(p, ec) || !fs::is_regular_file(p, ec)) return false;
+#if defined(_WIN32)
+    std::string ext = ToLowerAscii(PathToUtf8(p.extension()));
+    return ext == ".exe" || ext == ".cmd" || ext == ".bat" || ext == ".com" || ext.empty();
+#else
+    return ::access(p.c_str(), X_OK) == 0;
+#endif
+}
+
+bool TryExactTypstInDir(const fs::path& dir, fs::path& out) {
+#if defined(_WIN32)
+    for (const char* name : { "typst.exe", "typst.cmd", "typst" }) {
+        fs::path cand = dir / name;
+        if (IsExecutableFile(cand)) { out = cand; return true; }
+    }
+#else
+    fs::path cand = dir / "typst";
+    if (IsExecutableFile(cand)) { out = cand; return true; }
+#endif
+    return false;
+}
+
+bool TryPrefixTypstInDir(const fs::path& dir, fs::path& out) {
+    std::error_code ec;
+    if (!fs::exists(dir, ec) || !fs::is_directory(dir, ec)) return false;
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+        if (ec) break;
+        if (!entry.is_regular_file(ec)) continue;
+        std::string fn = ToLowerAscii(PathToUtf8(entry.path().filename()));
+        if (fn.rfind("typst-", 0) != 0 && fn.rfind("typst_", 0) != 0) continue;
+#if defined(_WIN32)
+        std::string ext = ToLowerAscii(PathToUtf8(entry.path().extension()));
+        if (ext != ".exe" && ext != ".cmd" && ext != ".bat") continue;
+#endif
+        if (IsExecutableFile(entry.path())) { out = entry.path(); return true; }
+    }
+    return false;
+}
+
+bool FindTypstInTree(const fs::path& root, fs::path& out) {
+    std::error_code ec;
+    if (root.empty() || !fs::exists(root, ec) || !fs::is_directory(root, ec)) return false;
+    if (TryExactTypstInDir(root, out)) return true;
+    if (TryExactTypstInDir(root / "bin", out)) return true;
+
+    std::vector<fs::path> subdirs;
+    for (const auto& entry : fs::directory_iterator(root, ec)) {
+        if (ec) break;
+        if (entry.is_directory(ec)) subdirs.push_back(entry.path());
+    }
+    std::sort(subdirs.begin(), subdirs.end());
+
+    for (const auto& sd : subdirs) {
+        if (TryExactTypstInDir(sd, out)) return true;
+        if (TryExactTypstInDir(sd / "bin", out)) return true;
+    }
+    if (TryPrefixTypstInDir(root, out)) return true;
+    for (const auto& sd : subdirs) {
+        if (TryPrefixTypstInDir(sd, out)) return true;
+        if (TryPrefixTypstInDir(sd / "bin", out)) return true;
+    }
+    return false;
+}
+
+bool ResolveExplicitTypst(const fs::path& cand, fs::path& out) {
+    std::error_code ec;
+    if (cand.empty()) return false;
+    if (IsExecutableFile(cand)) {
+        out = fs::weakly_canonical(cand, ec);
+        if (ec || out.empty()) out = cand;
+        return true;
+    }
+#if defined(_WIN32)
+    if (cand.extension().empty()) {
+        fs::path with_exe = cand;
+        with_exe += L".exe";
+        if (IsExecutableFile(with_exe)) {
+            out = fs::weakly_canonical(with_exe, ec);
+            if (ec || out.empty()) out = with_exe;
+            return true;
+        }
+    }
+#endif
+    if (fs::exists(cand, ec) && fs::is_directory(cand, ec)) {
+        fs::path found;
+        if (FindTypstInTree(cand, found)) {
+            out = fs::weakly_canonical(found, ec);
+            if (ec || out.empty()) out = found;
+            return true;
+        }
+    }
+    return false;
+}
+
+fs::path GetTypstExeDir() {
+#if defined(_WIN32)
+    wchar_t buf[MAX_PATH * 4]{};
+    DWORD n = GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(std::size(buf)));
+    if (n > 0 && n < std::size(buf)) return fs::path(std::wstring(buf, n)).parent_path();
+    return {};
+#else
+    char buf[4096]{};
+    ssize_t n = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (n > 0) { buf[n] = '\0'; return fs::path(buf).parent_path(); }
+    return {};
+#endif
+}
+
+bool FindTypstInBundledTools(fs::path& out) {
+    std::vector<fs::path> roots;
+    std::unordered_set<std::string> seen;
+    std::error_code ec;
+
+    auto add_pair = [&](const fs::path& base) {
+        if (base.empty()) return;
+        for (const char* tdir : { "Tools", "tools" }) {
+            for (const char* sub : { "typst", "lsp" }) {
+                fs::path p = base / tdir / sub;
+                fs::path norm = fs::weakly_canonical(p, ec);
+                if (ec || norm.empty()) norm = p.lexically_normal();
+                std::string key = ToLowerAscii(PathToUtf8(norm));
+                if (seen.insert(key).second) roots.push_back(norm);
+            }
+        }
+    };
+
+    fs::path cwd = fs::current_path(ec);
+    if (!cwd.empty()) add_pair(cwd);
+
+    fs::path exe_dir = GetTypstExeDir();
+    if (!exe_dir.empty()) {
+        fs::path cur = exe_dir;
+        for (int d = 0; d < 5 && !cur.empty(); ++d) {
+            add_pair(cur);
+            fs::path parent = cur.parent_path();
+            if (parent == cur) break;
+            cur = parent;
+        }
+    }
+
+    for (const auto& r : roots) {
+        fs::path found;
+        if (FindTypstInTree(r, found)) {
+            out = fs::weakly_canonical(found, ec);
+            if (ec || out.empty()) out = found;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool FindTypstBinaryResolved(const char* override_bin, std::string& out_path) {
+    fs::path resolved;
+    // 1. Explicit override (file or directory)
+    if (override_bin && override_bin[0] != '\0') {
+        if (ResolveExplicitTypst(Utf8ToPath(override_bin), resolved)) {
+            out_path = PathToUtf8(resolved);
+            return true;
+        }
+        out_path = override_bin;
+        return false;
+    }
+
+    // 2. Env overrides
+    for (const char* env_name : { "BURNMAIL_TYPST_BIN", "BURNMAIL_TYPST_PATH" }) {
+        const char* val = std::getenv(env_name);
+        if (val && val[0] && ResolveExplicitTypst(Utf8ToPath(val), resolved)) {
+            out_path = PathToUtf8(resolved);
+            return true;
+        }
+    }
+
+    // 3. System PATH
+#if defined(_WIN32)
+    {
+        wchar_t buf[MAX_PATH * 4]{};
+        DWORD n = SearchPathW(nullptr, L"typst", L".exe", static_cast<DWORD>(std::size(buf)), buf, nullptr);
+        if (n > 0 && n < std::size(buf)) {
+            out_path = PathToUtf8(fs::path(std::wstring(buf, n)));
+            return true;
+        }
+    }
+#else
+    {
+        const char* path_env = std::getenv("PATH");
+        if (path_env && path_env[0]) {
+            std::string_view pv(path_env);
+            size_t start = 0;
+            while (start <= pv.size()) {
+                size_t colon = pv.find(':', start);
+                std::string_view dir = (colon == std::string_view::npos) ? pv.substr(start) : pv.substr(start, colon - start);
+                if (!dir.empty()) {
+                    std::string cand = std::string(dir) + "/typst";
+                    if (::access(cand.c_str(), X_OK) == 0) {
+                        out_path = std::move(cand);
+                        return true;
+                    }
+                }
+                if (colon == std::string_view::npos) break;
+                start = colon + 1;
+            }
+        }
+    }
+#endif
+
+    // 4. Bundled ./Tools/typst/* and <exe_dir>/Tools/typst/* (plus ./Tools/lsp/*)
+    if (FindTypstInBundledTools(resolved)) {
+        out_path = PathToUtf8(resolved);
+        return true;
+    }
+
+    return false;
+}
+
 std::string FindTypstBinary(const char* override_bin) {
+    std::string found;
+    if (FindTypstBinaryResolved(override_bin, found)) return found;
     if (override_bin && override_bin[0] != '\0') return override_bin;
     return "typst";
 }
@@ -523,6 +771,27 @@ std::string WrapEmailSafeHtml(const std::string& body_inner, bool dark) {
 } // namespace bm
 
 extern "C" {
+
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_typst_find_binary(
+    const char*  override_bin,
+    char**       out_path,
+    bm_error_t** out_error
+) {
+    bm::clear_out_error(out_error);
+    if (!out_path) {
+        return bm::set_out_error(out_error, bm::Error::make(BM_ERR_INVALID_ARG, "out_path is required"));
+    }
+    *out_path = nullptr;
+    std::string resolved;
+    if (bm::FindTypstBinaryResolved(override_bin, resolved)) {
+        *out_path = bm::dup_cstr(resolved);
+        return BM_OK;
+    }
+    return bm::set_out_error(out_error, bm::Error::make(
+        BM_ERR_NOT_FOUND,
+        "Typst CLI binary not found in PATH or ./Tools/typst/*"
+    ));
+}
 
 BURNMAIL_API bool BURNMAIL_CALL bm_typst_is_available(const char* typst_binary) {
     std::string bin = bm::FindTypstBinary(typst_binary);

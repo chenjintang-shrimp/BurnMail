@@ -32,6 +32,20 @@ typedef struct bm_typst_options {
     int32_t            timeout_ms;                  /* 0 = default 15000 ms */
 } bm_typst_options_t;
 
+/*
+ * Locate the `typst` CLI executable using priority:
+ *   1. Explicit override_bin (file or directory)
+ *   2. Env BURNMAIL_TYPST_BIN / BURNMAIL_TYPST_PATH
+ *   3. System PATH
+ *   4. Bundled ./Tools/typst/<subdir> and <exe_dir>/Tools/typst/<subdir> (and ./Tools/lsp/<subdir>)
+ * Caller frees *out_path via bm_string_free().
+ */
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_typst_find_binary(
+    const char*  override_bin,
+    char**       out_path,
+    bm_error_t** out_error
+);
+
 /* Returns true if a usable `typst` CLI executable can be found. */
 BURNMAIL_API bool BURNMAIL_CALL bm_typst_is_available(const char* typst_binary);
 

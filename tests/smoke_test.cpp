@@ -439,6 +439,163 @@ int main(int argc, char **argv)
 		}
 	}
 
+	// 9. Live Tinymist LSP integration test (when `tinymist` is installed in PATH)
+	{
+		char *tm_path = nullptr;
+		bm_error_t *err = nullptr;
+		if (bm_lsp_find_server("tinymist", &tm_path, &err) == BM_OK && tm_path && tm_path[0])
+		{
+			const char *tm_args[1] = {"lsp"};
+			bm_lsp_options_t lopts{};
+			lopts.struct_size       = sizeof(lopts);
+			lopts.command           = tm_path;
+			lopts.args              = tm_args;
+			lopts.arg_count         = 1;
+			lopts.init_options_json = "{\"exportPdf\":\"never\"}";
+			lopts.init_timeout_ms   = 5000;
+
+			bm_lsp_session_t *lsp = nullptr;
+			CHECK(bm_lsp_session_start(&lopts, &lsp, &err) == BM_OK);
+			CHECK(lsp != nullptr && bm_lsp_session_is_alive(lsp));
+
+			namespace fs = std::filesystem;
+			std::error_code ec;
+			fs::path p = fs::temp_directory_path(ec) / "burnmail_tinymist_live.typ";
+			std::string uri = p.generic_string();
+			if (!uri.empty() && uri[0] != '/') uri = "file:///" + uri;
+			else uri = "file://" + uri;
+
+			CHECK(bm_lsp_did_open(lsp, uri.c_str(), "typst", 1, "= Hello\n#hea", &err) == BM_OK);
+			bm_lsp_completion_list_t *comp = nullptr;
+			CHECK(bm_lsp_complete(lsp, uri.c_str(), 1, 4, 4000, &comp, &err) == BM_OK);
+			CHECK(comp != nullptr && comp->count > 0);
+			bm_lsp_completion_list_free(comp);
+
+			CHECK(bm_lsp_did_close(lsp, uri.c_str(), &err) == BM_OK);
+			bm_lsp_session_stop(lsp);
+		}
+		bm_string_free(tm_path);
+		bm_error_free(err);
+	}
+
+	// 10. Test bundled ./Tools/lsp/* discovery, custom search dir, direct path, and explicit override
+	{
+		namespace fs = std::filesystem;
+		std::error_code ec;
+		fs::path orig_cwd = fs::current_path(ec);
+		fs::path sandbox  = fs::temp_directory_path(ec) / "burnmail_lsp_discovery_test";
+		fs::remove_all(sandbox, ec);
+
+		fs::path tools_lsp   = sandbox / "Tools" / "lsp";
+		fs::path sub_dir     = tools_lsp / "my-bundled";
+		fs::path custom_dir  = sandbox / "custom_bins";
+		fs::create_directories(sub_dir, ec);
+		fs::create_directories(custom_dir, ec);
+
+#ifdef _WIN32
+		fs::path bundled_bin  = sub_dir / "bm_fake_lsp.exe";
+		fs::path prefixed_bin = tools_lsp / "bm_prefixed_lsp-windows-x64.exe";
+		fs::path override_bin = custom_dir / "custom_tinymist.exe";
+#else
+		fs::path bundled_bin  = sub_dir / "bm_fake_lsp";
+		fs::path prefixed_bin = tools_lsp / "bm_prefixed_lsp-linux-x86_64";
+		fs::path override_bin = custom_dir / "custom_tinymist";
+#endif
+		auto touch_exec = [&](const fs::path &p)
+		{
+			{
+				std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+				ofs << "#!/bin/sh\n";
+			}
+#ifndef _WIN32
+			fs::permissions(p, fs::perms::owner_all | fs::perms::group_exec | fs::perms::others_exec, fs::perm_options::replace, ec);
+#endif
+		};
+		touch_exec(bundled_bin);
+		touch_exec(prefixed_bin);
+		touch_exec(override_bin);
+
+		fs::current_path(sandbox, ec);
+		bm_lsp_clear_search_overrides();
+
+		// 10a. Fallback to ./Tools/lsp/*/<exe>
+		char *found = nullptr;
+		bm_error_t *err = nullptr;
+		CHECK(bm_lsp_find_server("bm_fake_lsp", &found, &err) == BM_OK);
+		CHECK(found != nullptr && std::strstr(found, "bm_fake_lsp") != nullptr);
+		bm_string_free(found); found = nullptr;
+		bm_error_free(err); err = nullptr;
+
+		// 10b. Platform-suffixed release binary inside ./Tools/lsp/
+		CHECK(bm_lsp_find_server("bm_prefixed_lsp", &found, &err) == BM_OK);
+		CHECK(found != nullptr && std::strstr(found, "bm_prefixed_lsp-") != nullptr);
+		bm_string_free(found); found = nullptr;
+		bm_error_free(err); err = nullptr;
+
+		// 10c. Explicit runtime override takes highest priority
+		std::string ov_str = override_bin.string();
+		CHECK(bm_lsp_set_server_path("bm_fake_lsp", ov_str.c_str(), &err) == BM_OK);
+		CHECK(bm_lsp_find_server("bm_fake_lsp", &found, &err) == BM_OK);
+		CHECK(found != nullptr && std::strstr(found, "custom_tinymist") != nullptr);
+		bm_string_free(found); found = nullptr;
+		bm_error_free(err); err = nullptr;
+
+		// 10d. Clear override + custom search dir
+		bm_lsp_clear_search_overrides();
+		std::string cdir_str = custom_dir.string();
+		CHECK(bm_lsp_add_search_dir(cdir_str.c_str(), &err) == BM_OK);
+		CHECK(bm_lsp_find_server("custom_tinymist", &found, &err) == BM_OK);
+		CHECK(found != nullptr && std::strstr(found, "custom_tinymist") != nullptr);
+		bm_string_free(found); found = nullptr;
+		bm_error_free(err); err = nullptr;
+
+		// 10e. Direct path lookup
+		CHECK(bm_lsp_find_server(ov_str.c_str(), &found, &err) == BM_OK);
+		CHECK(found != nullptr && std::strstr(found, "custom_tinymist") != nullptr);
+		bm_string_free(found); found = nullptr;
+		bm_error_free(err); err = nullptr;
+
+		// 10f. lsp.json explicit mapping inside ./Tools/lsp/lsp.json
+		bm_lsp_clear_search_overrides();
+		{
+			std::ofstream ofs(tools_lsp / "lsp.json", std::ios::binary | std::ios::trunc);
+			ofs << "{\"servers\":{\"bm_json_lsp\":\"../../custom_bins/custom_tinymist\"}}\n";
+		}
+		CHECK(bm_lsp_find_server("bm_json_lsp", &found, &err) == BM_OK);
+		CHECK(found != nullptr && std::strstr(found, "custom_tinymist") != nullptr);
+		bm_string_free(found); found = nullptr;
+		bm_error_free(err); err = nullptr;
+
+		bm_lsp_clear_search_overrides();
+
+		// 10g. Test bundled ./Tools/typst/* discovery via bm_typst_find_binary()
+		{
+			fs::path tools_typst = sandbox / "Tools" / "typst" / "bundled";
+			fs::create_directories(tools_typst, ec);
+#ifdef _WIN32
+			fs::path fake_typst = tools_typst / "typst.exe";
+#else
+			fs::path fake_typst = tools_typst / "typst";
+#endif
+			touch_exec(fake_typst);
+			std::string td = tools_typst.string();
+			char *tpath = nullptr;
+			CHECK(bm_typst_find_binary(td.c_str(), &tpath, &err) == BM_OK);
+			CHECK(tpath != nullptr && std::strstr(tpath, "typst") != nullptr);
+			bm_string_free(tpath); tpath = nullptr;
+			bm_error_free(err); err = nullptr;
+
+			// Also verify default auto-discovery resolves either PATH typst or bundled ./Tools/typst/*
+			CHECK(bm_typst_find_binary(nullptr, &tpath, &err) == BM_OK);
+			CHECK(tpath != nullptr && tpath[0] != '\0');
+			bm_string_free(tpath); tpath = nullptr;
+			bm_error_free(err); err = nullptr;
+		}
+
+		fs::current_path(orig_cwd, ec);
+		fs::remove_all(sandbox, ec);
+	}
+
 	bm_global_cleanup();
 	std::printf("BurnMail C ABI smoke test passed!\n");
 	return 0;
