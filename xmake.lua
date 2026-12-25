@@ -21,8 +21,40 @@ if is_plat("windows") then
         "NTDDI_VERSION=0x06010000"
     )
     add_cxflags("/utf-8", {tools = {"cl", "clang_cl"}})
+elseif is_plat("linux") then
+    if has_config("linux_musl") then
+        set_toolchains("zig_musl")
+    else
+        set_toolchains("clang")
+    end
 elseif not is_plat("android", "iphoneos") then
     set_toolchains("clang")
+end
+
+option("linux_musl")
+    set_default(false)
+    set_showmenu(true)
+    set_description("Build Linux core/CLI targets against musl libc via zig cc/c++ (x86_64-linux-musl)")
+option_end()
+
+option("linux_system_deps")
+    set_default(true)
+    set_showmenu(true)
+    set_description("Use Linux distro system packages (pkg-config/pacman) for burnmail_core when not using musl")
+option_end()
+
+if is_plat("linux") then
+    toolchain("zig_musl")
+        set_kind("standalone")
+        set_toolset("cc", "zig cc")
+        set_toolset("cxx", "zig c++")
+        set_toolset("ld", "zig c++")
+        set_toolset("sh", "zig c++")
+        set_toolset("ar", "zig ar")
+        add_cxflags("-target", "x86_64-linux-musl", {force = true})
+        add_ldflags("-target", "x86_64-linux-musl", {force = true})
+        add_shflags("-target", "x86_64-linux-musl", {force = true})
+    toolchain_end()
 end
 
 option("shared_core")
@@ -70,12 +102,24 @@ package("litehtml")
 package_end()
 
 -- Core dependencies
-add_requires("openssl3")
-add_requires("libcurl", {configs = {openssl3 = true}})
-add_requires("sqlite3")
-add_requires("nlohmann_json")
-add_requires("litehtml master")
-add_requires("md4c")
+local use_linux_sys = is_plat("linux") and has_config("linux_system_deps") and not has_config("linux_musl")
+if use_linux_sys then
+    add_requires(
+        "pkgconfig::openssl",
+        "pkgconfig::libcurl",
+        "pkgconfig::sqlite3",
+        "pkgconfig::nlohmann_json",
+        "pkgconfig::md4c",
+        "pkgconfig::md4c-html"
+    )
+else
+    add_requires("openssl3")
+    add_requires("libcurl", {configs = {openssl3 = true}})
+    add_requires("sqlite3")
+    add_requires("nlohmann_json")
+    add_requires("litehtml master")
+    add_requires("md4c")
+end
 
 target("burnmail_core")
     if has_config("shared_core") then
@@ -93,7 +137,20 @@ target("burnmail_core")
     add_headerfiles("include/(burnmail/**.h)")
     add_files("src/**.cpp")
 
-    add_packages("libcurl", "openssl3", "sqlite3", "nlohmann_json", "litehtml", "md4c")
+    if use_linux_sys then
+        add_packages(
+            "pkgconfig::openssl",
+            "pkgconfig::libcurl",
+            "pkgconfig::sqlite3",
+            "pkgconfig::nlohmann_json",
+            "pkgconfig::md4c",
+            "pkgconfig::md4c-html"
+        )
+        add_includedirs("/usr/include/litehtml")
+        add_syslinks("litehtml", "pthread", "dl")
+    else
+        add_packages("libcurl", "openssl3", "sqlite3", "nlohmann_json", "litehtml", "md4c")
+    end
 
     if is_plat("windows") then
         add_syslinks("winhttp", "ws2_32", "crypt32")
@@ -127,6 +184,8 @@ if has_config("build_tests") then
                 "/MANIFESTINPUT:" .. manifest,
                 {force = true}
             )
+        elseif is_plat("linux") then
+            add_rpathdirs("$ORIGIN")
         end
     target_end()
 end
@@ -144,6 +203,8 @@ if has_config("build_tui") then
                 "/MANIFESTINPUT:" .. manifest,
                 {force = true}
             )
+        elseif is_plat("linux") then
+            add_rpathdirs("$ORIGIN")
         end
     target_end()
 end
@@ -155,6 +216,7 @@ includes("ui/Windows/Fluent1/xmake.lua")
 includes("ui/Windows/Metro/xmake.lua")
 includes("ui/Windows/Aero/xmake.lua")
 includes("ui/Linux/QtBreeze/xmake.lua")
+includes("ui/Linux/GnomeAdwaita/xmake.lua")
 
 target("make_ide_happy")
     set_kind("object")

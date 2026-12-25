@@ -1,0 +1,453 @@
+#include "GtkHtmlCanvas.h"
+
+#include <pango/pangocairo.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace BurnMail::Gnome {
+namespace {
+
+struct PangoFontObj {
+    PangoFontDescription* desc = nullptr;
+    bool  underline   = false;
+    bool  linethrough = false;
+    float size_px     = 14.0f;
+    float ascent      = 12.0f;
+    float descent     = 4.0f;
+    float height      = 18.0f;
+
+    ~PangoFontObj() {
+        if (desc) pango_font_description_free(desc);
+    }
+};
+
+void CairoRoundedRect(cairo_t* cr, double x, double y, double w, double h, double r) {
+    r = std::min(r, std::min(w * 0.5, h * 0.5));
+    constexpr double kPi = 3.14159265358979323846;
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, x + w - r, y + r,     r, -kPi / 2.0, 0.0);
+    cairo_arc(cr, x + w - r, y + h - r, r, 0.0,        kPi / 2.0);
+    cairo_arc(cr, x + r,     y + h - r, r, kPi / 2.0,  kPi);
+    cairo_arc(cr, x + r,     y + r,     r, kPi,        3.0 * kPi / 2.0);
+    cairo_close_path(cr);
+}
+
+struct MemPngReader {
+    const uint8_t* data = nullptr;
+    size_t         size = 0;
+    size_t         pos  = 0;
+};
+
+cairo_status_t ReadPngFromMem(void* closure, unsigned char* out, unsigned int len) {
+    auto* r = static_cast<MemPngReader*>(closure);
+    if (!r || r->pos + len > r->size) return CAIRO_STATUS_READ_ERROR;
+    std::memcpy(out, r->data + r->pos, len);
+    r->pos += len;
+    return CAIRO_STATUS_SUCCESS;
+}
+
+std::vector<uint8_t> DecodeBase64(const std::string& b64) {
+    static constexpr int8_t kDec[256] = {
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,62,-1,-1,-1,63,52,53,54,55,56,57,58,59,60,61,-1,-1,-1,-1,-1,-1,
+        -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,-1,-1,-1,-1,-1,
+        -1,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1
+    };
+    std::vector<uint8_t> out;
+    out.reserve((b64.size() * 3) / 4);
+    int val = 0, valb = -8;
+    for (unsigned char c : b64) {
+        if (kDec[c] == -1) continue;
+        val = (val << 6) + kDec[c];
+        valb += 6;
+        if (valb >= 0) {
+            out.push_back(static_cast<uint8_t>((val >> valb) & 0xFF));
+            valb -= 8;
+        }
+    }
+    return out;
+}
+
+cairo_surface_t* DecodePngBytes(const uint8_t* bytes, size_t len) {
+    if (!bytes || len < 8) return nullptr;
+    MemPngReader reader{ bytes, len, 0 };
+    cairo_surface_t* surf = cairo_image_surface_create_from_png_stream(&ReadPngFromMem, &reader);
+    if (!surf || cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
+        if (surf) cairo_surface_destroy(surf);
+        return nullptr;
+    }
+    return surf;
+}
+
+} // namespace
+
+GtkHtmlCanvas::GtkHtmlCanvas() {
+    drawing_area_ = gtk_drawing_area_new();
+    gtk_widget_set_hexpand(drawing_area_, TRUE);
+    gtk_widget_set_vexpand(drawing_area_, FALSE);
+    gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(drawing_area_), 320);
+    gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(drawing_area_), 120);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(drawing_area_), &GtkHtmlCanvas::OnDraw, this, nullptr);
+
+    GtkGesture* click = gtk_gesture_click_new();
+    g_signal_connect(click, "released", G_CALLBACK(&GtkHtmlCanvas::OnClickReleased), this);
+    gtk_widget_add_controller(drawing_area_, GTK_EVENT_CONTROLLER(click));
+
+    GtkEventController* motion = gtk_event_controller_motion_new();
+    g_signal_connect(motion, "motion", G_CALLBACK(&GtkHtmlCanvas::OnMotion), this);
+    gtk_widget_add_controller(drawing_area_, motion);
+}
+
+GtkHtmlCanvas::~GtkHtmlCanvas() {
+    if (draw_list_) { bm_draw_list_free(draw_list_); draw_list_ = nullptr; }
+    if (doc_)       { bm_html_doc_destroy(doc_);     doc_ = nullptr; }
+    FreeImageCache();
+}
+
+void GtkHtmlCanvas::FreeImageCache() {
+    for (auto& kv : image_cache_) {
+        if (kv.second) cairo_surface_destroy(kv.second);
+    }
+    image_cache_.clear();
+}
+
+void GtkHtmlCanvas::SetInlineAssets(std::unordered_map<std::string, std::vector<uint8_t>> assets) {
+    FreeImageCache();
+    inline_assets_ = std::move(assets);
+}
+
+void GtkHtmlCanvas::ClearInlineAssets() {
+    FreeImageCache();
+    inline_assets_.clear();
+}
+
+void GtkHtmlCanvas::SetDarkBackground(bool dark) {
+    dark_bg_ = dark;
+    if (drawing_area_) gtk_widget_queue_draw(drawing_area_);
+}
+
+void GtkHtmlCanvas::Clear() {
+    if (draw_list_) { bm_draw_list_free(draw_list_); draw_list_ = nullptr; }
+    if (doc_)       { bm_html_doc_destroy(doc_);     doc_ = nullptr; }
+    content_w_ = 300.0f;
+    content_h_ = 120.0f;
+    if (drawing_area_) gtk_widget_queue_draw(drawing_area_);
+}
+
+cairo_surface_t* GtkHtmlCanvas::ResolveImageSurface(const std::string& src) {
+    if (src.empty()) return nullptr;
+    auto it = image_cache_.find(src);
+    if (it != image_cache_.end()) return it->second;
+
+    cairo_surface_t* surf = nullptr;
+    if (src.rfind("cid:", 0) == 0) {
+        std::string cid = src.substr(4);
+        auto ait = inline_assets_.find(cid);
+        if (ait != inline_assets_.end() && !ait->second.empty()) {
+            surf = DecodePngBytes(ait->second.data(), ait->second.size());
+        }
+    } else if (src.rfind("data:image/png;base64,", 0) == 0) {
+        auto raw = DecodeBase64(src.substr(22));
+        if (!raw.empty()) surf = DecodePngBytes(raw.data(), raw.size());
+    }
+
+    image_cache_[src] = surf;
+    return surf;
+}
+
+void BURNMAIL_CALL GtkHtmlCanvas::LoadImageCb(const char* src, const char*, bool, void* user_data) {
+    auto* self = static_cast<GtkHtmlCanvas*>(user_data);
+    if (!self || !src || !src[0]) return;
+    self->ResolveImageSurface(src);
+}
+
+void BURNMAIL_CALL GtkHtmlCanvas::GetImageSizeCb(const char* src, const char*, float* out_w, float* out_h, void* user_data) {
+    auto* self = static_cast<GtkHtmlCanvas*>(user_data);
+    if (!self || !src || !src[0]) return;
+    cairo_surface_t* surf = self->ResolveImageSurface(src);
+    if (surf) {
+        // Math CID assets are 2x HiDPI retina PNGs; CSS width/height overrides when explicitly specified.
+        float scale = (std::strncmp(src, "cid:math-", 9) == 0) ? 2.0f : 1.0f;
+        if (out_w) *out_w = static_cast<float>(cairo_image_surface_get_width(surf)) / scale;
+        if (out_h) *out_h = static_cast<float>(cairo_image_surface_get_height(surf)) / scale;
+    }
+}
+
+uintptr_t BURNMAIL_CALL GtkHtmlCanvas::CreateFontCb(
+    const bm_font_desc_t* desc,
+    bm_font_metrics_t* out_metrics,
+    void* user_data
+) {
+    auto* self = static_cast<GtkHtmlCanvas*>(user_data);
+    if (!desc) return 0;
+
+    std::string family = "Cantarell, Noto Sans, Noto Sans CJK SC";
+    if (desc->family && desc->family[0]) {
+        std::string raw(desc->family);
+        auto comma = raw.find(',');
+        if (comma != std::string::npos) raw.resize(comma);
+        raw.erase(std::remove(raw.begin(), raw.end(), '"'), raw.end());
+        raw.erase(std::remove(raw.begin(), raw.end(), '\''), raw.end());
+        if (!raw.empty() && raw != "sans-serif" && raw != "system-ui" && raw != "-apple-system") {
+            if (raw == "monospace") family = "Monospace";
+            else if (raw == "serif") family = "Noto Serif, Serif";
+            else family = raw;
+        }
+    }
+
+    auto* obj = new PangoFontObj{};
+    obj->desc = pango_font_description_new();
+    pango_font_description_set_family(obj->desc, family.c_str());
+    float px = desc->size_px > 0.0f ? desc->size_px : 14.5f;
+    obj->size_px = px;
+    pango_font_description_set_absolute_size(obj->desc, static_cast<int>(std::round(px * PANGO_SCALE)));
+    pango_font_description_set_weight(obj->desc, static_cast<PangoWeight>(std::clamp(desc->weight > 0 ? desc->weight : 400, 100, 900)));
+    pango_font_description_set_style(obj->desc, desc->italic ? PANGO_STYLE_ITALIC : PANGO_STYLE_NORMAL);
+    obj->underline   = desc->underline;
+    obj->linethrough = desc->linethrough;
+
+    float asc = px * 1.05f;
+    float dsc = px * 0.32f;
+    float hgt = px * 1.42f;
+    float xh  = px * 0.52f;
+
+    if (self && self->drawing_area_) {
+        PangoContext* ctx = gtk_widget_get_pango_context(self->drawing_area_);
+        if (ctx) {
+            PangoFontMetrics* fm = pango_context_get_metrics(ctx, obj->desc, pango_language_from_string("en"));
+            if (fm) {
+                float a = static_cast<float>(pango_font_metrics_get_ascent(fm)) / PANGO_SCALE;
+                float d = static_cast<float>(pango_font_metrics_get_descent(fm)) / PANGO_SCALE;
+                if (a + d > 1.0f) {
+                    asc = a;
+                    dsc = d;
+                    hgt = std::max(a + d, px * 1.35f);
+                }
+                pango_font_metrics_unref(fm);
+            }
+        }
+    }
+
+    obj->ascent  = asc;
+    obj->descent = dsc;
+    obj->height  = hgt;
+
+    if (out_metrics) {
+        out_metrics->ascent   = asc;
+        out_metrics->descent  = dsc;
+        out_metrics->height   = hgt;
+        out_metrics->x_height = xh;
+    }
+    return reinterpret_cast<uintptr_t>(obj);
+}
+
+void BURNMAIL_CALL GtkHtmlCanvas::DeleteFontCb(uintptr_t font_handle, void*) {
+    delete reinterpret_cast<PangoFontObj*>(font_handle);
+}
+
+float BURNMAIL_CALL GtkHtmlCanvas::MeasureTextCb(const char* text_utf8, uintptr_t font_handle, void* user_data) {
+    auto* self = static_cast<GtkHtmlCanvas*>(user_data);
+    auto* obj  = reinterpret_cast<PangoFontObj*>(font_handle);
+    if (!self || !self->drawing_area_ || !obj || !obj->desc || !text_utf8 || !text_utf8[0]) return 0.0f;
+
+    PangoLayout* layout = gtk_widget_create_pango_layout(self->drawing_area_, text_utf8);
+    pango_layout_set_font_description(layout, obj->desc);
+    PangoRectangle logical{};
+    pango_layout_get_extents(layout, nullptr, &logical);
+    g_object_unref(layout);
+    return static_cast<float>(logical.width) / PANGO_SCALE;
+}
+
+bool GtkHtmlCanvas::LoadHtml(const std::string& html_utf8, float viewport_width) {
+    Clear();
+    bm_html_host_t host{};
+    host.struct_size          = sizeof(host);
+    host.default_font_family  = "Cantarell";
+    host.default_font_size_px = 14.5f;
+    host.dpi                  = 96.0f;
+    host.create_font          = &GtkHtmlCanvas::CreateFontCb;
+    host.delete_font          = &GtkHtmlCanvas::DeleteFontCb;
+    host.measure_text         = &GtkHtmlCanvas::MeasureTextCb;
+    host.load_image           = &GtkHtmlCanvas::LoadImageCb;
+    host.get_image_size       = &GtkHtmlCanvas::GetImageSizeCb;
+    host.user_data            = this;
+
+    bm_error_t* err = nullptr;
+    if (bm_html_doc_create(html_utf8.c_str(), nullptr, &host, &doc_, &err) != BM_OK) {
+        bm_error_free(err);
+        return false;
+    }
+    Relayout(viewport_width);
+    return true;
+}
+
+void GtkHtmlCanvas::Relayout(float viewport_width) {
+    if (!doc_) return;
+    if (draw_list_) { bm_draw_list_free(draw_list_); draw_list_ = nullptr; }
+
+    float layout_w = std::max(260.0f, viewport_width - 32.0f);
+    float cw = 0.0f, ch = 0.0f;
+    if (bm_html_doc_layout(doc_, layout_w, &cw, &ch) != BM_OK) return;
+
+    content_w_ = std::max(layout_w, cw);
+    content_h_ = std::clamp(ch + 28.0f, 120.0f, 12000.0f);
+
+    bm_rect_t clip{ 0.0f, 0.0f, content_w_, content_h_ };
+    bm_error_t* err = nullptr;
+    bm_html_doc_paint(doc_, 0.0f, 0.0f, &clip, &draw_list_, &err);
+    bm_error_free(err);
+
+    gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(drawing_area_), static_cast<int>(std::ceil(content_w_)) + 32);
+    gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(drawing_area_), static_cast<int>(std::ceil(content_h_)) + 28);
+    gtk_widget_queue_draw(drawing_area_);
+}
+
+void GtkHtmlCanvas::OnDraw(GtkDrawingArea*, cairo_t* cr, int width, int height, gpointer user_data) {
+    auto* self = static_cast<GtkHtmlCanvas*>(user_data);
+    if (self && self->dark_bg_) {
+        cairo_set_source_rgb(cr, 0.118, 0.118, 0.118); // Matches BurnMail dark document #1E1E1E
+    } else {
+        cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+    }
+    cairo_rectangle(cr, 0, 0, width, height);
+    cairo_fill(cr);
+    if (!self || !self->draw_list_) return;
+
+    cairo_save(cr);
+    cairo_translate(cr, 16.0, 14.0);
+    int clip_depth = 0;
+
+    for (size_t i = 0; i < self->draw_list_->count; ++i) {
+        const auto& cmd = self->draw_list_->commands[i];
+        double x = cmd.rect.x, y = cmd.rect.y, w = cmd.rect.width, h = cmd.rect.height;
+
+        switch (cmd.kind) {
+            case BM_DRAW_FILL_RECT:
+                cairo_set_source_rgba(cr, cmd.color.r / 255.0, cmd.color.g / 255.0, cmd.color.b / 255.0, cmd.color.a / 255.0);
+                if (cmd.radius.top_left_x > 0.2f) CairoRoundedRect(cr, x, y, w, h, cmd.radius.top_left_x);
+                else cairo_rectangle(cr, x, y, w, h);
+                cairo_fill(cr);
+                break;
+
+            case BM_DRAW_TEXT: {
+                auto* obj = reinterpret_cast<PangoFontObj*>(cmd.font_handle);
+                if (obj && obj->desc && cmd.text && cmd.text[0]) {
+                    cairo_set_source_rgba(cr, cmd.color.r / 255.0, cmd.color.g / 255.0, cmd.color.b / 255.0, cmd.color.a / 255.0);
+                    PangoLayout* layout = pango_cairo_create_layout(cr);
+                    pango_layout_set_font_description(layout, obj->desc);
+                    pango_layout_set_text(layout, cmd.text, -1);
+                    if (obj->underline || obj->linethrough) {
+                        PangoAttrList* attrs = pango_attr_list_new();
+                        if (obj->underline) pango_attr_list_insert(attrs, pango_attr_underline_new(PANGO_UNDERLINE_SINGLE));
+                        if (obj->linethrough) pango_attr_list_insert(attrs, pango_attr_strikethrough_new(TRUE));
+                        pango_layout_set_attributes(layout, attrs);
+                        pango_attr_list_unref(attrs);
+                    }
+                    // Align EVERY run (Latin, CJK, full-width symbols) onto the exact shared baseline!
+                    double layout_baseline = static_cast<double>(pango_layout_get_baseline(layout)) / PANGO_SCALE;
+                    double target_baseline = y + static_cast<double>(obj->ascent);
+                    cairo_move_to(cr, x, target_baseline - layout_baseline);
+                    pango_cairo_show_layout(cr, layout);
+                    g_object_unref(layout);
+                }
+                break;
+            }
+
+            case BM_DRAW_BORDER: {
+                auto side = [&](const bm_border_side_t& s, double x0, double y0, double x1, double y1) {
+                    if (s.style == BM_BORDER_NONE || s.width <= 0.0f || s.color.a == 0) return;
+                    cairo_set_source_rgba(cr, s.color.r / 255.0, s.color.g / 255.0, s.color.b / 255.0, s.color.a / 255.0);
+                    cairo_set_line_width(cr, s.width);
+                    cairo_move_to(cr, x0, y0);
+                    cairo_line_to(cr, x1, y1);
+                    cairo_stroke(cr);
+                };
+                side(cmd.borders.top,    x,     y,     x + w, y);
+                side(cmd.borders.bottom, x,     y + h, x + w, y + h);
+                side(cmd.borders.left,   x,     y,     x,     y + h);
+                side(cmd.borders.right,  x + w, y,     x + w, y + h);
+                break;
+            }
+
+            case BM_DRAW_LIST_MARKER: {
+                cairo_set_source_rgba(cr, cmd.color.r / 255.0, cmd.color.g / 255.0, cmd.color.b / 255.0, cmd.color.a / 255.0);
+                double rad = std::max(2.5, std::min(w, h) * 0.4);
+                if (cmd.marker == BM_MARKER_SQUARE) {
+                    cairo_rectangle(cr, x, y, w, h);
+                    cairo_fill(cr);
+                } else {
+                    cairo_arc(cr, x + w * 0.5, y + h * 0.5, rad, 0.0, 2.0 * 3.14159265358979323846);
+                    if (cmd.marker == BM_MARKER_CIRCLE) { cairo_set_line_width(cr, 1.0); cairo_stroke(cr); }
+                    else cairo_fill(cr);
+                }
+                break;
+            }
+
+            case BM_DRAW_PUSH_CLIP:
+                cairo_save(cr);
+                cairo_rectangle(cr, x, y, w, h);
+                cairo_clip(cr);
+                ++clip_depth;
+                break;
+
+            case BM_DRAW_POP_CLIP:
+                if (clip_depth > 0) { cairo_restore(cr); --clip_depth; }
+                break;
+
+            case BM_DRAW_IMAGE: {
+                cairo_surface_t* surf = (cmd.src && cmd.src[0]) ? self->ResolveImageSurface(cmd.src) : nullptr;
+                if (surf && w > 0.5 && h > 0.5) {
+                    int sw = cairo_image_surface_get_width(surf);
+                    int sh = cairo_image_surface_get_height(surf);
+                    if (sw > 0 && sh > 0) {
+                        cairo_save(cr);
+                        if (cmd.radius.top_left_x > 0.2f) {
+                            CairoRoundedRect(cr, x, y, w, h, cmd.radius.top_left_x);
+                            cairo_clip(cr);
+                        }
+                        cairo_translate(cr, x, y);
+                        cairo_scale(cr, w / static_cast<double>(sw), h / static_cast<double>(sh));
+                        cairo_set_source_surface(cr, surf, 0.0, 0.0);
+                        cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BEST);
+                        cairo_paint(cr);
+                        cairo_restore(cr);
+                        break;
+                    }
+                }
+                cairo_set_source_rgba(cr, 0.5, 0.5, 0.5, 0.14);
+                CairoRoundedRect(cr, x, y, w, h, 6.0);
+                cairo_fill(cr);
+                break;
+            }
+        }
+    }
+    while (clip_depth-- > 0) cairo_restore(cr);
+    cairo_restore(cr);
+}
+
+void GtkHtmlCanvas::OnMotion(GtkEventControllerMotion*, double x, double y, gpointer user_data) {
+    auto* self = static_cast<GtkHtmlCanvas*>(user_data);
+    if (!self || !self->doc_) return;
+    char* url = bm_html_doc_hit_test_link(self->doc_, static_cast<float>(x - 16.0), static_cast<float>(y - 14.0));
+    gtk_widget_set_cursor_from_name(self->drawing_area_, url ? "pointer" : "default");
+    bm_string_free(url);
+}
+
+void GtkHtmlCanvas::OnClickReleased(GtkGestureClick*, int, double x, double y, gpointer user_data) {
+    auto* self = static_cast<GtkHtmlCanvas*>(user_data);
+    if (!self || !self->doc_) return;
+    char* url = bm_html_doc_hit_test_link(self->doc_, static_cast<float>(x - 16.0), static_cast<float>(y - 14.0));
+    if (url) {
+        std::string s(url);
+        bm_string_free(url);
+        if (self->on_link_) self->on_link_(s);
+    }
+}
+
+} // namespace BurnMail::Gnome
