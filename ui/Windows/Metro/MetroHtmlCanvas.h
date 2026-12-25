@@ -1,0 +1,69 @@
+#pragma once
+
+#include <burnmail/burnmail.h>
+
+#include <d2d1.h>
+#include <dwrite.h>
+
+#include <string>
+#include <unordered_map>
+
+namespace BurnMail::Metro {
+
+class MetroHtmlCanvas {
+public:
+    MetroHtmlCanvas() = default;
+    ~MetroHtmlCanvas();
+
+    MetroHtmlCanvas(const MetroHtmlCanvas&) = delete;
+    MetroHtmlCanvas& operator=(const MetroHtmlCanvas&) = delete;
+
+    void SetDWriteFactory(IDWriteFactory* dwrite) { dwrite_ = dwrite; }
+
+    bool LoadHtml(const std::string& html, float viewport_width);
+    void Layout(float viewport_width);
+    void Clear();
+
+    void Draw(
+        ID2D1RenderTarget* rt,
+        ID2D1SolidColorBrush* brush,
+        float origin_x,
+        float origin_y,
+        float clip_left,
+        float clip_top,
+        float clip_right,
+        float clip_bottom,
+        float scroll_y,
+        float alpha = 1.0f
+    );
+
+    std::string HitTestLink(float local_x, float local_y) const;
+
+    bool HasDocument() const { return doc_ != nullptr; }
+    float ContentWidth() const { return content_w_; }
+    float ContentHeight() const { return content_h_; }
+
+private:
+    struct FontEntry {
+        IDWriteTextFormat* format      = nullptr;
+        float              size        = 15.0f;
+        bool               underline   = false;
+        bool               linethrough = false;
+    };
+
+    static uintptr_t BURNMAIL_CALL CbCreateFont(const bm_font_desc_t* desc, bm_font_metrics_t* out_metrics, void* ud);
+    static void BURNMAIL_CALL CbDeleteFont(uintptr_t font, void* ud);
+    static float BURNMAIL_CALL CbMeasureText(const char* text_utf8, uintptr_t font, void* ud);
+    static void BURNMAIL_CALL CbGetImageSize(const char* src, const char* baseurl, float* out_w, float* out_h, void* ud);
+
+    IDWriteFactory*                         dwrite_    = nullptr;
+    bm_html_doc_t*                          doc_       = nullptr;
+    bm_draw_list_t*                         draw_list_ = nullptr;
+    uintptr_t                               next_font_ = 1;
+    std::unordered_map<uintptr_t, FontEntry> fonts_;
+    float                                   layout_w_  = 0.0f;
+    float                                   content_w_ = 0.0f;
+    float                                   content_h_ = 0.0f;
+};
+
+} // namespace BurnMail::Metro
