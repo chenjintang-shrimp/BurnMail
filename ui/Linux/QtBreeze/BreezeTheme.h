@@ -179,19 +179,19 @@ inline void ApplyKdeBreezeStyle(QApplication& app, bool dark, int accent_idx) {
             background-color: %1;
             border: none;
             outline: none;
-            padding: 6px 4px;
-            show-decoration-selected: 0;
+            padding: 4px 6px;
+            show-decoration-selected: 1;
         }
         QTreeWidget#BreezeNavTree::branch {
-            background-color: transparent;
-        }
-        QTreeWidget#BreezeNavTree::branch:hover,
-        QTreeWidget#BreezeNavTree::branch:selected {
-            background-color: transparent;
+            width: 0px;
+            background: transparent;
+            border: none;
+            image: none;
         }
         QTreeWidget#BreezeNavTree::item {
-            height: 32px;
-            padding-left: 6px;
+            height: 30px;
+            padding: 0px 8px;
+            margin: 1px 0px;
             border-radius: 4px;
             border: 1px solid transparent;
         }
@@ -204,6 +204,13 @@ inline void ApplyKdeBreezeStyle(QApplication& app, bool dark, int accent_idx) {
             border: 1px solid %8;
             color: %6;
             font-weight: 600;
+        }
+        QTreeWidget#BreezeNavTree::item:disabled,
+        QTreeWidget#BreezeNavTree::item:disabled:hover {
+            background-color: transparent;
+            border: 1px solid transparent;
+            color: %7;
+            padding-top: 6px;
         }
         QListWidget#BreezeMsgList {
             background-color: %3;

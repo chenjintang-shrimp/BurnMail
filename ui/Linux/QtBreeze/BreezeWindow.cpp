@@ -320,7 +320,9 @@ void BreezeWindow::BuildUi() {
     nav_tree_ = new QTreeWidget(splitter_);
     nav_tree_->setObjectName(QStringLiteral("BreezeNavTree"));
     nav_tree_->setHeaderHidden(true);
-    nav_tree_->setIndentation(14);
+    nav_tree_->setRootIsDecorated(false);
+    nav_tree_->setItemsExpandable(false);
+    nav_tree_->setIndentation(0);
     nav_tree_->setIconSize(QSize(16, 16));
     nav_tree_->setMinimumWidth(180);
     connect(nav_tree_, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem* cur, QTreeWidgetItem*) {
@@ -866,15 +868,15 @@ void BreezeWindow::RebuildNavTree() {
 
             auto* acc_item = new QTreeWidgetItem(nav_tree_, {QString::fromUtf8(acc.email.c_str())});
             acc_item->setData(0, Qt::UserRole + 10, true);
-            acc_item->setFlags(acc_item->flags() & ~Qt::ItemIsSelectable);
+            acc_item->setFlags(Qt::NoItemFlags);
             QFont af = acc_item->font(0);
             af.setBold(true);
-            af.setPointSizeF(8.8);
+            af.setPointSizeF(8.6);
             acc_item->setFont(0, af);
             acc_item->setForeground(0, c.muted);
 
             auto add_folder = [&](const std::string& fid, const std::string& name, bm_folder_role_t role) {
-                auto* fi = new QTreeWidgetItem(acc_item, {QString::fromUtf8(name.c_str())});
+                auto* fi = new QTreeWidgetItem(nav_tree_, {QString::fromUtf8(name.c_str())});
                 fi->setIcon(0, MakeBreezeSvgIcon(SvgForFolderRole(role), c.text, 16));
                 fi->setData(0, Qt::UserRole + 10, false);
                 fi->setData(0, Qt::UserRole + 11, false);
@@ -891,7 +893,6 @@ void BreezeWindow::RebuildNavTree() {
             } else {
                 add_folder("INBOX", "INBOX", BM_FOLDER_INBOX);
             }
-            acc_item->setExpanded(true);
         }
     }
 
