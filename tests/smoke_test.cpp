@@ -90,6 +90,13 @@ int main()
 		CHECK(folders->count == 0);
 		bm_folder_list_free(folders);
 
+		// Unified inbox query across all accounts should succeed (empty)
+		bm_message_summary_list_t *unified = nullptr;
+		CHECK(bm_query_unified_messages(client, BM_FOLDER_INBOX, nullptr, 0, 50, &unified, &err) == BM_OK);
+		CHECK(unified != nullptr);
+		CHECK(unified->count == 0);
+		bm_message_summary_list_free(unified);
+
 		// JMAP should cleanly return BM_ERR_UNSUPPORTED
 		bm_account_config_t jmap_acc{};
 		jmap_acc.struct_size = sizeof(jmap_acc);

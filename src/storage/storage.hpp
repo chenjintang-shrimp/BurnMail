@@ -45,6 +45,8 @@ namespace bm
 
 	struct MessageRecord
 	{
+		std::string                       account_id;
+		std::string                       folder_id;
 		std::string                       message_uid;
 		std::string                       message_id;
 		std::string                       thread_id;
@@ -114,6 +116,13 @@ namespace bm
 		Result<std::vector<MessageRecord> > query_messages(
 				std::string_view account_id,
 				std::string_view folder_id,
+				std::string_view search_query,
+				uint32_t         offset,
+				uint32_t         limit
+			);
+
+		Result<std::vector<MessageRecord> > query_unified_messages(
+				bm_folder_role_t role,
 				std::string_view search_query,
 				uint32_t         offset,
 				uint32_t         limit

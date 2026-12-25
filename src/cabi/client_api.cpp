@@ -175,6 +175,8 @@ namespace bm
 
 		void fill_c_summary(bm_message_summary_t &dst, const MessageRecord &src)
 		{
+			dst.account_id  = dup_cstr_optional(src.account_id);
+			dst.folder_id   = dup_cstr_optional(src.folder_id);
 			dst.message_uid = dup_cstr(src.message_uid);
 			dst.message_id  = dup_cstr_optional(src.message_id);
 			dst.thread_id   = dup_cstr_optional(src.thread_id);
@@ -190,6 +192,8 @@ namespace bm
 
 		void free_c_summary_fields(bm_message_summary_t &s)
 		{
+			delete[] s.account_id;
+			delete[] s.folder_id;
 			delete[] s.message_uid;
 			delete[] s.message_id;
 			delete[] s.thread_id;
@@ -631,6 +635,58 @@ BURNMAIL_API bm_status_t BURNMAIL_CALL bm_query_messages(
 		auto res = client->storage.query_messages(
 				account_id,
 				folder_id,
+				search_query ? search_query : "",
+				offset,
+				limit
+			);
+		if (!res) return bm::set_out_error(out_error, res.error());
+
+		auto *list = new(std::nothrow) bm_message_summary_list_t{};
+		if (!list) return bm::set_out_error(
+			out_error,
+			bm::Error::make(BM_ERR_OUT_OF_MEMORY, "Out of memory"));
+
+		list->count = res.value().size();
+		if (!res.value().empty())
+		{
+			list->items = new(std::nothrow) bm_message_summary_t[res.value().size()]{};
+			if (!list->items)
+			{
+				delete list;
+				return bm::set_out_error(
+					out_error,
+					bm::Error::make(BM_ERR_OUT_OF_MEMORY, "Out of memory"));
+			}
+			for (size_t i = 0; i < res.value().size(); ++i)
+			{
+				bm::fill_c_summary(list->items[i], res.value()[i]);
+			}
+		}
+		*out_messages = list;
+		return BM_OK;
+	}
+
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_query_unified_messages(
+			bm_client_t *               client,
+			bm_folder_role_t            role,
+			const char *                search_query,
+			uint32_t                    offset,
+			uint32_t                    limit,
+			bm_message_summary_list_t **out_messages,
+			bm_error_t **               out_error
+		)
+	{
+		bm::clear_out_error(out_error);
+		if (!client || !out_messages)
+		{
+			return bm::set_out_error(
+				out_error,
+				bm::Error::make(BM_ERR_INVALID_ARG, "Invalid arguments"));
+		}
+		*out_messages = nullptr;
+
+		auto res = client->storage.query_unified_messages(
+				role,
 				search_query ? search_query : "",
 				offset,
 				limit

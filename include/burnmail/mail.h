@@ -55,6 +55,8 @@ extern "C"
 
 	typedef struct bm_message_summary
 	{
+		char *account_id; /* Owning account_id (useful for unified inbox queries) */
+		char *folder_id;  /* Owning folder_id (useful for unified inbox queries) */
 		char *message_uid; /* Folder-scoped UID (IMAP UID string; JMAP ID later) */
 		char *message_id; /* RFC 5322 Message-ID header */
 		char *thread_id; /* Thread grouping key (References / X-GM-THRID) */
@@ -168,6 +170,17 @@ BURNMAIL_API bm_status_t BURNMAIL_CALL bm_query_messages(
 			const char *                folder_id,
 			const char *                search_query,
 			/* Optional full-text / subject / sender filter */
+			uint32_t                    offset,
+			uint32_t                    limit,
+			bm_message_summary_list_t **out_messages,
+			bm_error_t **               out_error
+		);
+
+	/* Aggregated cross-account query against local SQLite cache (e.g. Unified Inbox) */
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_query_unified_messages(
+			bm_client_t *               client,
+			bm_folder_role_t            role,
+			const char *                search_query,
 			uint32_t                    offset,
 			uint32_t                    limit,
 			bm_message_summary_list_t **out_messages,

@@ -625,6 +625,8 @@ CREATE INDEX IF NOT EXISTS idx_messages_folder_date
 			if (rc == SQLITE_ROW)
 			{
 				MessageRecord rec;
+				rec.account_id = std::string(account_id);
+				rec.folder_id = std::string(folder_id);
 				rec.message_uid = col_text(stmt.get(), 0);
 				rec.message_id = col_text(stmt.get(), 1);
 				rec.thread_id = col_text(stmt.get(), 2);
@@ -648,6 +650,94 @@ CREATE INDEX IF NOT EXISTS idx_messages_folder_date
 			else
 			{
 				return last_sqlite_error("step query_messages");
+			}
+		}
+		return out;
+	}
+
+	Result<std::vector<MessageRecord> > Storage::query_unified_messages(
+			bm_folder_role_t role,
+			std::string_view search_query,
+			uint32_t         offset,
+			uint32_t         limit
+		)
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		if (!db_) return Error::make(BM_ERR_STORAGE, "Storage is not open");
+
+		uint32_t effective_limit = limit > 0 ? limit : 50;
+		Stmt     stmt;
+
+		if (search_query.empty())
+		{
+			const char *sql =
+					"SELECT m.account_id, m.folder_id, m.message_uid, m.message_id, m.thread_id, "
+					"m.subject, m.snippet, m.from_name, m.from_email, m.to_json, m.date_ms, "
+					"m.flags, m.size_bytes, m.has_attachments "
+					"FROM messages m "
+					"INNER JOIN folders f ON m.account_id = f.account_id AND m.folder_id = f.folder_id "
+					"WHERE (f.role = ?1 OR (?1 = 1 AND UPPER(m.folder_id) = 'INBOX')) "
+					"ORDER BY m.date_ms DESC LIMIT ?2 OFFSET ?3;";
+			if (sqlite3_prepare_v2(db_, sql, -1, stmt.put(), nullptr) != SQLITE_OK)
+			{
+				return last_sqlite_error("prepare query_unified_messages");
+			}
+			sqlite3_bind_int(stmt.get(), 1, static_cast<int>(role));
+			sqlite3_bind_int64(stmt.get(), 2, static_cast<sqlite3_int64>(effective_limit));
+			sqlite3_bind_int64(stmt.get(), 3, static_cast<sqlite3_int64>(offset));
+		}
+		else
+		{
+			const char *sql =
+					"SELECT m.account_id, m.folder_id, m.message_uid, m.message_id, m.thread_id, "
+					"m.subject, m.snippet, m.from_name, m.from_email, m.to_json, m.date_ms, "
+					"m.flags, m.size_bytes, m.has_attachments "
+					"FROM messages m "
+					"INNER JOIN folders f ON m.account_id = f.account_id AND m.folder_id = f.folder_id "
+					"WHERE (f.role = ?1 OR (?1 = 1 AND UPPER(m.folder_id) = 'INBOX')) "
+					"AND (m.subject LIKE ?2 OR m.snippet LIKE ?2 OR m.from_name LIKE ?2 OR m.from_email LIKE ?2) "
+					"ORDER BY m.date_ms DESC LIMIT ?3 OFFSET ?4;";
+			if (sqlite3_prepare_v2(db_, sql, -1, stmt.put(), nullptr) != SQLITE_OK)
+			{
+				return last_sqlite_error("prepare query_unified_messages search");
+			}
+			std::string like_pattern = "%" + std::string(search_query) + "%";
+			sqlite3_bind_int(stmt.get(), 1, static_cast<int>(role));
+			bind_text(stmt.get(), 2, like_pattern);
+			sqlite3_bind_int64(stmt.get(), 3, static_cast<sqlite3_int64>(effective_limit));
+			sqlite3_bind_int64(stmt.get(), 4, static_cast<sqlite3_int64>(offset));
+		}
+
+		std::vector<MessageRecord> out;
+		while (true)
+		{
+			int rc = sqlite3_step(stmt.get());
+			if (rc == SQLITE_ROW)
+			{
+				MessageRecord rec;
+				rec.account_id = col_text(stmt.get(), 0);
+				rec.folder_id = col_text(stmt.get(), 1);
+				rec.message_uid = col_text(stmt.get(), 2);
+				rec.message_id = col_text(stmt.get(), 3);
+				rec.thread_id = col_text(stmt.get(), 4);
+				rec.subject = col_text(stmt.get(), 5);
+				rec.snippet = col_text(stmt.get(), 6);
+				rec.from.display_name = col_text(stmt.get(), 7);
+				rec.from.email = col_text(stmt.get(), 8);
+				rec.to = deserialize_addresses(col_text(stmt.get(), 9));
+				rec.date_ms = sqlite3_column_int64(stmt.get(), 10);
+				rec.flags = static_cast<uint32_t>(sqlite3_column_int64(stmt.get(), 11));
+				rec.size_bytes = static_cast<uint64_t>(sqlite3_column_int64(stmt.get(), 12));
+				rec.has_attachments = sqlite3_column_int(stmt.get(), 13) != 0;
+				out.push_back(std::move(rec));
+			}
+			else if (rc == SQLITE_DONE)
+			{
+				break;
+			}
+			else
+			{
+				return last_sqlite_error("step query_unified_messages");
 			}
 		}
 		return out;
@@ -680,6 +770,8 @@ CREATE INDEX IF NOT EXISTS idx_messages_folder_date
 		if (rc == SQLITE_ROW)
 		{
 			MessageRecord rec;
+			rec.account_id = std::string(account_id);
+			rec.folder_id = std::string(folder_id);
 			rec.message_uid = col_text(stmt.get(), 0);
 			rec.message_id = col_text(stmt.get(), 1);
 			rec.thread_id = col_text(stmt.get(), 2);
