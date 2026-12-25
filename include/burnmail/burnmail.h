@@ -8,5 +8,6 @@
 #include "burnmail/client.h"
 #include "burnmail/mail.h"
 #include "burnmail/html_render.h"
+#include "burnmail/markdown.h"
 
 #endif /* BURNMAIL_H */

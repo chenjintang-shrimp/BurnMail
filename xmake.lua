@@ -75,6 +75,7 @@ add_requires("libcurl", {configs = {openssl3 = true}})
 add_requires("sqlite3")
 add_requires("nlohmann_json")
 add_requires("litehtml master")
+add_requires("md4c")
 
 target("burnmail_core")
     if has_config("shared_core") then
@@ -92,7 +93,7 @@ target("burnmail_core")
     add_headerfiles("include/(burnmail/**.h)")
     add_files("src/**.cpp")
 
-    add_packages("libcurl", "openssl3", "sqlite3", "nlohmann_json", "litehtml")
+    add_packages("libcurl", "openssl3", "sqlite3", "nlohmann_json", "litehtml", "md4c")
 
     if is_plat("windows") then
         add_syslinks("winhttp", "ws2_32", "crypt32")

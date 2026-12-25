@@ -806,7 +806,83 @@ namespace bm
 
 		bool has_plain = draft.body_plain && draft.body_plain[0] != '\0';
 		bool has_html  = draft.body_html && draft.body_html[0] != '\0';
-		bool has_att   = draft.attachments && draft.attachment_count > 0;
+
+		std::vector<size_t> inline_indices;
+		std::vector<size_t> file_indices;
+		if (draft.attachments && draft.attachment_count > 0)
+		{
+			for (size_t i = 0; i < draft.attachment_count; ++i)
+			{
+				const auto &att = draft.attachments[i];
+				if (att.is_inline && att.content_id && att.content_id[0] != '\0' && has_html)
+				{
+					inline_indices.push_back(i);
+				}
+				else
+				{
+					file_indices.push_back(i);
+				}
+			}
+		}
+
+		auto emit_attachment_part = [&](std::string &target, const std::string &boundary, size_t idx)
+		{
+			const auto &att       = draft.attachments[idx];
+			std::string mime_type = (att.mime_type && att.mime_type[0] != '\0')
+				                        ? att.mime_type
+				                        : "application/octet-stream";
+			std::string fname = (att.filename && att.filename[0] != '\0')
+				                    ? encode_header_utf8(att.filename)
+				                    : ("attachment-" + std::to_string(idx + 1));
+
+			target += "--" + boundary + "\r\n";
+			target += "Content-Type: " + mime_type + "; name=\"" + fname + "\"\r\n";
+			target += "Content-Transfer-Encoding: base64\r\n";
+			target += std::string("Content-Disposition: ") + (att.is_inline ? "inline" : "attachment")
+					+ "; filename=\"" + fname + "\"\r\n";
+			if (att.content_id && att.content_id[0] != '\0')
+			{
+				target += "Content-ID: <" + std::string(att.content_id) + ">\r\n";
+			}
+			target += "\r\n";
+			if (att.data && att.data_len > 0)
+			{
+				target += base64_encode(att.data, att.data_len, true);
+			}
+			target += "\r\n";
+		};
+
+		auto emit_html_or_related = [&](std::string &target)
+		{
+			if (inline_indices.empty())
+			{
+				target +=
+						"Content-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n";
+				target += base64_encode(
+					reinterpret_cast<const uint8_t *>(draft.body_html),
+					std::strlen(draft.body_html),
+					true);
+				target += "\r\n";
+			}
+			else
+			{
+				std::string rel_b = "bm_rel_" + random_hex(8);
+				target += "Content-Type: multipart/related; type=\"text/html\"; boundary=\"" + rel_b + "\"\r\n\r\n";
+				target += "--" + rel_b + "\r\n";
+				target +=
+						"Content-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n";
+				target += base64_encode(
+					reinterpret_cast<const uint8_t *>(draft.body_html),
+					std::strlen(draft.body_html),
+					true);
+				target += "\r\n";
+				for (size_t idx : inline_indices)
+				{
+					emit_attachment_part(target, rel_b, idx);
+				}
+				target += "--" + rel_b + "--\r\n";
+			}
+		};
 
 		auto emit_body_part = [&](std::string &target)
 		{
@@ -823,23 +899,12 @@ namespace bm
 					std::strlen(draft.body_plain),
 					true);
 				target += "\r\n--" + alt_b + "\r\n";
-				target +=
-						"Content-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n";
-				target += base64_encode(
-					reinterpret_cast<const uint8_t *>(draft.body_html),
-					std::strlen(draft.body_html),
-					true);
-				target += "\r\n--" + alt_b + "--\r\n";
+				emit_html_or_related(target);
+				target += "--" + alt_b + "--\r\n";
 			}
 			else if (has_html)
 			{
-				target +=
-						"Content-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n";
-				target += base64_encode(
-					reinterpret_cast<const uint8_t *>(draft.body_html),
-					std::strlen(draft.body_html),
-					true);
-				target += "\r\n";
+				emit_html_or_related(target);
 			}
 			else
 			{
@@ -854,7 +919,7 @@ namespace bm
 			}
 		};
 
-		if (!has_att)
+		if (file_indices.empty())
 		{
 			emit_body_part(msg);
 		}
@@ -864,34 +929,9 @@ namespace bm
 			msg += "Content-Type: multipart/mixed; boundary=\"" + mix_b + "\"\r\n\r\n";
 			msg += "--" + mix_b + "\r\n";
 			emit_body_part(msg);
-
-			for (size_t i = 0; i < draft.attachment_count; ++i)
+			for (size_t idx : file_indices)
 			{
-				const auto &att       = draft.attachments[i];
-				std::string mime_type = (att.mime_type && att.mime_type[0] != '\0')
-					                        ? att.mime_type
-					                        : "application/octet-stream";
-				std::string fname = (att.filename && att.filename[0] != '\0')
-					                    ? encode_header_utf8(att.filename)
-					                    : ("attachment-" + std::to_string(i + 1));
-
-				msg += "--" + mix_b + "\r\n";
-				msg += "Content-Type: " + mime_type + "; name=\"" + fname + "\"\r\n";
-				msg += "Content-Transfer-Encoding: base64\r\n";
-				msg += std::string("Content-Disposition: ") + (att.is_inline
-							? "inline"
-							: "attachment")
-						+ "; filename=\"" + fname + "\"\r\n";
-				if (att.content_id && att.content_id[0] != '\0')
-				{
-					msg += "Content-ID: <" + std::string(att.content_id) + ">\r\n";
-				}
-				msg += "\r\n";
-				if (att.data && att.data_len > 0)
-				{
-					msg += base64_encode(att.data, att.data_len, true);
-				}
-				msg += "\r\n";
+				emit_attachment_part(msg, mix_b, idx);
 			}
 			msg += "--" + mix_b + "--\r\n";
 		}

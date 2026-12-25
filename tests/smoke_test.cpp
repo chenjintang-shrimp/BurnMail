@@ -1,6 +1,7 @@
 #include "burnmail/burnmail.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #define CHECK(cond)                                                              \
@@ -173,6 +174,61 @@ int main()
 
 		bm_draw_list_free(draw_list);
 		bm_html_doc_destroy(doc);
+	}
+
+	// 6. Test GFM + GitHub Alerts + LaTeX fallback & pluggable math PNG callback
+	{
+		const char *md =
+			"# BurnMail Release\n\n"
+			"> [!NOTE]\n"
+			"> Supports **GFM**, ~~strikethrough~~, and $E = mc^2$!\n\n"
+			"- [x] Multi-account unified inbox\n"
+			"- [ ] Tinymist LSP bridge\n\n"
+			"| Engine | Status |\n"
+			"| :--- | ---: |\n"
+			"| md4c | Ready |\n\n"
+			"$$\\sum_{i=1}^{n} \\frac{\\alpha_i}{2}$$\n";
+
+		bm_compiled_markdown_t *compiled = nullptr;
+		bm_error_t *            err      = nullptr;
+		CHECK(bm_markdown_compile(md, std::strlen(md), nullptr, &compiled, &err) == BM_OK);
+		CHECK(err == nullptr);
+		CHECK(compiled != nullptr);
+		CHECK(compiled->html != nullptr);
+		CHECK(compiled->plain_text != nullptr);
+		CHECK(std::strstr(compiled->html, "<table") != nullptr);
+		CHECK(std::strstr(compiled->html, "<del>strikethrough</del>") != nullptr);
+		CHECK(std::strstr(compiled->html, "☑") != nullptr);
+		CHECK(std::strstr(compiled->html, "☐") != nullptr);
+		CHECK(std::strstr(compiled->html, "Note") != nullptr);
+		CHECK(std::strstr(compiled->html, "mc<sup") != nullptr);
+		CHECK(std::strstr(compiled->html, "∑") != nullptr);
+		CHECK(compiled->inline_asset_count == 0);
+		bm_compiled_markdown_free(compiled);
+
+		// Now test pluggable math-to-PNG callback producing inline CID assets
+		auto fake_math_cb = [](const char *, size_t, bool, bm_math_render_output_t *out, void *) -> bool
+		{
+			static const uint8_t kStubPng[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+			out->png_bytes = static_cast<uint8_t *>(std::malloc(sizeof(kStubPng)));
+			std::memcpy(out->png_bytes, kStubPng, sizeof(kStubPng));
+			out->png_len = sizeof(kStubPng);
+			out->display_height = 18.0f;
+			return true;
+		};
+
+		bm_markdown_options_t mopts{};
+		mopts.struct_size = sizeof(mopts);
+		mopts.math_renderer = fake_math_cb;
+		bm_compiled_markdown_t *with_png = nullptr;
+		CHECK(bm_markdown_compile(md, std::strlen(md), &mopts, &with_png, &err) == BM_OK);
+		CHECK(with_png != nullptr);
+		CHECK(with_png->inline_asset_count == 2);
+		CHECK(std::strcmp(with_png->inline_assets[0].content_id, "math-1@burnmail") == 0);
+		CHECK(std::strcmp(with_png->inline_assets[1].content_id, "math-2@burnmail") == 0);
+		CHECK(std::strstr(with_png->html, "cid:math-1@burnmail") != nullptr);
+		CHECK(std::strstr(with_png->html, "cid:math-2@burnmail") != nullptr);
+		bm_compiled_markdown_free(with_png);
 	}
 
 	bm_global_cleanup();
