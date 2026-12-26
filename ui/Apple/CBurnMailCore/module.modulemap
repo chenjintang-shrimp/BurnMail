@@ -1,0 +1,4 @@
+module CBurnMailCore [system] {
+    header "../../../include/burnmail/burnmail.h"
+    export *
+}

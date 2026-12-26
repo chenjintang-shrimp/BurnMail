@@ -1,0 +1,6 @@
+build/
+Frameworks/
+BurnMailApple.xcodeproj/
+*.xcuserstate
+DerivedData/
+Resources/Assets.xcassets/**/*.png

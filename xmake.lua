@@ -281,6 +281,12 @@ if has_config("build_tui") then
     target_end()
 end
 
+option("build_qt")
+    set_default(false)
+    set_showmenu(true)
+    set_description("Enable Qt 6 Breeze UI target on macOS (always enabled on Linux/Windows)")
+option_end()
+
 -- Sub-workspace native UI projects
 if is_plat("windows") then
     includes("ui/Windows/Launcher/xmake.lua")
@@ -291,7 +297,7 @@ if is_plat("windows") then
         includes("ui/Windows/Fluent2/xmake.lua")
     end
 end
-if is_plat("linux", "windows", "macosx") and not has_config("win_msvcrt") then
+if (is_plat("linux", "windows") or (is_plat("macosx") and has_config("build_qt"))) and not has_config("win_msvcrt") then
     includes("ui/Linux/QtBreeze/xmake.lua")
 end
 if is_plat("linux") then

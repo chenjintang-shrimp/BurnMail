@@ -27,6 +27,9 @@
 #endif
 #include <windows.h>
 #else
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/types.h>
@@ -1115,6 +1118,9 @@ bm_status_t BURNMAIL_CALL bm_lsp_session_start(
 	session->process_handle = pi.hProcess;
 	session->stdin_write    = stdin_write;
 	session->stdout_read    = stdout_read;
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
+	(void)session;
+	return bm::set_out_error(out_error, bm::Error::make(BM_ERR_UNSUPPORTED, "LSP child processes are not supported on iOS"));
 #else
 	int in_pipe[2]{-1, -1};
 	int out_pipe[2]{-1, -1};

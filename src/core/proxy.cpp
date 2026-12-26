@@ -11,6 +11,7 @@
 #    include <windows.h>
 #    include <winhttp.h>
 #elif defined(__APPLE__)
+#    include <TargetConditionals.h>
 #    include <CFNetwork/CFNetwork.h>
 #    include <CoreFoundation/CoreFoundation.h>
 #endif
@@ -534,6 +535,7 @@ namespace bm
 			if (settings)
 			{
 				std::string no_proxy;
+#if !TARGET_OS_IPHONE
 				auto        exceptions = static_cast<CFArrayRef>(CFDictionaryGetValue(
 					settings,
 					kCFNetworkProxiesExceptionsList));
@@ -556,6 +558,7 @@ namespace bm
 						}
 					}
 				}
+#endif
 
 				auto try_entry = [&](
 					CFStringRef enable_key,
@@ -577,6 +580,20 @@ namespace bm
 
 				std::string scheme = extract_scheme(target_url);
 				bool        found  = false;
+#if TARGET_OS_IPHONE
+				(void)scheme;
+				found = try_entry(
+					kCFNetworkProxiesHTTPEnable,
+					kCFNetworkProxiesHTTPProxy,
+					kCFNetworkProxiesHTTPPort,
+					"http");
+				CFRelease(settings);
+				if (found)
+				{
+					return res;
+				}
+				return resolve_env_proxy(target_url, extra_no_proxy);
+#else
 				if (scheme == "http")
 				{
 					found = try_entry(
@@ -632,6 +649,7 @@ namespace bm
 				{
 					return res;
 				}
+#endif
 			}
 			return resolve_env_proxy(target_url, extra_no_proxy);
 		}

@@ -25,6 +25,9 @@
 #if defined(_WIN32)
 #  include <windows.h>
 #else
+#  if defined(__APPLE__)
+#    include <TargetConditionals.h>
+#  endif
 #  include <fcntl.h>
 #  include <poll.h>
 #  include <signal.h>
@@ -206,6 +209,12 @@ ProcResult RunProcess(const std::string& bin, const std::vector<std::string>& ar
     CloseHandle(err_r);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
+    (void)bin;
+    (void)args;
+    (void)timeout_ms;
+    res.launched = false;
+    res.stderr_str = "External CLI subprocesses are unavailable on iOS";
 #else
     int out_pipe[2]{ -1, -1 };
     int err_pipe[2]{ -1, -1 };

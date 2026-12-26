@@ -79,6 +79,35 @@ enum ControlIds : int {
     kIdTimerPoll  = 4010
 };
 
+inline UINT GetWindowDpiCompat(HWND hwnd) {
+    using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
+    static GetDpiForWindowFn fn = []() -> GetDpiForWindowFn {
+        HMODULE u32 = GetModuleHandleW(L"user32.dll");
+        return u32 ? reinterpret_cast<GetDpiForWindowFn>(GetProcAddress(u32, "GetDpiForWindow")) : nullptr;
+    }();
+    if (fn && hwnd) {
+        UINT d = fn(hwnd);
+        if (d >= 96) return d;
+    }
+    HDC hdc = GetDC(hwnd);
+    UINT dpi = hdc ? static_cast<UINT>(GetDeviceCaps(hdc, LOGPIXELSX)) : 96u;
+    if (hdc) ReleaseDC(hwnd, hdc);
+    return dpi >= 96 ? dpi : 96u;
+}
+
+inline void AdjustWindowRectForDpiCompat(RECT* rc, DWORD style, DWORD ex_style, UINT dpi) {
+    using AdjustForDpiFn = BOOL(WINAPI*)(LPRECT, DWORD, BOOL, DWORD, UINT);
+    static AdjustForDpiFn fn = []() -> AdjustForDpiFn {
+        HMODULE u32 = GetModuleHandleW(L"user32.dll");
+        return u32 ? reinterpret_cast<AdjustForDpiFn>(GetProcAddress(u32, "AdjustWindowRectExForDpi")) : nullptr;
+    }();
+    if (fn) {
+        fn(rc, style, FALSE, ex_style, dpi);
+    } else {
+        AdjustWindowRectEx(rc, style, FALSE, ex_style);
+    }
+}
+
 struct QrDialogState {
     BurnMail::Uri::ConfigPayload payload;
     bool lan_mode          = true;
@@ -99,6 +128,8 @@ struct QrDialogState {
     std::wstring             sub_text;
     HFONT                    font_ui   = nullptr;
     HFONT                    font_bold = nullptr;
+    HBRUSH                   bg_brush  = nullptr;
+    UINT                     dpi       = 96;
     bool                     done      = false;
 
     HWND h_lan   = nullptr;
@@ -109,6 +140,11 @@ struct QrDialogState {
     HWND h_next  = nullptr;
     HWND h_regen = nullptr;
     HWND h_copy  = nullptr;
+    HWND h_close = nullptr;
+
+    int S(int dip) const {
+        return MulDiv(dip, static_cast<int>(dpi), 96);
+    }
 
     void StopLan() {
         if (lan_handle) {
@@ -224,37 +260,51 @@ inline LRESULT CALLBACK QrDialogWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
             st = reinterpret_cast<QrDialogState*>(cs->lpCreateParams);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(st));
+            st->dpi = GetWindowDpiCompat(hwnd);
 
-            st->font_ui = CreateFontW(-14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            st->bg_brush = CreateSolidBrush(RGB(246, 248, 252));
+            st->font_ui = CreateFontW(-st->S(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                 DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
-            st->font_bold = CreateFontW(-15, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+            st->font_bold = CreateFontW(-st->S(15), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                 DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
 
             auto mk = [&](const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id) {
-                HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, x, y, w, h,
+                HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style,
+                    st->S(x), st->S(y), st->S(w), st->S(h),
                     hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), cs->hInstance, nullptr);
                 SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
                 return c;
             };
 
-            st->h_lan   = mk(L"BUTTON", L"LAN Encrypted (Recommended)", BS_AUTORADIOBUTTON | WS_GROUP, 20, 14, 215, 24, kIdModeLan);
-            st->h_off   = mk(L"BUTTON", L"Offline QR (PIN + Multi-Part)", BS_AUTORADIOBUTTON, 240, 14, 215, 24, kIdModeOff);
-            st->h_creds = mk(L"BUTTON", L"Include passwords & OAuth refresh tokens (short-lived access token stripped)",
-                             BS_AUTOCHECKBOX, 20, 392, 435, 22, kIdChkCreds);
+            // Client layout in 96-DPI DIPs: 560 x 524
+            st->h_lan   = mk(L"BUTTON", L"LAN Encrypted (Recommended)", BS_AUTORADIOBUTTON | WS_GROUP, 24, 16, 256, 24, kIdModeLan);
+            st->h_off   = mk(L"BUTTON", L"Offline QR (PIN + Multi-Part)", BS_AUTORADIOBUTTON, 288, 16, 256, 24, kIdModeOff);
+            st->h_creds = mk(L"BUTTON", L"Include passwords && OAuth refresh tokens (access tokens stripped)",
+                             BS_AUTOCHECKBOX, 24, 412, 512, 24, kIdChkCreds);
             st->h_pin   = mk(L"BUTTON", L"Encrypt Offline QR with 6-digit PIN (PBKDF2 + AES-256-GCM)",
-                             BS_AUTOCHECKBOX, 20, 418, 435, 22, kIdChkPin);
+                             BS_AUTOCHECKBOX, 24, 440, 512, 24, kIdChkPin);
 
-            st->h_prev  = mk(L"BUTTON", L"< Prev", BS_PUSHBUTTON, 20, 452, 74, 30, kIdBtnPrev);
-            st->h_next  = mk(L"BUTTON", L"Next >", BS_PUSHBUTTON, 100, 452, 74, 30, kIdBtnNext);
-            st->h_regen = mk(L"BUTTON", L"Regenerate", BS_PUSHBUTTON, 184, 452, 92, 30, kIdBtnRegen);
-            st->h_copy  = mk(L"BUTTON", L"Copy Link", BS_PUSHBUTTON, 282, 452, 86, 30, kIdBtnCopy);
-            mk(L"BUTTON", L"Close", BS_DEFPUSHBUTTON, 374, 452, 80, 30, kIdBtnClose);
+            st->h_prev  = mk(L"BUTTON", L"< Prev", BS_PUSHBUTTON, 24, 476, 82, 32, kIdBtnPrev);
+            st->h_next  = mk(L"BUTTON", L"Next >", BS_PUSHBUTTON, 114, 476, 82, 32, kIdBtnNext);
+            st->h_regen = mk(L"BUTTON", L"Regenerate", BS_PUSHBUTTON, 224, 476, 104, 32, kIdBtnRegen);
+            st->h_copy  = mk(L"BUTTON", L"Copy Link", BS_PUSHBUTTON, 336, 476, 100, 32, kIdBtnCopy);
+            st->h_close = mk(L"BUTTON", L"Close", BS_DEFPUSHBUTTON, 444, 476, 92, 32, kIdBtnClose);
 
             SetTimer(hwnd, kIdTimerPoll, 500, nullptr);
             st->RebuildSession(hwnd);
             return 0;
+        }
+        case WM_CTLCOLORSTATIC:
+        case WM_CTLCOLORBTN: {
+            if (st && st->bg_brush) {
+                HDC hdc = reinterpret_cast<HDC>(wp);
+                SetBkMode(hdc, TRANSPARENT);
+                SetBkColor(hdc, RGB(246, 248, 252));
+                return reinterpret_cast<LRESULT>(st->bg_brush);
+            }
+            break;
         }
         case WM_TIMER: {
             if (st && wp == kIdTimerPoll && st->lan_mode && st->lan_handle) {
@@ -326,17 +376,25 @@ inline LRESULT CALLBACK QrDialogWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             RECT rc{};
             GetClientRect(hwnd, &rc);
 
-            HBRUSH bg = CreateSolidBrush(RGB(246, 248, 252));
-            FillRect(hdc, &rc, bg);
-            DeleteObject(bg);
+            if (st && st->bg_brush) {
+                FillRect(hdc, &rc, st->bg_brush);
+            } else {
+                HBRUSH bg = CreateSolidBrush(RGB(246, 248, 252));
+                FillRect(hdc, &rc, bg);
+                DeleteObject(bg);
+            }
 
-            // White QR card (284x284 centered at top)
-            RECT card{ 96, 46, 380, 330 };
+            const int card_sz = st ? st->S(284) : 284;
+            const int card_left = ((rc.right - rc.left) - card_sz) / 2;
+            const int card_top = st ? st->S(50) : 50;
+            RECT card{ card_left, card_top, card_left + card_sz, card_top + card_sz };
+
             HBRUSH white = CreateSolidBrush(RGB(255, 255, 255));
             HPEN border = CreatePen(PS_SOLID, 1, RGB(212, 218, 226));
             HGDIOBJ old_b = SelectObject(hdc, white);
             HGDIOBJ old_p = SelectObject(hdc, border);
-            RoundRect(hdc, card.left, card.top, card.right, card.bottom, 14, 14);
+            const int rad = st ? st->S(14) : 14;
+            RoundRect(hdc, card.left, card.top, card.right, card.bottom, rad, rad);
             SelectObject(hdc, old_b);
             SelectObject(hdc, old_p);
             DeleteObject(white);
@@ -345,10 +403,11 @@ inline LRESULT CALLBACK QrDialogWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             if (st && st->qr_matrix.Valid()) {
                 const int qz = 4;
                 const int total = st->qr_matrix.size + qz * 2;
-                const int inner = 264;
+                const int pad = st->S(10);
+                const int inner = card_sz - pad * 2;
                 const double cell = static_cast<double>(inner) / static_cast<double>(total);
-                const double ox = static_cast<double>(card.left + 10);
-                const double oy = static_cast<double>(card.top + 10);
+                const double ox = static_cast<double>(card.left + pad);
+                const double oy = static_cast<double>(card.top + pad);
 
                 HBRUSH black = CreateSolidBrush(RGB(0, 0, 0));
                 for (int y = 0; y < st->qr_matrix.size; ++y) {
@@ -376,13 +435,13 @@ inline LRESULT CALLBACK QrDialogWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 SetBkMode(hdc, TRANSPARENT);
                 SelectObject(hdc, st->font_bold);
                 SetTextColor(hdc, st->lan_state == BM_TRANSFER_LAN_DELIVERED ? RGB(18, 122, 68) : RGB(24, 30, 40));
-                RECT r1{ 20, 338, rc.right - 20, 360 };
+                RECT r1{ st->S(24), st->S(342), rc.right - st->S(24), st->S(366) };
                 DrawTextW(hdc, st->status_text.c_str(), -1, &r1, DT_CENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
                 SelectObject(hdc, st->font_ui);
                 SetTextColor(hdc, RGB(88, 96, 110));
-                RECT r2{ 20, 362, rc.right - 20, 386 };
-                DrawTextW(hdc, st->sub_text.c_str(), -1, &r2, DT_CENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                RECT r2{ st->S(24), st->S(368), rc.right - st->S(24), st->S(406) };
+                DrawTextW(hdc, st->sub_text.c_str(), -1, &r2, DT_CENTER | DT_WORDBREAK);
             }
 
             EndPaint(hwnd, &ps);
@@ -397,6 +456,7 @@ inline LRESULT CALLBACK QrDialogWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 st->StopLan();
                 if (st->font_ui)   DeleteObject(st->font_ui);
                 if (st->font_bold) DeleteObject(st->font_bold);
+                if (st->bg_brush)  DeleteObject(st->bg_brush);
                 st->done = true;
             }
             return 0;
@@ -429,8 +489,16 @@ inline void ShowConfigExportQrDialog(HWND parent, const BurnMail::Uri::ConfigPay
     st.payload  = payload;
     st.pin_code = detail::RandomPin6();
 
-    const int dlg_w = 486;
-    const int dlg_h = 532;
+    const UINT dpi = detail::GetWindowDpiCompat(parent);
+    st.dpi = dpi;
+    const DWORD style = WS_CAPTION | WS_SYSMENU | WS_POPUP | WS_VISIBLE;
+    const DWORD ex_style = WS_EX_DLGMODALFRAME;
+
+    RECT wr{ 0, 0, MulDiv(560, static_cast<int>(dpi), 96), MulDiv(524, static_cast<int>(dpi), 96) };
+    detail::AdjustWindowRectForDpiCompat(&wr, style, ex_style, dpi);
+    const int dlg_w = wr.right - wr.left;
+    const int dlg_h = wr.bottom - wr.top;
+
     int x = CW_USEDEFAULT, y = CW_USEDEFAULT;
     if (parent && IsWindow(parent)) {
         RECT pr{};
@@ -440,10 +508,10 @@ inline void ShowConfigExportQrDialog(HWND parent, const BurnMail::Uri::ConfigPay
     }
 
     HWND hwnd = CreateWindowExW(
-        WS_EX_DLGMODALFRAME,
+        ex_style,
         kClassName,
         L"BurnMail — Export Config QR (burnmail://)",
-        WS_CAPTION | WS_SYSMENU | WS_POPUP | WS_VISIBLE,
+        style,
         x, y, dlg_w, dlg_h,
         parent, nullptr, hinst, &st);
     if (!hwnd) return;
