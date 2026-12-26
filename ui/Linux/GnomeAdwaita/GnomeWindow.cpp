@@ -1,6 +1,8 @@
 #include "GnomeWindow.h"
 #include "MathPngRenderer.h"
 #include "../Common/LinuxUiSwitcher.h"
+#include "../../Common/BurnMailUriHelper.h"
+#include "../../Common/QrCodeHelper.h"
 
 #include <algorithm>
 #include <cctype>
@@ -2634,6 +2636,296 @@ void GnomeWindow::OpenPreferences() {
         }
     }), this);
     adw_preferences_group_add(sync_grp, GTK_WIDGET(refresh_row));
+
+    // Export Config QR (LAN AES-256-GCM One-Time Pairing & Offline Multi-Part PIN QR)
+    AdwActionRow* qr_row = ADW_ACTION_ROW(adw_action_row_new());
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(qr_row), "Config Sync QR (burnmail://)");
+    adw_action_row_set_subtitle(qr_row, "LAN one-time AES-256-GCM pairing or offline PIN multi-part QR");
+    GtkWidget* qr_btn = gtk_button_new_with_label("Export QR");
+    gtk_widget_set_valign(qr_btn, GTK_ALIGN_CENTER);
+    gtk_widget_add_css_class(qr_btn, "suggested-action");
+    g_signal_connect(qr_btn, "clicked", G_CALLBACK(+[](GtkButton*, gpointer ud) {
+        auto* self = static_cast<GnomeWindow*>(ud);
+        bool is_dark = adw_style_manager_get_dark(adw_style_manager_get_default()) == TRUE;
+        auto payload = BurnMail::Uri::BuildConfigPayloadFromAccounts(
+            self->accounts_, self->auto_refresh_minutes_, is_dark ? "Dark" : "Light");
+
+        struct GtkQrState {
+            BurnMail::Uri::ConfigPayload payload;
+            bool lan_mode      = true;
+            bool include_creds = false;
+            bool use_pin       = true;
+            std::string pin    = std::to_string(100000 + (std::rand() % 900000));
+            bm_transfer_lan_t* lan = nullptr;
+            std::string lan_uri;
+            bool delivered = false;
+            std::vector<std::string> frames;
+            size_t idx = 0;
+            BurnMail::Qr::QrMatrix matrix;
+            std::string fallback_msg;
+            guint timer_id = 0;
+
+            GtkWidget* draw_area  = nullptr;
+            GtkWidget* lbl_status = nullptr;
+            GtkWidget* lbl_sub    = nullptr;
+            GtkWidget* chk_pin    = nullptr;
+            GtkWidget* btn_prev   = nullptr;
+            GtkWidget* btn_next   = nullptr;
+
+            void StopLan() {
+                if (lan) { bm_transfer_lan_stop(lan); lan = nullptr; }
+                lan_uri.clear();
+            }
+            void UpdateOffline() {
+                if (frames.empty()) { matrix = {}; gtk_widget_queue_draw(draw_area); return; }
+                if (idx >= frames.size()) idx = 0;
+                delivered = false;
+                matrix = BurnMail::Qr::Encode(frames[idx], BurnMail::Qr::EccLevel::Low);
+                std::string st = "Offline QR | Frame " + std::to_string(idx + 1) + " / " +
+                                 std::to_string(frames.size()) + " (V" + std::to_string(matrix.version) + ")";
+                gtk_label_set_text(GTK_LABEL(lbl_status), st.c_str());
+                std::string sub = use_pin
+                    ? ("PBKDF2 + AES-256-GCM Encrypted | PIN: " + pin)
+                    : "SHA-256 checksummed offline QR (short-lived access tokens stripped)";
+                gtk_label_set_text(GTK_LABEL(lbl_sub), sub.c_str());
+                gtk_widget_queue_draw(draw_area);
+            }
+            void Rebuild() {
+                StopLan();
+                frames.clear();
+                idx = 0;
+                delivered = false;
+                gtk_widget_set_sensitive(chk_pin, !lan_mode);
+                std::string json = BurnMail::Uri::EncodePayloadJson(payload, include_creds);
+                if (lan_mode) {
+                    gtk_widget_set_sensitive(btn_prev, FALSE);
+                    gtk_widget_set_sensitive(btn_next, FALSE);
+                    char* uri_c = nullptr;
+                    bm_error_t* err = nullptr;
+                    bm_status_t rc = bm_transfer_lan_start(json.c_str(), json.size(), 120, &lan, &uri_c, &err);
+                    if (rc == BM_OK && lan && uri_c) {
+                        lan_uri = uri_c;
+                        bm_string_free(uri_c);
+                        matrix = BurnMail::Qr::Encode(lan_uri, BurnMail::Qr::EccLevel::Low);
+                        gtk_label_set_text(GTK_LABEL(lbl_status), "LAN AES-256-GCM One-Time Pairing (120s left)");
+                        gtk_label_set_text(GTK_LABEL(lbl_sub), "Scan with phone camera -> burnmail://pair (zero secrets in QR; burns after 1 scan)");
+                    } else {
+                        std::string em = (err && err->message) ? err->message : "LAN pairing failed";
+                        bm_error_free(err);
+                        matrix = {};
+                        fallback_msg = em;
+                        gtk_label_set_text(GTK_LABEL(lbl_status), "LAN Pairing Error");
+                        gtk_label_set_text(GTK_LABEL(lbl_sub), em.c_str());
+                    }
+                    gtk_widget_queue_draw(draw_area);
+                } else {
+                    char* frames_c = nullptr;
+                    bm_error_t* err = nullptr;
+                    bm_status_t rc = bm_transfer_offline_encode(
+                        json.c_str(), json.size(),
+                        use_pin ? pin.c_str() : nullptr,
+                        420, &frames_c, &err);
+                    if (rc == BM_OK && frames_c) {
+                        std::istringstream iss(frames_c);
+                        std::string ln;
+                        while (std::getline(iss, ln)) if (!ln.empty()) frames.push_back(ln);
+                        bm_string_free(frames_c);
+                        gboolean multi = frames.size() > 1 ? TRUE : FALSE;
+                        gtk_widget_set_sensitive(btn_prev, multi);
+                        gtk_widget_set_sensitive(btn_next, multi);
+                        UpdateOffline();
+                    } else {
+                        std::string em = (err && err->message) ? err->message : "Offline encode failed";
+                        bm_error_free(err);
+                        matrix = {};
+                        fallback_msg = em;
+                        gtk_label_set_text(GTK_LABEL(lbl_status), "Offline QR Error");
+                        gtk_label_set_text(GTK_LABEL(lbl_sub), em.c_str());
+                        gtk_widget_queue_draw(draw_area);
+                    }
+                }
+            }
+            ~GtkQrState() {
+                if (timer_id) g_source_remove(timer_id);
+                StopLan();
+            }
+        };
+
+        auto* st = new GtkQrState();
+        st->payload = std::move(payload);
+
+        GtkWidget* win = adw_window_new();
+        gtk_window_set_title(GTK_WINDOW(win), "Export Config QR (burnmail://)");
+        gtk_window_set_default_size(GTK_WINDOW(win), 430, 520);
+        gtk_window_set_transient_for(GTK_WINDOW(win), GTK_WINDOW(self->window_));
+        gtk_window_set_modal(GTK_WINDOW(win), TRUE);
+
+        GtkWidget* tv = adw_toolbar_view_new();
+        adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(tv), adw_header_bar_new());
+        GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+        gtk_widget_set_margin_top(box, 12);
+        gtk_widget_set_margin_bottom(box, 16);
+        gtk_widget_set_margin_start(box, 18);
+        gtk_widget_set_margin_end(box, 18);
+
+        GtkWidget* mode_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+        gtk_widget_set_halign(mode_box, GTK_ALIGN_CENTER);
+        GtkWidget* btn_lan = gtk_toggle_button_new_with_label("LAN Encrypted");
+        GtkWidget* btn_off = gtk_toggle_button_new_with_label("Offline QR");
+        gtk_toggle_button_set_group(GTK_TOGGLE_BUTTON(btn_off), GTK_TOGGLE_BUTTON(btn_lan));
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(btn_lan), TRUE);
+        gtk_box_append(GTK_BOX(mode_box), btn_lan);
+        gtk_box_append(GTK_BOX(mode_box), btn_off);
+        gtk_box_append(GTK_BOX(box), mode_box);
+
+        st->draw_area = gtk_drawing_area_new();
+        gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(st->draw_area), 268);
+        gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(st->draw_area), 268);
+        gtk_widget_set_halign(st->draw_area, GTK_ALIGN_CENTER);
+        gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(st->draw_area),
+            +[](GtkDrawingArea*, cairo_t* cr, int w, int h, gpointer ud) {
+                auto* s = static_cast<GtkQrState*>(ud);
+                cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+                cairo_rectangle(cr, 0, 0, w, h);
+                cairo_fill(cr);
+                cairo_set_source_rgb(cr, 0.82, 0.85, 0.88);
+                cairo_set_line_width(cr, 1.0);
+                cairo_rectangle(cr, 0.5, 0.5, w - 1.0, h - 1.0);
+                cairo_stroke(cr);
+                if (!s->matrix.Valid()) return;
+                const int qz = 4;
+                const int total = s->matrix.size + qz * 2;
+                const double inner = std::min(w, h) - 16.0;
+                const double cell = inner / static_cast<double>(total);
+                const double ox = (w - cell * total) * 0.5;
+                const double oy = (h - cell * total) * 0.5;
+                cairo_set_source_rgb(cr, 0.0, 0.0, 0.0);
+                for (int y = 0; y < s->matrix.size; ++y) {
+                    for (int x = 0; x < s->matrix.size; ++x) {
+                        if (s->matrix.Get(x, y)) {
+                            double l = std::floor(ox + (x + qz) * cell);
+                            double t = std::floor(oy + (y + qz) * cell);
+                            double r = std::ceil(ox + (x + qz + 1) * cell);
+                            double b = std::ceil(oy + (y + qz + 1) * cell);
+                            cairo_rectangle(cr, l, t, r - l, b - t);
+                        }
+                    }
+                }
+                cairo_fill(cr);
+            }, st, nullptr);
+        gtk_box_append(GTK_BOX(box), st->draw_area);
+
+        st->lbl_status = gtk_label_new("");
+        gtk_label_set_wrap(GTK_LABEL(st->lbl_status), TRUE);
+        gtk_widget_add_css_class(st->lbl_status, "heading");
+        gtk_box_append(GTK_BOX(box), st->lbl_status);
+
+        st->lbl_sub = gtk_label_new("");
+        gtk_label_set_wrap(GTK_LABEL(st->lbl_sub), TRUE);
+        gtk_widget_add_css_class(st->lbl_sub, "dim-label");
+        gtk_box_append(GTK_BOX(box), st->lbl_sub);
+
+        GtkWidget* chk_creds = gtk_check_button_new_with_label("Include passwords & OAuth refresh tokens");
+        st->chk_pin = gtk_check_button_new_with_label("Encrypt Offline QR with 6-digit PIN (PBKDF2 + AES-256-GCM)");
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(st->chk_pin), TRUE);
+        gtk_box_append(GTK_BOX(box), chk_creds);
+        gtk_box_append(GTK_BOX(box), st->chk_pin);
+
+        GtkWidget* actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        gtk_widget_set_halign(actions, GTK_ALIGN_CENTER);
+        st->btn_prev = gtk_button_new_with_label("< Prev");
+        st->btn_next = gtk_button_new_with_label("Next >");
+        GtkWidget* btn_regen = gtk_button_new_with_label("Regenerate");
+        GtkWidget* btn_copy  = gtk_button_new_with_label("Copy Link");
+        gtk_box_append(GTK_BOX(actions), st->btn_prev);
+        gtk_box_append(GTK_BOX(actions), st->btn_next);
+        gtk_box_append(GTK_BOX(actions), btn_regen);
+        gtk_box_append(GTK_BOX(actions), btn_copy);
+        gtk_box_append(GTK_BOX(box), actions);
+
+        g_signal_connect(btn_lan, "toggled", G_CALLBACK(+[](GtkToggleButton* b, gpointer ud) {
+            auto* s = static_cast<GtkQrState*>(ud);
+            s->lan_mode = gtk_toggle_button_get_active(b) == TRUE;
+            s->Rebuild();
+        }), st);
+        g_signal_connect(chk_creds, "toggled", G_CALLBACK(+[](GtkCheckButton* b, gpointer ud) {
+            auto* s = static_cast<GtkQrState*>(ud);
+            s->include_creds = gtk_check_button_get_active(b) == TRUE;
+            s->Rebuild();
+        }), st);
+        g_signal_connect(st->chk_pin, "toggled", G_CALLBACK(+[](GtkCheckButton* b, gpointer ud) {
+            auto* s = static_cast<GtkQrState*>(ud);
+            s->use_pin = gtk_check_button_get_active(b) == TRUE;
+            s->Rebuild();
+        }), st);
+        g_signal_connect(st->btn_prev, "clicked", G_CALLBACK(+[](GtkButton*, gpointer ud) {
+            auto* s = static_cast<GtkQrState*>(ud);
+            if (!s->frames.empty()) { s->idx = (s->idx + s->frames.size() - 1) % s->frames.size(); s->UpdateOffline(); }
+        }), st);
+        g_signal_connect(st->btn_next, "clicked", G_CALLBACK(+[](GtkButton*, gpointer ud) {
+            auto* s = static_cast<GtkQrState*>(ud);
+            if (!s->frames.empty()) { s->idx = (s->idx + 1) % s->frames.size(); s->UpdateOffline(); }
+        }), st);
+        g_signal_connect(btn_regen, "clicked", G_CALLBACK(+[](GtkButton*, gpointer ud) {
+            auto* s = static_cast<GtkQrState*>(ud);
+            if (!s->lan_mode) s->pin = std::to_string(100000 + (std::rand() % 900000));
+            s->Rebuild();
+        }), st);
+        g_signal_connect(btn_copy, "clicked", G_CALLBACK(+[](GtkButton*, gpointer ud) {
+            auto* s = static_cast<GtkQrState*>(ud);
+            std::string txt;
+            if (s->lan_mode) txt = s->lan_uri;
+            else {
+                for (size_t i = 0; i < s->frames.size(); ++i) {
+                    if (i > 0) txt += "\n";
+                    txt += s->frames[i];
+                }
+            }
+            if (!txt.empty()) {
+                if (GdkDisplay* disp = gdk_display_get_default()) {
+                    gdk_clipboard_set_text(gdk_display_get_clipboard(disp), txt.c_str());
+                    gtk_label_set_text(GTK_LABEL(s->lbl_sub), "Copied burnmail:// link to clipboard!");
+                }
+            }
+        }), st);
+
+        st->timer_id = g_timeout_add(500, +[](gpointer ud) -> gboolean {
+            auto* s = static_cast<GtkQrState*>(ud);
+            if (!s->lan_mode || !s->lan) return G_SOURCE_CONTINUE;
+            uint32_t rem = 0;
+            auto state = bm_transfer_lan_status(s->lan, &rem);
+            if (state == BM_TRANSFER_LAN_WAITING) {
+                std::string t = "LAN AES-256-GCM One-Time Pairing (" + std::to_string(rem) + "s left)";
+                gtk_label_set_text(GTK_LABEL(s->lbl_status), t.c_str());
+            } else if (state == BM_TRANSFER_LAN_DELIVERED) {
+                s->matrix = {};
+                s->delivered = true;
+                gtk_label_set_text(GTK_LABEL(s->lbl_status), "Delivered & Burned!");
+                gtk_label_set_text(GTK_LABEL(s->lbl_sub), "Encrypted config received once; temporary key wiped from memory.");
+                s->StopLan();
+                gtk_widget_queue_draw(s->draw_area);
+            } else if (state == BM_TRANSFER_LAN_EXPIRED) {
+                s->matrix = {};
+                gtk_label_set_text(GTK_LABEL(s->lbl_status), "One-Time Pairing Expired");
+                gtk_label_set_text(GTK_LABEL(s->lbl_sub), "Click Regenerate for a fresh 120s encrypted pairing session.");
+                s->StopLan();
+                gtk_widget_queue_draw(s->draw_area);
+            }
+            return G_SOURCE_CONTINUE;
+        }, st);
+
+        g_object_set_data_full(G_OBJECT(win), "qr-state", st, +[](gpointer p) {
+            delete static_cast<GtkQrState*>(p);
+        });
+
+        adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(tv), box);
+        adw_window_set_content(ADW_WINDOW(win), tv);
+        st->Rebuild();
+        gtk_window_present(GTK_WINDOW(win));
+    }), this);
+    adw_action_row_add_suffix(qr_row, qr_btn);
+    adw_preferences_group_add(sync_grp, GTK_WIDGET(qr_row));
+
     adw_preferences_page_add(app_page, sync_grp);
     adw_preferences_dialog_add(dlg, app_page);
 

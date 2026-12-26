@@ -61,6 +61,8 @@ class JniBurnMailBridge(private val nativeReady: Boolean) : BurnMailBridge {
         val expiresAtMs: Long = 0L
     )
     @Serializable private data class DraftSaveResp(val ok: Boolean = false, val error: String = "", val draftId: String = "")
+    @Serializable private data class TransferLanStartResp(val ok: Boolean = false, val error: String = "", val handle: Long = 0L, val pairUri: String = "")
+    @Serializable private data class TransferPayloadResp(val ok: Boolean = false, val error: String = "", val payload: String = "")
     @Serializable private data class DraftListResp(val ok: Boolean = false, val error: String = "", val drafts: List<LocalDraftSummary> = emptyList())
     @Serializable private data class DraftAttDto(val filename: String = "attachment.bin", val mimeType: String = "application/octet-stream", val base64: String = "")
     @Serializable private data class DraftGetResp(
@@ -307,5 +309,56 @@ class JniBurnMailBridge(private val nativeReady: Boolean) : BurnMailBridge {
         if (!nativeReady || clientHandle == 0L) return Result.failure(IllegalStateException("Native core not ready"))
         val resp = json.decodeFromString<OkResp>(BurnMailJni.nativeLocalDraftDelete(clientHandle, draftId))
         return if (resp.ok) Result.success(Unit) else Result.failure(RuntimeException(resp.error))
+    }
+
+    override fun transferLanStart(payloadJson: String, ttlSeconds: Int): Result<LanPairingSession> {
+        if (!nativeReady) return Result.failure(IllegalStateException("Native core not ready"))
+        val resp = json.decodeFromString<TransferLanStartResp>(BurnMailJni.nativeTransferLanStart(payloadJson, ttlSeconds))
+        return if (resp.ok && resp.handle != 0L) {
+            Result.success(LanPairingSession(resp.handle, resp.pairUri))
+        } else {
+            Result.failure(RuntimeException(resp.error.ifEmpty { "Failed to start LAN pairing" }))
+        }
+    }
+
+    override fun transferLanStatus(handle: Long): LanPairingStatus {
+        if (!nativeReady || handle == 0L) return LanPairingStatus(LanTransferStates.STOPPED, 0)
+        val packed = BurnMailJni.nativeTransferLanStatus(handle)
+        val state = (packed ushr 32).toInt()
+        val rem = (packed and 0xFFFFFFFFL).toInt()
+        return LanPairingStatus(state, rem)
+    }
+
+    override fun transferLanStop(handle: Long) {
+        if (nativeReady && handle != 0L) BurnMailJni.nativeTransferLanStop(handle)
+    }
+
+    override fun transferLanFetch(pairUri: String, timeoutMs: Int): Result<String> {
+        if (!nativeReady) return Result.failure(IllegalStateException("Native core not ready"))
+        val resp = json.decodeFromString<TransferPayloadResp>(BurnMailJni.nativeTransferLanFetch(pairUri, timeoutMs))
+        return if (resp.ok) Result.success(resp.payload)
+        else Result.failure(RuntimeException(resp.error.ifEmpty { "LAN pairing fetch failed" }))
+    }
+
+    override fun transferOfflineEncode(payloadJson: String, pin: String, maxChunkChars: Int): Result<List<String>> {
+        if (!nativeReady) return Result.failure(IllegalStateException("Native core not ready"))
+        val resp = json.decodeFromString<TransferPayloadResp>(
+            BurnMailJni.nativeTransferOfflineEncode(payloadJson, pin, maxChunkChars)
+        )
+        return if (resp.ok) {
+            val frames = resp.payload.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+            Result.success(frames)
+        } else {
+            Result.failure(RuntimeException(resp.error.ifEmpty { "Offline QR encode failed" }))
+        }
+    }
+
+    override fun transferOfflineDecode(frames: List<String>, pin: String): Result<String> {
+        if (!nativeReady) return Result.failure(IllegalStateException("Native core not ready"))
+        val resp = json.decodeFromString<TransferPayloadResp>(
+            BurnMailJni.nativeTransferOfflineDecode(frames.joinToString("\n"), pin)
+        )
+        return if (resp.ok) Result.success(resp.payload)
+        else Result.failure(RuntimeException(resp.error.ifEmpty { "Offline QR decode failed" }))
     }
 }

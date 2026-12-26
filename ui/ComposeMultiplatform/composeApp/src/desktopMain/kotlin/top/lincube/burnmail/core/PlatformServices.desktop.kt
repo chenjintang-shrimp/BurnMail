@@ -298,6 +298,16 @@ actual object PlatformServices {
         DesktopTrayController.setSyncHandler(handler)
     }
 
+    actual fun shareText(title: String, text: String): Boolean {
+        return runCatching {
+            val sel = java.awt.datatransfer.StringSelection(text)
+            java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(sel, null)
+            true
+        }.getOrDefault(false)
+    }
+
+    actual fun openSystemQrScanner(): Boolean = false
+
     private fun loadDesktopNativeLibs(): Boolean {
         val os = (System.getProperty("os.name") ?: "").lowercase()
         val arch = (System.getProperty("os.arch") ?: "").lowercase()

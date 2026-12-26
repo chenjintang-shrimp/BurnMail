@@ -11,5 +11,6 @@
 #include "burnmail/markdown.h"
 #include "burnmail/typst.h"
 #include "burnmail/lsp.h"
+#include "burnmail/config_transfer.h"
 
 #endif /* BURNMAIL_H */

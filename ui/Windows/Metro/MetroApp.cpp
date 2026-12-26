@@ -1,4 +1,5 @@
 #include "MetroApp.h"
+#include "../../Common/ConfigExportWin32Dialog.h"
 #include "../Common/WinMathPngRenderer.h"
 
 #include <dwmapi.h>
@@ -1838,14 +1839,25 @@ void MetroApp::DrawSettingsFlyout(const MetroPalette& pal, float W, float H) {
     const wchar_t* add_txt = flyout_add_mode_ ? L"Back to List" : L"+ Add Account";
     rt_->DrawTextW(add_txt, static_cast<UINT32>(wcslen(add_txt)), tf_btn_center_, flyout_add_toggle_rect_, brush_);
 
-    flyout_ms_oauth_rect_ = D2D1::RectF(fx + 160.0f, y, fx + fw - 26.0f, y + 32.0f);
+    flyout_ms_oauth_rect_ = D2D1::RectF(fx + 160.0f, y, fx + fw - 108.0f, y + 32.0f);
     {
         bool hms = PtIn(flyout_ms_oauth_rect_, mouse_x_, mouse_y_);
         brush_->SetColor(hms ? HexColor(0x005A9E) : HexColor(0x0078D7));
         rt_->FillRectangle(flyout_ms_oauth_rect_, brush_);
         brush_->SetColor(HexColor(0xFFFFFF));
-        const wchar_t* mstxt = oauth_in_progress_ ? L"Waiting..." : L"Sign in with Outlook";
+        const wchar_t* mstxt = oauth_in_progress_ ? L"Waiting..." : L"Outlook";
         rt_->DrawTextW(mstxt, static_cast<UINT32>(wcslen(mstxt)), tf_btn_center_, flyout_ms_oauth_rect_, brush_);
+    }
+
+    flyout_qr_rect_ = D2D1::RectF(fx + fw - 100.0f, y, fx + fw - 26.0f, y + 32.0f);
+    {
+        bool hqr = PtIn(flyout_qr_rect_, mouse_x_, mouse_y_);
+        brush_->SetColor(hqr ? pal.accent : pal.list_bg);
+        rt_->FillRectangle(flyout_qr_rect_, brush_);
+        brush_->SetColor(pal.accent);
+        rt_->DrawRectangle(flyout_qr_rect_, brush_, 1.5f);
+        brush_->SetColor(hqr ? HexColor(0xFFFFFF) : pal.text_primary);
+        rt_->DrawTextW(L"QR", 2, tf_btn_center_, flyout_qr_rect_, brush_);
     }
     y += 44.0f;
 
@@ -3054,6 +3066,12 @@ void MetroApp::OnLButtonUp(float x, float y) {
         if (PtIn(flyout_ms_oauth_rect_, x, y)) {
             StartOutlookOAuthFlow(flyout_add_mode_ ? flyout_direct_proxy_ : current_direct_proxy_,
                                   flyout_add_mode_ ? GetEditUtf8(edit_acc_email_) : std::string());
+            return;
+        }
+        if (PtIn(flyout_qr_rect_, x, y)) {
+            auto payload = BurnMail::Uri::BuildConfigPayloadFromAccounts(
+                accounts_, auto_refresh_minutes_, dark_mode_ ? "Dark" : "Light");
+            BurnMail::WinUi::ShowConfigExportQrDialog(hwnd_, payload);
             return;
         }
         if (PtIn(flyout_add_toggle_rect_, x, y)) {

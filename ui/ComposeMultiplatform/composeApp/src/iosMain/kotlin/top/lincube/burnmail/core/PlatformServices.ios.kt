@@ -136,6 +136,15 @@ actual object PlatformServices {
     actual fun registerExternalSyncHandler(handler: (() -> Unit)?) {
         // Handled by iOS scene lifecycle
     }
+
+    actual fun shareText(title: String, text: String): Boolean {
+        return runCatching {
+            platform.UIKit.UIPasteboard.generalPasteboard.string = text
+            true
+        }.getOrDefault(false)
+    }
+
+    actual fun openSystemQrScanner(): Boolean = false
 }
 
 @Composable

@@ -67,6 +67,8 @@ fun eraBrandDrawable(style: MaterialDesignStyle): DrawableResource = when (style
 @Composable
 fun BurnMailApp(
     initialStyleOverride: MaterialDesignStyle? = null,
+    incomingDeepLinkUri: String? = null,
+    onDeepLinkConsumed: () -> Unit = {},
     onDesignStyleChanged: (MaterialDesignStyle) -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
@@ -75,6 +77,13 @@ fun BurnMailApp(
     LaunchedEffect(initialStyleOverride) {
         if (initialStyleOverride != null && state.settings.designStyle != initialStyleOverride) {
             state.updateSettings(state.settings.copy(designStyle = initialStyleOverride))
+        }
+    }
+
+    LaunchedEffect(incomingDeepLinkUri) {
+        if (!incomingDeepLinkUri.isNullOrBlank()) {
+            state.handleIncomingDeepLink(incomingDeepLinkUri)
+            onDeepLinkConsumed()
         }
     }
 
@@ -325,6 +334,23 @@ fun BurnMailApp(
                 SettingsDialog(
                     state = state,
                     onDismiss = { state.settingsOpen = false }
+                )
+            }
+
+            if (state.exportQrDialogOpen) {
+                ExportConfigQrDialog(
+                    state = state,
+                    onDismiss = { state.exportQrDialogOpen = false }
+                )
+            }
+
+            if (state.importDialogOpen) {
+                ImportConfigDialog(
+                    state = state,
+                    onDismiss = {
+                        state.importDialogOpen = false
+                        state.resetImportTransferState()
+                    }
                 )
             }
         }
@@ -816,8 +842,15 @@ private fun MessageListPane(
                 }
             )
 
-            if (state.syncing && style == MaterialDesignStyle.M3Baseline) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            if (state.syncing) {
+                if (style == MaterialDesignStyle.M3Expressive) {
+                    ExpressiveWavyLinearProgressIndicator(
+                        progress = null,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
+                    )
+                } else if (style == MaterialDesignStyle.M3Baseline) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
             }
 
             // Full-pill M3 Search Box
@@ -2273,6 +2306,42 @@ private fun SettingsDialog(
                         }
                     ) {
                         Text("Test Notification", maxLines = 1, softWrap = false)
+                    }
+                }
+
+                HorizontalDivider()
+
+                // 3c. Config Transfer via burnmail:// Protocol & QR Code
+                Text("Config Sync (QR & burnmail://)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text(
+                    "Export settings & accounts as a scannable burnmail:// QR code, or scan on mobile to import.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            onDismiss()
+                            state.exportQrDialogOpen = true
+                        }
+                    ) {
+                        Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Export QR", maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            state.pendingImportPayload = null
+                            state.importDialogOpen = true
+                        }
+                    ) {
+                        Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Import / Scan", maxLines = 1, softWrap = false)
                     }
                 }
 

@@ -21,6 +21,7 @@ class MainActivity : ComponentActivity() {
     private var pendingOpenCallback: ((List<Uri>) -> Unit)? = null
     private var pendingSaveCallback: ((Uri?) -> Unit)? = null
     private var styleOverride by mutableStateOf<MaterialDesignStyle?>(null)
+    private var pendingDeepLinkUri by mutableStateOf<String?>(null)
 
     private val openDocsLauncher = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -40,13 +41,19 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission()
     ) { /* Permission granted or denied; channels are already created */ }
 
-    private fun parseStyleIntent(intent: Intent?) {
-        val raw = intent?.getStringExtra("style")?.lowercase() ?: return
-        styleOverride = when (raw) {
-            "md2", "m2" -> MaterialDesignStyle.M2Classic
-            "md3", "m3" -> MaterialDesignStyle.M3Baseline
-            "md3e", "m3e", "expressive" -> MaterialDesignStyle.M3Expressive
-            else -> styleOverride
+    private fun parseIncomingIntent(intent: Intent?) {
+        val rawStyle = intent?.getStringExtra("style")?.lowercase()
+        if (rawStyle != null) {
+            styleOverride = when (rawStyle) {
+                "md2", "m2" -> MaterialDesignStyle.M2Classic
+                "md3", "m3" -> MaterialDesignStyle.M3Baseline
+                "md3e", "m3e", "expressive" -> MaterialDesignStyle.M3Expressive
+                else -> styleOverride
+            }
+        }
+        val uri = intent?.dataString
+        if (!uri.isNullOrBlank() && uri.startsWith("burnmail://", ignoreCase = true)) {
+            pendingDeepLinkUri = uri
         }
     }
 
@@ -62,7 +69,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        parseStyleIntent(intent)
+        parseIncomingIntent(intent)
 
         AndroidPlatformHost.init(this)
         ensureNotificationPermission()
@@ -76,13 +83,18 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            BurnMailApp(initialStyleOverride = styleOverride)
+            BurnMailApp(
+                initialStyleOverride = styleOverride,
+                incomingDeepLinkUri = pendingDeepLinkUri,
+                onDeepLinkConsumed = { pendingDeepLinkUri = null }
+            )
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        parseStyleIntent(intent)
+        setIntent(intent)
+        parseIncomingIntent(intent)
     }
 
     override fun onDestroy() {

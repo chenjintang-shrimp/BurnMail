@@ -3,6 +3,7 @@
 
 #include "burnmail/burnmail.h"
 #include "burnmail/client.h"
+#include "burnmail/config_transfer.h"
 #include "burnmail/error.h"
 #include "burnmail/export.h"
 #include "burnmail/html_render.h"

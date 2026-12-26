@@ -1,4 +1,5 @@
 #include "AeroApp.h"
+#include "../../Common/ConfigExportWin32Dialog.h"
 #include "../Common/WinMathPngRenderer.h"
 
 #include <dwmapi.h>
@@ -1612,11 +1613,11 @@ void AeroApp::DrawAccountsOverlay(const AeroGlassPreset& p, float W, float H) {
         y += 40.0f;
     }
 
-    // 2. Shared Multi-Account Manager + Configurable Auto-Refresh Cycle Pill
+    // 2. Shared Multi-Account Manager + Configurable Auto-Refresh Cycle Pill + Export QR
     brush_->SetColor(Hex(0x2B4259));
-    rt_->DrawTextW(L"Connected Accounts", 18, tf_sender_b_, D2D1::RectF(ox + 22.0f, y, ox + 178.0f, y + 22.0f), brush_);
+    rt_->DrawTextW(L"Connected Accounts", 18, tf_sender_b_, D2D1::RectF(ox + 22.0f, y, ox + 164.0f, y + 22.0f), brush_);
 
-    overlay_refresh_rect_ = D2D1::RectF(ox + 184.0f, y - 3.0f, ox + kOverlayW - 22.0f, y + 21.0f);
+    overlay_refresh_rect_ = D2D1::RectF(ox + 166.0f, y - 3.0f, ox + kOverlayW - 104.0f, y + 21.0f);
     {
         bool hrf = PtIn(overlay_refresh_rect_, mouse_x_, mouse_y_);
         DrawAeroGlossRect(rt_, brush_, overlay_refresh_rect_, 3.0f,
@@ -1627,6 +1628,18 @@ void AeroApp::DrawAccountsOverlay(const AeroGlassPreset& p, float W, float H) {
         std::wstring rf_lbl = L"Refresh: " + BurnMail::UiCommon::FormatAutoRefreshLabelW(auto_refresh_minutes_);
         brush_->SetColor(Hex(0x1C2B3B));
         rt_->DrawTextW(rf_lbl.c_str(), static_cast<UINT32>(rf_lbl.size()), tf_center_, overlay_refresh_rect_, brush_);
+    }
+
+    overlay_qr_rect_ = D2D1::RectF(ox + kOverlayW - 98.0f, y - 3.0f, ox + kOverlayW - 22.0f, y + 21.0f);
+    {
+        bool hqr = PtIn(overlay_qr_rect_, mouse_x_, mouse_y_);
+        DrawAeroGlossRect(rt_, brush_, overlay_qr_rect_, 3.0f,
+            hqr ? Hex(0xEFF8FF) : Hex(0xFCFDFF), hqr ? Hex(0xD9EEFC) : Hex(0xEFF3F8),
+            hqr ? Hex(0xBBE2FB) : Hex(0xDDE5EF), hqr ? Hex(0xD0ECFC) : Hex(0xEAEFF6),
+            hqr ? Hex(0x3C7FB1) : Hex(0x9FB2C7), D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.85f),
+            hqr ? Hex(0x98E0FF, 0.45f) : D2D1::ColorF(0, 0, 0, 0));
+        brush_->SetColor(Hex(0x0E3A66));
+        rt_->DrawTextW(L"Export QR", 9, tf_center_, overlay_qr_rect_, brush_);
     }
     y += 26.0f;
 
@@ -1920,6 +1933,11 @@ void AeroApp::OnLButtonUp(float x, float y) {
             ConfigureAutoRefreshTimer(next_mins, true);
             ShowToast(L"Auto-Refresh Inbox", L"Interval: " + BurnMail::UiCommon::FormatAutoRefreshLabelW(next_mins));
             InvalidateRect(hwnd_, nullptr, FALSE);
+            return;
+        }
+        if (PtIn(overlay_qr_rect_, x, y)) {
+            auto payload = BurnMail::Uri::BuildConfigPayloadFromAccounts(accounts_, auto_refresh_minutes_);
+            BurnMail::WinUi::ShowConfigExportQrDialog(hwnd_, payload);
             return;
         }
         if (PtIn(overlay_ms_oauth_rect_, x, y)) {

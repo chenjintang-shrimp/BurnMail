@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "Fluent1App.h"
+#include "../../Common/ConfigExportWin32Dialog.h"
 #include "../Common/WinMathPngRenderer.h"
 
 namespace BurnMail::Fluent1 {
@@ -573,6 +574,9 @@ constexpr wchar_t kMainXamlPart3[] = LR"XAML(
             <Button x:Name="BtnAccMsOAuth" Content="Sign in with Microsoft (Outlook)" HorizontalAlignment="Stretch"
                     Height="34" Padding="14,0" Foreground="White" BorderThickness="0" CornerRadius="0"/>
 
+            <Button x:Name="BtnExportQr" Content="Export Config QR (burnmail://)" HorizontalAlignment="Stretch"
+                    Height="32" Padding="14,0" CornerRadius="0"/>
+
             <StackPanel x:Name="AccListPanel" Spacing="8"/>
 
             <StackPanel x:Name="AccAddForm" Spacing="8" Visibility="Collapsed">
@@ -969,6 +973,7 @@ bool Fluent1App::BuildXamlTree() {
     btn_ui_switch_        = find(L"BtnUiSwitch").as<Button>();
     cb_auto_refresh_      = find(L"CbAutoRefresh").as<ComboBox>();
     btn_acc_ms_oauth_     = find(L"BtnAccMsOAuth").as<Button>();
+    btn_export_qr_        = find(L"BtnExportQr").as<Button>();
     btn_acc_add_toggle_   = find(L"BtnAccAddToggle").as<Button>();
     acc_list_panel_       = find(L"AccListPanel").as<StackPanel>();
     acc_add_form_         = find(L"AccAddForm").as<StackPanel>();
@@ -1384,6 +1389,12 @@ void Fluent1App::WireEvents() {
     btn_acc_ms_oauth_.Click([this](auto const&, auto const&) {
         StartOutlookOAuthFlow(ts_acc_direct_ && ts_acc_direct_.IsOn() ? true : current_direct_proxy_,
                               WToUtf8(tb_acc_email_.Text().c_str()));
+    });
+
+    btn_export_qr_.Click([this](auto const&, auto const&) {
+        auto payload = BurnMail::Uri::BuildConfigPayloadFromAccounts(
+            accounts_, auto_refresh_minutes_, dark_mode_ ? "Dark" : "Light");
+        BurnMail::WinUi::ShowConfigExportQrDialog(hwnd_, payload);
     });
 
     btn_acc_add_toggle_.Click([this](auto const&, auto const&) {

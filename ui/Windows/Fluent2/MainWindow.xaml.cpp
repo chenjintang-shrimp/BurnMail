@@ -2,6 +2,7 @@
 #include "MainWindow.xaml.h"
 #include "../Common/UiSwitcher.h"
 #include "../Common/WinMathPngRenderer.h"
+#include "../../Common/ConfigExportWin32Dialog.h"
 #if __has_include("MainWindow.g.cpp")
 #    include "MainWindow.g.cpp"
 #endif
@@ -832,6 +833,11 @@ void MainWindow::OnAccountSetupClick(IInspectable const&, RoutedEventArgs const&
     msSignInBtn.HorizontalAlignment(HorizontalAlignment::Stretch);
     panel.Children().Append(msSignInBtn);
 
+    Button exportQrBtn;
+    exportQrBtn.Content(box_value(L"Export Config QR (burnmail://)"));
+    exportQrBtn.HorizontalAlignment(HorizontalAlignment::Stretch);
+    panel.Children().Append(exportQrBtn);
+
     TextBlock accTitle;
     accTitle.Text(L"Connected Accounts");
     accTitle.FontWeight(Microsoft::UI::Text::FontWeights::SemiBold());
@@ -911,6 +917,13 @@ void MainWindow::OnAccountSetupClick(IInspectable const&, RoutedEventArgs const&
     msSignInBtn.Click([this, dlg](auto const&, auto const&) {
         dlg.Hide();
         StartOutlookOAuthFlow(current_direct_proxy_, {});
+    });
+
+    exportQrBtn.Click([this, dlg](auto const&, auto const&) {
+        dlg.Hide();
+        auto payload = BurnMail::Uri::BuildConfigPayloadFromAccounts(
+            accounts_, auto_refresh_minutes_, dark_paper_ ? "Dark" : "Light");
+        BurnMail::WinUi::ShowConfigExportQrDialog(GetActiveWindow(), payload);
     });
 
     switchBtn.Click([this, eraCombo, dlg](auto const&, auto const&) {

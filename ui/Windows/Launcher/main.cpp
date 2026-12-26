@@ -1,4 +1,5 @@
 #include "../Common/UiSwitcher.h"
+#include "../../Common/BurnMailUriHelper.h"
 
 #include <cstdio>
 #include <cwchar>
@@ -6,15 +7,23 @@
 
 using namespace BurnMail::Windows;
 
+static std::wstring GetSelfExecutablePath() {
+    wchar_t buf[MAX_PATH * 4]{};
+    DWORD n = GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(std::size(buf)));
+    return (n > 0) ? std::wstring(buf, n) : std::wstring{};
+}
+
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
 
-    bool has_ui_override = false;
-    bool no_save         = false;
-    bool print_target    = false;
-    UiEra requested_era  = LoadPreferredEra();
-    DWORD wait_pid       = 0;
+    bool has_ui_override   = false;
+    bool no_save           = false;
+    bool print_target      = false;
+    bool register_only     = false;
+    UiEra requested_era    = LoadPreferredEra();
+    DWORD wait_pid         = 0;
+    std::wstring deep_link_uri;
 
     if (argv) {
         for (int i = 1; i < argc; ++i) {
@@ -28,9 +37,27 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 wait_pid = static_cast<DWORD>(std::wcstoul(argv[++i], nullptr, 10));
             } else if (arg == L"--print-target") {
                 print_target = true;
+            } else if (arg == L"--register-protocol") {
+                register_only = true;
+            } else if (BurnMail::Uri::IsBurnMailUriArgW(arg)) {
+                deep_link_uri = arg;
             }
         }
         LocalFree(argv);
+    }
+
+    // Keep per-user HKCU\Software\Classes\burnmail protocol pointing to this launcher (no admin needed)
+    std::wstring self_exe = GetSelfExecutablePath();
+    bool reg_ok = BurnMail::Uri::RegisterWindowsUrlProtocol(self_exe);
+    if (register_only) {
+        if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+            FILE* fp = nullptr;
+            freopen_s(&fp, "CONOUT$", "w", stdout);
+        }
+        std::wprintf(L"protocol=burnmail registered=%ls launcher=%ls\n",
+            reg_ok ? L"true" : L"false", self_exe.c_str());
+        std::fflush(stdout);
+        return reg_ok ? 0 : 1;
     }
 
     if (has_ui_override && !no_save) {
@@ -88,7 +115,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         return 1;
     }
 
-    if (!LaunchProcessDetached(exe_path)) {
+    std::wstring launch_args;
+    if (!deep_link_uri.empty()) {
+        launch_args = L"\"" + deep_link_uri + L"\"";
+    }
+    if (!LaunchProcessDetached(exe_path, launch_args)) {
         std::wstring msg = L"Failed to start:\n" + exe_path;
         MessageBoxW(nullptr, msg.c_str(), L"BurnMail Launcher", MB_OK | MB_ICONERROR);
         return 1;

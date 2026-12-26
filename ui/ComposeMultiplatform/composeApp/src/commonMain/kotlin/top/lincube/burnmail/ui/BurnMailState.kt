@@ -63,6 +63,17 @@ class BurnMailState(private val scope: CoroutineScope) {
 
     var compactPane by mutableStateOf(CompactPane.List)
     var settingsOpen by mutableStateOf(false)
+    var exportQrDialogOpen by mutableStateOf(false)
+    var importDialogOpen by mutableStateOf(false)
+    var pendingImportPayload by mutableStateOf<BurnMailConfigPayload?>(null)
+    var pendingLanPairUri by mutableStateOf<String?>(null)
+    var lanFetchBusy by mutableStateOf(false)
+    var lanFetchError by mutableStateOf<String?>(null)
+    var collectedOfflineFrames by mutableStateOf<Map<Int, String>>(emptyMap())
+    var offlineTransferId by mutableStateOf("")
+    var offlineTotalFrames by mutableStateOf(0)
+    var offlineNeedsPin by mutableStateOf(false)
+    var offlinePinError by mutableStateOf<String?>(null)
 
     var syncing by mutableStateOf(false)
         private set
@@ -803,4 +814,206 @@ class BurnMailState(private val scope: CoroutineScope) {
 
     fun emailForAccount(accountId: String): String =
         accounts.firstOrNull { it.accountId == accountId }?.email ?: accountId
+
+    fun buildExportPayloadJson(includeCredentials: Boolean): String =
+        BurnMailUriCodec.encodePayloadJson(
+            accounts = accounts,
+            settings = settings,
+            includeCredentials = includeCredentials
+        )
+
+    fun buildExportUri(includeCredentials: Boolean): String =
+        BurnMailUriCodec.encodeImportUri(
+            accounts = accounts,
+            settings = settings,
+            includeCredentials = includeCredentials
+        )
+
+    fun resetImportTransferState() {
+        pendingImportPayload = null
+        pendingLanPairUri = null
+        lanFetchBusy = false
+        lanFetchError = null
+        collectedOfflineFrames = emptyMap()
+        offlineTransferId = ""
+        offlineTotalFrames = 0
+        offlineNeedsPin = false
+        offlinePinError = null
+    }
+
+    fun fetchLanPairingUri(pairUri: String) {
+        pendingLanPairUri = pairUri
+        lanFetchBusy = true
+        lanFetchError = null
+        pendingImportPayload = null
+        settingsOpen = false
+        exportQrDialogOpen = false
+        importDialogOpen = true
+
+        scope.launch(PlatformServices.ioDispatcher) {
+            val res = bridge.transferLanFetch(pairUri, 6000)
+            withContext(Dispatchers.Main) {
+                lanFetchBusy = false
+                res.onSuccess { jsonStr ->
+                    BurnMailUriCodec.parsePayloadJson(jsonStr).onSuccess { payload ->
+                        pendingLanPairUri = null
+                        lanFetchError = null
+                        pendingImportPayload = payload
+                    }.onFailure { err ->
+                        lanFetchError = err.message ?: "Malformed config payload"
+                    }
+                }.onFailure { err ->
+                    lanFetchError = err.message ?: "Could not connect to LAN pairing host. Make sure both devices are on the same Wi-Fi, or switch to Offline QR."
+                }
+            }
+        }
+    }
+
+    fun unlockOfflineFramesWithPin(pin: String) {
+        val frames = collectedOfflineFrames.entries.sortedBy { it.key }.map { it.value }
+        if (frames.isEmpty()) return
+        offlinePinError = null
+        scope.launch(PlatformServices.ioDispatcher) {
+            val res = bridge.transferOfflineDecode(frames, pin)
+            withContext(Dispatchers.Main) {
+                res.onSuccess { jsonStr ->
+                    BurnMailUriCodec.parsePayloadJson(jsonStr).onSuccess { payload ->
+                        collectedOfflineFrames = emptyMap()
+                        offlineTransferId = ""
+                        offlineTotalFrames = 0
+                        offlineNeedsPin = false
+                        offlinePinError = null
+                        pendingImportPayload = payload
+                    }.onFailure { err ->
+                        offlinePinError = err.message ?: "Malformed config payload"
+                    }
+                }.onFailure { err ->
+                    offlinePinError = err.message ?: "Wrong PIN or corrupted frames"
+                }
+            }
+        }
+    }
+
+    fun handleIncomingDeepLink(rawUri: String) {
+        // Support pasting multiple newline-separated frames at once!
+        val lines = rawUri.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        if (lines.size > 1 && lines.all { it.startsWith("burnmail://", ignoreCase = true) }) {
+            for (ln in lines) handleSingleDeepLink(ln)
+            return
+        }
+        handleSingleDeepLink(rawUri)
+    }
+
+    private fun handleSingleDeepLink(rawUri: String) {
+        val parsed = BurnMailUriCodec.parseUri(rawUri)
+        parsed.onSuccess { action ->
+            when (action) {
+                is BurnMailDeepLink.LanPair -> {
+                    resetImportTransferState()
+                    fetchLanPairingUri(action.rawUri)
+                }
+                is BurnMailDeepLink.OfflineFrame -> {
+                    settingsOpen = false
+                    exportQrDialogOpen = false
+                    importDialogOpen = true
+                    pendingLanPairUri = null
+                    lanFetchError = null
+
+                    if (offlineTransferId.isNotEmpty() && offlineTransferId != action.transferId) {
+                        collectedOfflineFrames = emptyMap()
+                        offlinePinError = null
+                    }
+                    offlineTransferId = action.transferId
+                    offlineTotalFrames = action.total
+                    offlineNeedsPin = action.encrypted
+                    val updated = collectedOfflineFrames + (action.index to action.rawUri)
+                    collectedOfflineFrames = updated
+
+                    if (updated.size >= action.total) {
+                        if (action.encrypted) {
+                            snackbarMessage = "All ${action.total} frame(s) collected — enter PIN to unlock"
+                        } else {
+                            unlockOfflineFramesWithPin("")
+                        }
+                    } else {
+                        snackbarMessage = "Collected QR frame ${updated.size} / ${action.total} — scan next frame"
+                    }
+                }
+                is BurnMailDeepLink.ImportConfig -> {
+                    resetImportTransferState()
+                    pendingImportPayload = action.payload
+                    settingsOpen = false
+                    exportQrDialogOpen = false
+                    importDialogOpen = true
+                }
+                is BurnMailDeepLink.Compose -> {
+                    openCompose(to = action.to, subject = action.subject)
+                    if (action.body.isNotEmpty()) composeBody = action.body
+                    snackbarMessage = "Opened compose from burnmail:// link"
+                }
+            }
+        }.onFailure { err ->
+            snackbarMessage = err.message ?: "Invalid burnmail:// link"
+        }
+    }
+
+    fun applyImportedConfig(
+        payload: BurnMailConfigPayload,
+        importAccounts: Boolean,
+        importSettings: Boolean
+    ) {
+        var appliedSettings = false
+        var importedCount = 0
+
+        if (importSettings && payload.settings != null) {
+            val nextSettings = BurnMailUriCodec.toSettings(payload.settings, settings)
+            updateSettings(nextSettings)
+            appliedSettings = true
+        }
+
+        if (importAccounts && payload.accounts.isNotEmpty()) {
+            val merged = accounts.toMutableList()
+            val addedOrUpdated = ArrayList<SavedAccount>(payload.accounts.size)
+            for (dto in payload.accounts) {
+                val cleanEmail = dto.email.trim().ifEmpty { dto.accountId.trim() }
+                if (cleanEmail.isEmpty()) continue
+                val existingIdx = merged.indexOfFirst {
+                    it.accountId.equals(dto.accountId.ifEmpty { cleanEmail }, ignoreCase = true) ||
+                        it.email.equals(cleanEmail, ignoreCase = true)
+                }
+                val existing = if (existingIdx >= 0) merged[existingIdx] else null
+                val converted = BurnMailUriCodec.toSavedAccount(dto, existing)
+                if (existingIdx >= 0) merged[existingIdx] = converted else merged.add(converted)
+                addedOrUpdated.add(converted)
+            }
+
+            if (addedOrUpdated.isNotEmpty()) {
+                val direct = merged.firstOrNull()?.directProxy ?: false
+                if (bridge.isNativeAvailable()) {
+                    ensureClientOpen(direct)
+                    merged.forEach { bridge.accountUpsert(it) }
+                }
+                accounts = merged
+                PlatformServices.saveAccounts(merged)
+                importedCount = addedOrUpdated.size
+                refreshFoldersForAll(refreshRemote = true)
+                syncCurrentView()
+                restartIdleWatches()
+            }
+        }
+
+        pendingImportPayload = null
+        importDialogOpen = false
+
+        snackbarMessage = when {
+            importedCount > 0 && appliedSettings ->
+                "Imported $importedCount account(s) & app settings"
+            importedCount > 0 ->
+                "Imported $importedCount account(s)"
+            appliedSettings ->
+                "Imported app settings"
+            else ->
+                "Nothing selected to import"
+        }
+    }
 }

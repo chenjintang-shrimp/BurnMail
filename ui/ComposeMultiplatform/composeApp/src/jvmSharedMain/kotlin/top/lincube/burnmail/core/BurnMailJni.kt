@@ -147,4 +147,11 @@ object BurnMailJni {
     @JvmStatic external fun nativeLocalDraftList(handle: Long, accountId: String): String
     @JvmStatic external fun nativeLocalDraftGet(handle: Long, draftId: String): String
     @JvmStatic external fun nativeLocalDraftDelete(handle: Long, draftId: String): String
+
+    @JvmStatic external fun nativeTransferLanStart(payloadJson: String, ttlSeconds: Int): String
+    @JvmStatic external fun nativeTransferLanStatus(handle: Long): Long
+    @JvmStatic external fun nativeTransferLanStop(handle: Long)
+    @JvmStatic external fun nativeTransferLanFetch(pairUri: String, timeoutMs: Int): String
+    @JvmStatic external fun nativeTransferOfflineEncode(payloadJson: String, pin: String, maxChunkChars: Int): String
+    @JvmStatic external fun nativeTransferOfflineDecode(framesNewline: String, pin: String): String
 }

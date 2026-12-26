@@ -295,6 +295,7 @@ private:
     D2D1_RECT_F            overlay_add_toggle_rect_{};
     D2D1_RECT_F            overlay_ms_oauth_rect_{};
     D2D1_RECT_F            overlay_refresh_rect_{};
+    D2D1_RECT_F            overlay_qr_rect_{};
     D2D1_RECT_F            overlay_proxy_rect_{};
     D2D1_RECT_F            overlay_save_rect_{};
     std::vector<std::pair<std::string, D2D1_RECT_F>> overlay_remove_rects_;

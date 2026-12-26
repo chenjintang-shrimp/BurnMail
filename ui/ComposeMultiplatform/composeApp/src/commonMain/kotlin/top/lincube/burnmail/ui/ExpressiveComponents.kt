@@ -20,11 +20,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -226,6 +230,158 @@ fun ExpressiveLoadingIndicator(
             }
             path.close()
             drawPath(path = path, color = shapeColor)
+        }
+    }
+}
+
+/**
+ * Official Google Material 3 Expressive Wavy Linear Progress Indicator (m3.material.io):
+ * - Smooth continuously flowing sinusoidal active wave ("wiggle") with rounded caps
+ * - Amplitude eases flat at 0% and 100% per M3 Expressive motion spec
+ * - Crisp 4dp gap between active wave and remaining straight track + trailing stop-indicator dot
+ * - Pass `progress = null` for an indeterminate gliding wavy indicator!
+ */
+@Composable
+fun ExpressiveWavyLinearProgressIndicator(
+    progress: Float? = null,
+    modifier: Modifier = Modifier,
+    activeColor: Color = MaterialTheme.colorScheme.primary,
+    trackColor: Color = MaterialTheme.colorScheme.secondaryContainer,
+    wavelength: Dp = 28.dp,
+    amplitude: Dp = 3.2.dp,
+    strokeWidth: Dp = 4.dp
+) {
+    val transition = rememberInfiniteTransition(label = "m3eWavyProgress")
+    val wavePhase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1100, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "m3eWavePhase"
+    )
+    val indetHead by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "m3eIndetHead"
+    )
+
+    val animatedProgress by animateFloatAsState(
+        targetValue = (progress ?: 0.5f).coerceIn(0f, 1f),
+        animationSpec = MaterialMotion.expressiveFastSpatial(),
+        label = "m3eWavyProgressVal"
+    )
+
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(amplitude * 2 + strokeWidth + 4.dp)
+    ) {
+        val w = size.width
+        val cy = size.height * 0.5f
+        val strokePx = strokeWidth.toPx()
+        val gapPx = 6.dp.toPx()
+        val wlPx = wavelength.toPx().coerceAtLeast(12f)
+        val maxAmpPx = amplitude.toPx()
+        val halfStroke = strokePx * 0.5f
+
+        val startX: Float
+        val endX: Float
+        val ampFactor: Float
+
+        if (progress != null) {
+            val p = animatedProgress.coerceIn(0f, 1f)
+            startX = halfStroke
+            endX = (halfStroke + (w - strokePx) * p).coerceIn(halfStroke, w - halfStroke)
+            // Flatten amplitude gracefully near 0% and 100% per M3E spec
+            ampFactor = when {
+                p <= 0.02f -> 0f
+                p >= 0.98f -> (1f - p) / 0.02f
+                p < 0.08f -> (p - 0.02f) / 0.06f
+                else -> 1f
+            }.coerceIn(0f, 1f)
+        } else {
+            val span = w * 0.42f
+            val center = -span * 0.5f + (w + span) * indetHead
+            startX = (center - span * 0.5f).coerceIn(halfStroke, w - halfStroke)
+            endX = (center + span * 0.5f).coerceIn(halfStroke, w - halfStroke)
+            ampFactor = 1f
+        }
+
+        val ampPx = maxAmpPx * ampFactor
+
+        // 1. Inactive track segment(s) with 4-6dp expressive gap
+        if (progress != null) {
+            val trackStart = (endX + gapPx).coerceAtLeast(halfStroke)
+            val trackEnd = w - halfStroke
+            if (trackEnd > trackStart + 1f) {
+                drawLine(
+                    color = trackColor,
+                    start = Offset(trackStart, cy),
+                    end = Offset(trackEnd, cy),
+                    strokeWidth = strokePx,
+                    cap = StrokeCap.Round
+                )
+            }
+            // Iconic M3 Expressive trailing stop-indicator dot
+            if (animatedProgress < 0.97f) {
+                drawCircle(
+                    color = activeColor,
+                    radius = strokePx * 0.5f,
+                    center = Offset(w - halfStroke, cy)
+                )
+            }
+        } else {
+            if (startX - gapPx > halfStroke + 1f) {
+                drawLine(
+                    color = trackColor,
+                    start = Offset(halfStroke, cy),
+                    end = Offset(startX - gapPx, cy),
+                    strokeWidth = strokePx,
+                    cap = StrokeCap.Round
+                )
+            }
+            if (w - halfStroke > endX + gapPx + 1f) {
+                drawLine(
+                    color = trackColor,
+                    start = Offset(endX + gapPx, cy),
+                    end = Offset(w - halfStroke, cy),
+                    strokeWidth = strokePx,
+                    cap = StrokeCap.Round
+                )
+            }
+        }
+
+        // 2. Smooth flowing sinusoidal active wave ("wiggle")
+        val segLen = endX - startX
+        if (segLen > 1f) {
+            val path = Path()
+            val stepPx = 2.5f
+            val steps = (segLen / stepPx).toInt().coerceAtLeast(2)
+            for (i in 0..steps) {
+                val t = i.toFloat() / steps.toFloat()
+                val x = startX + segLen * t
+                // Taper slightly at very ends so round caps stay visually centered on track axis
+                val edgeTaper = if (segLen > wlPx * 0.5f) {
+                    minOf(1f, minOf(x - startX, endX - x) / (wlPx * 0.25f))
+                } else 1f
+                val y = cy + sin((x / wlPx) * (2.0 * PI) - wavePhase).toFloat() * ampPx * edgeTaper
+                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            drawPath(
+                path = path,
+                color = activeColor,
+                style = Stroke(
+                    width = strokePx,
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round
+                )
+            )
         }
     }
 }

@@ -348,6 +348,7 @@ private:
     D2D1_RECT_F             flyout_era_rects_[BurnMail::Windows::kUiEraCount]{};
     D2D1_RECT_F             flyout_add_toggle_rect_{};
     D2D1_RECT_F             flyout_ms_oauth_rect_{};
+    D2D1_RECT_F             flyout_qr_rect_{};
     D2D1_RECT_F             flyout_refresh_rect_{};
     D2D1_RECT_F             flyout_proxy_rect_{};
     D2D1_RECT_F             flyout_save_rect_{};

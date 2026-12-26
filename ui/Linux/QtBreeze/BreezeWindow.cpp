@@ -1,6 +1,8 @@
 #include "BreezeWindow.h"
 #include "BreezeIcons.h"
 #include "QtMathPngRenderer.h"
+#include "../../Common/BurnMailUriHelper.h"
+#include "../../Common/QrCodeHelper.h"
 #if defined(Q_OS_WIN)
 #  ifndef WIN32_LEAN_AND_MEAN
 #    define WIN32_LEAN_AND_MEAN
@@ -15,6 +17,7 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QCloseEvent>
 #include <QDateTime>
 #include <QDesktopServices>
@@ -2030,6 +2033,263 @@ void BreezeWindow::OpenSettingsDialog() {
     auto* btn_ms_oauth = new QPushButton(QStringLiteral("Sign in with Microsoft (Outlook)"), &dlg);
     btn_ms_oauth->setProperty("breezePrimary", true);
     vl->addWidget(btn_ms_oauth);
+
+    auto* btn_export_qr = new QPushButton(QStringLiteral("Export Config QR (burnmail://)"), &dlg);
+    connect(btn_export_qr, &QPushButton::clicked, this, [this, &dlg]() {
+        auto payload = BurnMail::Uri::BuildConfigPayloadFromAccounts(
+            accounts_, auto_refresh_minutes_, dark_mode_ ? "Dark" : "Light");
+
+        class QrCanvasWidget : public QWidget {
+        public:
+            BurnMail::Qr::QrMatrix matrix;
+            QString fallbackText;
+            bool delivered = false;
+            explicit QrCanvasWidget(QWidget* p = nullptr) : QWidget(p) {
+                setFixedSize(268, 268);
+            }
+        protected:
+            void paintEvent(QPaintEvent*) override {
+                QPainter p(this);
+                p.setRenderHint(QPainter::Antialiasing, true);
+                p.setPen(QPen(QColor(210, 216, 224), 1));
+                p.setBrush(Qt::white);
+                p.drawRoundedRect(rect().adjusted(1, 1, -1, -1), 12, 12);
+                if (!matrix.Valid()) {
+                    p.setPen(delivered ? QColor(20, 130, 72) : QColor(110, 118, 130));
+                    p.drawText(rect().adjusted(12, 12, -12, -12), Qt::AlignCenter | Qt::TextWordWrap, fallbackText);
+                    return;
+                }
+                p.setRenderHint(QPainter::Antialiasing, false);
+                const int qz = 4;
+                const int total = matrix.size + qz * 2;
+                const double inner = 248.0;
+                const double cell = inner / static_cast<double>(total);
+                const double ox = 10.0;
+                const double oy = 10.0;
+                p.setPen(Qt::NoPen);
+                p.setBrush(Qt::black);
+                for (int y = 0; y < matrix.size; ++y) {
+                    for (int x = 0; x < matrix.size; ++x) {
+                        if (matrix.Get(x, y)) {
+                            int l = static_cast<int>(std::floor(ox + (x + qz) * cell));
+                            int t = static_cast<int>(std::floor(oy + (y + qz) * cell));
+                            int r = static_cast<int>(std::ceil(ox + (x + qz + 1) * cell));
+                            int b = static_cast<int>(std::ceil(oy + (y + qz + 1) * cell));
+                            p.drawRect(l, t, r - l, b - t);
+                        }
+                    }
+                }
+            }
+        };
+
+        QDialog qdlg(&dlg);
+        qdlg.setWindowTitle(QStringLiteral("BurnMail — Export Config QR"));
+        qdlg.setMinimumWidth(420);
+        auto* qv = new QVBoxLayout(&qdlg);
+        qv->setSpacing(10);
+
+        auto* mode_row = new QHBoxLayout();
+        auto* rb_lan = new QRadioButton(QStringLiteral("LAN Encrypted (Recommended)"), &qdlg);
+        auto* rb_off = new QRadioButton(QStringLiteral("Offline QR (PIN + Multi-Part)"), &qdlg);
+        rb_lan->setChecked(true);
+        mode_row->addWidget(rb_lan);
+        mode_row->addWidget(rb_off);
+        qv->addLayout(mode_row);
+
+        auto* canvas = new QrCanvasWidget(&qdlg);
+        qv->addWidget(canvas, 0, Qt::AlignHCenter);
+
+        auto* lbl_status = new QLabel(&qdlg);
+        lbl_status->setAlignment(Qt::AlignCenter);
+        lbl_status->setWordWrap(true);
+        QFont bf = lbl_status->font();
+        bf.setBold(true);
+        lbl_status->setFont(bf);
+        qv->addWidget(lbl_status);
+
+        auto* lbl_sub = new QLabel(&qdlg);
+        lbl_sub->setAlignment(Qt::AlignCenter);
+        lbl_sub->setWordWrap(true);
+        qv->addWidget(lbl_sub);
+
+        auto* chk_creds = new QCheckBox(QStringLiteral("Include passwords & OAuth refresh tokens (short-lived access token stripped)"), &qdlg);
+        auto* chk_pin = new QCheckBox(QStringLiteral("Encrypt Offline QR with 6-digit PIN (PBKDF2 + AES-256-GCM)"), &qdlg);
+        chk_pin->setChecked(true);
+        chk_pin->setEnabled(false);
+        qv->addWidget(chk_creds);
+        qv->addWidget(chk_pin);
+
+        auto* btn_row = new QHBoxLayout();
+        auto* btn_prev = new QPushButton(QStringLiteral("< Prev"), &qdlg);
+        auto* btn_next = new QPushButton(QStringLiteral("Next >"), &qdlg);
+        auto* btn_regen = new QPushButton(QStringLiteral("Regenerate"), &qdlg);
+        auto* btn_copy = new QPushButton(QStringLiteral("Copy Link"), &qdlg);
+        auto* btn_close = new QPushButton(QStringLiteral("Close"), &qdlg);
+        btn_prev->setEnabled(false);
+        btn_next->setEnabled(false);
+        btn_row->addWidget(btn_prev);
+        btn_row->addWidget(btn_next);
+        btn_row->addStretch(1);
+        btn_row->addWidget(btn_regen);
+        btn_row->addWidget(btn_copy);
+        btn_row->addWidget(btn_close);
+        qv->addLayout(btn_row);
+
+        struct QrState {
+            bm_transfer_lan_t* lan = nullptr;
+            std::string lan_uri;
+            std::vector<std::string> frames;
+            size_t idx = 0;
+            std::string pin = std::to_string(100000 + (std::rand() % 900000));
+            void stop() {
+                if (lan) { bm_transfer_lan_stop(lan); lan = nullptr; }
+                lan_uri.clear();
+            }
+            ~QrState() { stop(); }
+        };
+        auto st = std::make_shared<QrState>();
+
+        auto updateOfflineView = [st, canvas, lbl_status, lbl_sub, chk_pin]() {
+            if (st->frames.empty()) {
+                canvas->matrix = {};
+                canvas->update();
+                return;
+            }
+            if (st->idx >= st->frames.size()) st->idx = 0;
+            canvas->delivered = false;
+            canvas->matrix = BurnMail::Qr::Encode(st->frames[st->idx], BurnMail::Qr::EccLevel::Low);
+            lbl_status->setText(QStringLiteral("Offline QR | Frame %1 / %2 (V%3)")
+                .arg(st->idx + 1).arg(st->frames.size()).arg(canvas->matrix.version));
+            lbl_sub->setText(chk_pin->isChecked()
+                ? QStringLiteral("PBKDF2 + AES-256-GCM Encrypted | PIN: %1").arg(QString::fromStdString(st->pin))
+                : QStringLiteral("SHA-256 checksummed offline QR (short-lived access tokens stripped)"));
+            canvas->update();
+        };
+
+        auto rebuild = [st, payload, rb_lan, chk_creds, chk_pin, btn_prev, btn_next, canvas, lbl_status, lbl_sub, updateOfflineView]() {
+            st->stop();
+            st->frames.clear();
+            st->idx = 0;
+            canvas->delivered = false;
+            chk_pin->setEnabled(!rb_lan->isChecked());
+
+            std::string json = BurnMail::Uri::EncodePayloadJson(payload, chk_creds->isChecked());
+            if (rb_lan->isChecked()) {
+                btn_prev->setEnabled(false);
+                btn_next->setEnabled(false);
+                char* uri_c = nullptr;
+                bm_error_t* err = nullptr;
+                bm_status_t rc = bm_transfer_lan_start(json.c_str(), json.size(), 120, &st->lan, &uri_c, &err);
+                if (rc == BM_OK && st->lan && uri_c) {
+                    st->lan_uri = uri_c;
+                    bm_string_free(uri_c);
+                    canvas->matrix = BurnMail::Qr::Encode(st->lan_uri, BurnMail::Qr::EccLevel::Low);
+                    lbl_status->setText(QStringLiteral("LAN AES-256-GCM One-Time Pairing (120s left)"));
+                    lbl_sub->setText(QStringLiteral("Scan with phone camera -> burnmail://pair (zero secrets in QR; burns after 1 scan)"));
+                } else {
+                    std::string em = (err && err->message) ? err->message : "LAN pairing failed";
+                    bm_error_free(err);
+                    canvas->matrix = {};
+                    canvas->fallbackText = QString::fromStdString(em);
+                    lbl_status->setText(QStringLiteral("LAN Pairing Error"));
+                    lbl_sub->setText(QString::fromStdString(em));
+                }
+                canvas->update();
+            } else {
+                char* frames_c = nullptr;
+                bm_error_t* err = nullptr;
+                bm_status_t rc = bm_transfer_offline_encode(
+                    json.c_str(), json.size(),
+                    chk_pin->isChecked() ? st->pin.c_str() : nullptr,
+                    420, &frames_c, &err);
+                if (rc == BM_OK && frames_c) {
+                    std::istringstream iss(frames_c);
+                    std::string ln;
+                    while (std::getline(iss, ln)) if (!ln.empty()) st->frames.push_back(ln);
+                    bm_string_free(frames_c);
+                    bool multi = st->frames.size() > 1;
+                    btn_prev->setEnabled(multi);
+                    btn_next->setEnabled(multi);
+                    updateOfflineView();
+                } else {
+                    std::string em = (err && err->message) ? err->message : "Offline encode failed";
+                    bm_error_free(err);
+                    canvas->matrix = {};
+                    canvas->fallbackText = QString::fromStdString(em);
+                    lbl_status->setText(QStringLiteral("Offline QR Error"));
+                    lbl_sub->setText(QString::fromStdString(em));
+                    canvas->update();
+                }
+            }
+        };
+
+        auto* poll = new QTimer(&qdlg);
+        connect(poll, &QTimer::timeout, &qdlg, [st, rb_lan, canvas, lbl_status, lbl_sub]() {
+            if (!rb_lan->isChecked() || !st->lan) return;
+            uint32_t rem = 0;
+            auto s = bm_transfer_lan_status(st->lan, &rem);
+            if (s == BM_TRANSFER_LAN_WAITING) {
+                lbl_status->setText(QStringLiteral("LAN AES-256-GCM One-Time Pairing (%1s left)").arg(rem));
+            } else if (s == BM_TRANSFER_LAN_DELIVERED) {
+                canvas->matrix = {};
+                canvas->delivered = true;
+                canvas->fallbackText = QStringLiteral("Delivered & Burned!");
+                lbl_status->setText(QStringLiteral("Delivered & Burned!"));
+                lbl_sub->setText(QStringLiteral("Encrypted config received once; temporary key erased from memory."));
+                st->stop();
+                canvas->update();
+            } else if (s == BM_TRANSFER_LAN_EXPIRED) {
+                canvas->matrix = {};
+                canvas->delivered = false;
+                canvas->fallbackText = QStringLiteral("Session Expired");
+                lbl_status->setText(QStringLiteral("One-Time Pairing Expired"));
+                lbl_sub->setText(QStringLiteral("Click Regenerate for a fresh 120s encrypted pairing session."));
+                st->stop();
+                canvas->update();
+            }
+        });
+        poll->start(500);
+
+        connect(rb_lan, &QRadioButton::toggled, &qdlg, [rebuild](bool) { rebuild(); });
+        connect(chk_creds, &QCheckBox::toggled, &qdlg, [rebuild](bool) { rebuild(); });
+        connect(chk_pin, &QCheckBox::toggled, &qdlg, [rebuild](bool) { rebuild(); });
+        connect(btn_prev, &QPushButton::clicked, &qdlg, [st, updateOfflineView]() {
+            if (!st->frames.empty()) {
+                st->idx = (st->idx + st->frames.size() - 1) % st->frames.size();
+                updateOfflineView();
+            }
+        });
+        connect(btn_next, &QPushButton::clicked, &qdlg, [st, updateOfflineView]() {
+            if (!st->frames.empty()) {
+                st->idx = (st->idx + 1) % st->frames.size();
+                updateOfflineView();
+            }
+        });
+        connect(btn_regen, &QPushButton::clicked, &qdlg, [st, rb_lan, rebuild]() {
+            if (!rb_lan->isChecked()) st->pin = std::to_string(100000 + (std::rand() % 900000));
+            rebuild();
+        });
+        connect(btn_copy, &QPushButton::clicked, &qdlg, [st, rb_lan, lbl_sub]() {
+            std::string txt;
+            if (rb_lan->isChecked()) txt = st->lan_uri;
+            else {
+                for (size_t i = 0; i < st->frames.size(); ++i) {
+                    if (i > 0) txt += "\n";
+                    txt += st->frames[i];
+                }
+            }
+            if (!txt.empty()) {
+                if (auto* cb = QApplication::clipboard()) cb->setText(QString::fromStdString(txt));
+                lbl_sub->setText(QStringLiteral("Copied burnmail:// link to clipboard!"));
+            }
+        });
+        connect(btn_close, &QPushButton::clicked, &qdlg, &QDialog::accept);
+
+        rebuild();
+        qdlg.exec();
+        st->stop();
+    });
+    vl->addWidget(btn_export_qr);
 
     auto* acc_box = new QVBoxLayout();
     acc_box->setSpacing(6);

@@ -30,6 +30,8 @@ expect object PlatformServices {
     fun isBatteryOptimizationIgnored(): Boolean
     fun requestIgnoreBatteryOptimizations(): Boolean
     fun registerExternalSyncHandler(handler: (() -> Unit)?)
+    fun shareText(title: String, text: String): Boolean
+    fun openSystemQrScanner(): Boolean
 }
 
 @Composable

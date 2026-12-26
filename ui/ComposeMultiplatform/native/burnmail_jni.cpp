@@ -1294,4 +1294,122 @@ JNIEXPORT jstring JNICALL Java_top_lincube_burnmail_core_BurnMailJni_nativeLocal
     return Utf8ToJStr(env, "{\"ok\":true}");
 }
 
+JNIEXPORT jstring JNICALL Java_top_lincube_burnmail_core_BurnMailJni_nativeTransferLanStart(
+    JNIEnv* env, jclass, jstring payload_js, jint ttl_seconds
+) {
+    std::string payload = JStrToUtf8(env, payload_js);
+    bm_transfer_lan_t* handle = nullptr;
+    char* uri = nullptr;
+    bm_error_t* err = nullptr;
+    bm_status_t st = bm_transfer_lan_start(
+        payload.c_str(), payload.size(),
+        static_cast<uint32_t>(ttl_seconds > 0 ? ttl_seconds : 120),
+        &handle, &uri, &err);
+    if (st != BM_OK || !handle || !uri) {
+        std::string res = ErrorJson(st, err, "Failed to start LAN pairing");
+        bm_error_free(err);
+        if (uri) bm_string_free(uri);
+        if (handle) bm_transfer_lan_stop(handle);
+        return Utf8ToJStr(env, res);
+    }
+    JsonBuf jb;
+    jb.Raw("{\"ok\":true,");
+    jb.Key("handle");  jb.Int(reinterpret_cast<int64_t>(handle)); jb.Raw(",");
+    jb.Key("pairUri"); jb.Str(uri);
+    jb.Raw("}");
+    bm_string_free(uri);
+    return Utf8ToJStr(env, jb.s);
+}
+
+JNIEXPORT jlong JNICALL Java_top_lincube_burnmail_core_BurnMailJni_nativeTransferLanStatus(
+    JNIEnv*, jclass, jlong handle_val
+) {
+    if (handle_val == 0) return (3LL << 32);
+    auto* h = reinterpret_cast<bm_transfer_lan_t*>(handle_val);
+    uint32_t rem = 0;
+    int st = static_cast<int>(bm_transfer_lan_status(h, &rem));
+    return (static_cast<int64_t>(st) << 32) | static_cast<int64_t>(rem);
+}
+
+JNIEXPORT void JNICALL Java_top_lincube_burnmail_core_BurnMailJni_nativeTransferLanStop(
+    JNIEnv*, jclass, jlong handle_val
+) {
+    if (handle_val != 0) {
+        bm_transfer_lan_stop(reinterpret_cast<bm_transfer_lan_t*>(handle_val));
+    }
+}
+
+JNIEXPORT jstring JNICALL Java_top_lincube_burnmail_core_BurnMailJni_nativeTransferLanFetch(
+    JNIEnv* env, jclass, jstring uri_js, jint timeout_ms
+) {
+    std::string uri = JStrToUtf8(env, uri_js);
+    char* json = nullptr;
+    bm_error_t* err = nullptr;
+    bm_status_t st = bm_transfer_lan_fetch(
+        uri.c_str(), static_cast<uint32_t>(timeout_ms > 0 ? timeout_ms : 5000), &json, &err);
+    if (st != BM_OK || !json) {
+        std::string res = ErrorJson(st, err, "LAN pairing fetch failed");
+        bm_error_free(err);
+        if (json) bm_string_free(json);
+        return Utf8ToJStr(env, res);
+    }
+    JsonBuf jb;
+    jb.Raw("{\"ok\":true,");
+    jb.Key("payload"); jb.Str(json);
+    jb.Raw("}");
+    bm_string_free(json);
+    return Utf8ToJStr(env, jb.s);
+}
+
+JNIEXPORT jstring JNICALL Java_top_lincube_burnmail_core_BurnMailJni_nativeTransferOfflineEncode(
+    JNIEnv* env, jclass, jstring payload_js, jstring pin_js, jint max_chunk_chars
+) {
+    std::string payload = JStrToUtf8(env, payload_js);
+    std::string pin = JStrToUtf8(env, pin_js);
+    char* frames = nullptr;
+    bm_error_t* err = nullptr;
+    bm_status_t st = bm_transfer_offline_encode(
+        payload.c_str(), payload.size(),
+        pin.empty() ? nullptr : pin.c_str(),
+        static_cast<uint32_t>(max_chunk_chars > 0 ? max_chunk_chars : 440),
+        &frames, &err);
+    if (st != BM_OK || !frames) {
+        std::string res = ErrorJson(st, err, "Offline QR encoding failed");
+        bm_error_free(err);
+        if (frames) bm_string_free(frames);
+        return Utf8ToJStr(env, res);
+    }
+    JsonBuf jb;
+    jb.Raw("{\"ok\":true,");
+    jb.Key("payload"); jb.Str(frames);
+    jb.Raw("}");
+    bm_string_free(frames);
+    return Utf8ToJStr(env, jb.s);
+}
+
+JNIEXPORT jstring JNICALL Java_top_lincube_burnmail_core_BurnMailJni_nativeTransferOfflineDecode(
+    JNIEnv* env, jclass, jstring frames_js, jstring pin_js
+) {
+    std::string frames = JStrToUtf8(env, frames_js);
+    std::string pin = JStrToUtf8(env, pin_js);
+    char* json = nullptr;
+    bm_error_t* err = nullptr;
+    bm_status_t st = bm_transfer_offline_decode(
+        frames.c_str(),
+        pin.empty() ? nullptr : pin.c_str(),
+        &json, &err);
+    if (st != BM_OK || !json) {
+        std::string res = ErrorJson(st, err, "Offline QR decoding failed");
+        bm_error_free(err);
+        if (json) bm_string_free(json);
+        return Utf8ToJStr(env, res);
+    }
+    JsonBuf jb;
+    jb.Raw("{\"ok\":true,");
+    jb.Key("payload"); jb.Str(json);
+    jb.Raw("}");
+    bm_string_free(json);
+    return Utf8ToJStr(env, jb.s);
+}
+
 } // extern "C"

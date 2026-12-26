@@ -280,6 +280,7 @@ private:
     winrt::Windows::UI::Xaml::Controls::Button      btn_ui_switch_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::ComboBox    cb_auto_refresh_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::Button      btn_acc_ms_oauth_{ nullptr };
+    winrt::Windows::UI::Xaml::Controls::Button      btn_export_qr_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::Button      btn_acc_add_toggle_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::StackPanel  acc_list_panel_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::StackPanel  acc_add_form_{ nullptr };

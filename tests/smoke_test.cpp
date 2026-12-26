@@ -1,4 +1,6 @@
 #include "burnmail/burnmail.h"
+#include "../ui/Common/BurnMailUriHelper.h"
+#include "../ui/Common/QrCodeHelper.h"
 #include "../ui/Common/AttachmentHelper.h"
 
 #include <atomic>
@@ -982,6 +984,143 @@ int main(int argc, char **argv)
 		}
 
 		std::filesystem::remove(temp_db, ec);
+	}
+
+	// 15. burnmail:// custom URL protocol config export/import + compose deep-link test
+	{
+		BurnMail::Uri::ConfigPayload cfg{};
+		cfg.settings.present              = true;
+		cfg.settings.theme_mode           = "Dark";
+		cfg.settings.design_style         = "M2Classic";
+		cfg.settings.accent_index         = 2;
+		cfg.settings.use_dynamic_color    = false;
+		cfg.settings.auto_refresh_minutes = 5;
+		cfg.settings.keep_alive_enabled   = true;
+
+		BurnMail::Uri::ExportedAccount acc{};
+		acc.account_id   = "alice@lincube.top";
+		acc.email        = "alice@lincube.top";
+		acc.display_name = "Alice";
+		acc.password     = "super-secret-pass";
+		acc.imap_host    = "imap.lincube.top";
+		acc.imap_port    = 993;
+		acc.smtp_host    = "smtp.lincube.top";
+		acc.smtp_port    = 465;
+		acc.direct_proxy = true;
+		cfg.accounts.push_back(acc);
+
+		// Safe export must strip credentials
+		std::string safe_uri = BurnMail::Uri::EncodeImportUri(cfg, false);
+		CHECK(safe_uri.rfind("burnmail://import?v=1&d=", 0) == 0);
+		auto parsed_safe = BurnMail::Uri::ParseBurnMailUri(safe_uri);
+		CHECK(parsed_safe.kind == BurnMail::Uri::ActionKind::ImportConfig);
+		CHECK(!parsed_safe.import_payload.includes_credentials);
+		CHECK(parsed_safe.import_payload.accounts.size() == 1);
+		CHECK(parsed_safe.import_payload.accounts[0].email == "alice@lincube.top");
+		CHECK(parsed_safe.import_payload.accounts[0].password.empty());
+		CHECK(parsed_safe.import_payload.settings.present);
+		CHECK(parsed_safe.import_payload.settings.auto_refresh_minutes == 5);
+		CHECK(parsed_safe.import_payload.settings.design_style == "M2Classic");
+
+		// Full export preserves credentials & server settings
+		std::string full_uri = BurnMail::Uri::EncodeImportUri(cfg, true);
+		auto parsed_full = BurnMail::Uri::ParseBurnMailUri(full_uri);
+		CHECK(parsed_full.kind == BurnMail::Uri::ActionKind::ImportConfig);
+		CHECK(parsed_full.import_payload.includes_credentials);
+		CHECK(parsed_full.import_payload.accounts.size() == 1);
+		CHECK(parsed_full.import_payload.accounts[0].password == "super-secret-pass");
+		CHECK(parsed_full.import_payload.accounts[0].direct_proxy);
+
+		// Compose deep-link decoding
+		auto parsed_compose = BurnMail::Uri::ParseBurnMailUri(
+			"burnmail://compose?to=bob%40example.com&subject=Hello%20BurnMail&body=Line1%0ALine2");
+		CHECK(parsed_compose.kind == BurnMail::Uri::ActionKind::Compose);
+		CHECK(parsed_compose.compose_to == "bob@example.com");
+		CHECK(parsed_compose.compose_subject == "Hello BurnMail");
+		CHECK(parsed_compose.compose_body == "Line1\nLine2");
+
+		// 16. LAN one-time AES-256-GCM pairing + offline PIN-encrypted multi-part QR + C++ QR matrix
+		{
+			// Build a huge realistic payload (3 Outlook accounts with 1KB refresh tokens each => >3KB total)
+			std::string big_token(1050, 'R');
+			std::string huge_json = "{\"v\":1,\"c\":true,\"a\":["
+				"{\"id\":\"o1@outlook.com\",\"em\":\"o1@outlook.com\",\"ak\":1,\"rt\":\"" + big_token + "\"},"
+				"{\"id\":\"o2@outlook.com\",\"em\":\"o2@outlook.com\",\"ak\":1,\"rt\":\"" + big_token + "\"},"
+				"{\"id\":\"o3@outlook.com\",\"em\":\"o3@outlook.com\",\"ak\":1,\"rt\":\"" + big_token + "\"}"
+				"]}";
+			CHECK(huge_json.size() > 3200);
+
+			// 16a. LAN one-time AES-256-GCM pairing server + fetch + burn-after-read
+			bm_transfer_lan_t *lan = nullptr;
+			char              *pair_uri = nullptr;
+			bm_error_t        *err = nullptr;
+			CHECK(bm_transfer_lan_start(huge_json.c_str(), huge_json.size(), 60, &lan, &pair_uri, &err) == BM_OK);
+			CHECK(lan != nullptr && pair_uri != nullptr);
+			std::string uri_str(pair_uri);
+			bm_string_free(pair_uri);
+			// Pairing QR URI must stay super compact (< 180 chars => QR V5-V7!) even for >3KB payloads
+			CHECK(uri_str.rfind("burnmail://pair?v=2&", 0) == 0);
+			CHECK(uri_str.size() < 200);
+
+			auto qr_lan = BurnMail::Qr::Encode(uri_str, BurnMail::Qr::EccLevel::Low);
+			CHECK(qr_lan.Valid() && qr_lan.version <= 9);
+			CHECK(qr_lan.Get(0, 0) && qr_lan.Get(3, 3) && !qr_lan.Get(1, 1) && qr_lan.Get(8, qr_lan.size - 8));
+
+			// Fetch over loopback/LAN and verify lossless decryption
+			char *fetched = nullptr;
+			CHECK(bm_transfer_lan_fetch(uri_str.c_str(), 4000, &fetched, &err) == BM_OK);
+			CHECK(fetched != nullptr && huge_json == fetched);
+			bm_string_free(fetched);
+			CHECK(bm_transfer_lan_status(lan, nullptr) == BM_TRANSFER_LAN_DELIVERED);
+
+			// Second fetch MUST fail because the one-time session is burned
+			char *second = nullptr;
+			CHECK(bm_transfer_lan_fetch(uri_str.c_str(), 1500, &second, &err) != BM_OK);
+			CHECK(second == nullptr);
+			bm_error_free(err);
+			err = nullptr;
+			bm_transfer_lan_stop(lan);
+
+			// 16b. Offline PBKDF2+AES-256-GCM PIN-encrypted multi-part QR (chunked + out-of-order reassembly)
+			char *frames_cstr = nullptr;
+			CHECK(bm_transfer_offline_encode(huge_json.c_str(), huge_json.size(), "482910", 420, &frames_cstr, &err) == BM_OK);
+			CHECK(frames_cstr != nullptr);
+			std::vector<std::string> frames;
+			{
+				std::istringstream iss(frames_cstr);
+				std::string ln;
+				while (std::getline(iss, ln)) {
+					if (!ln.empty()) frames.push_back(ln);
+				}
+			}
+			bm_string_free(frames_cstr);
+			CHECK(frames.size() >= 8); // >3200 bytes split into crisp scannable chunks
+			for (const auto &f : frames) {
+				auto qf = BurnMail::Qr::Encode(f, BurnMail::Qr::EccLevel::Low);
+				CHECK(qf.Valid() && qf.version <= 17);
+			}
+
+			// Reverse frame order to prove order-independent reassembly
+			std::reverse(frames.begin(), frames.end());
+			std::string reversed_joined;
+			for (size_t i = 0; i < frames.size(); ++i) {
+				if (i > 0) reversed_joined += "\n";
+				reversed_joined += frames[i];
+			}
+
+			// Wrong PIN must be rejected by AES-GCM tag
+			char *wrong_out = nullptr;
+			CHECK(bm_transfer_offline_decode(reversed_joined.c_str(), "000000", &wrong_out, &err) == BM_ERR_AUTH_FAILED);
+			CHECK(wrong_out == nullptr);
+			bm_error_free(err);
+			err = nullptr;
+
+			// Correct PIN restores every single byte losslessly
+			char *restored = nullptr;
+			CHECK(bm_transfer_offline_decode(reversed_joined.c_str(), "482910", &restored, &err) == BM_OK);
+			CHECK(restored != nullptr && huge_json == restored);
+			bm_string_free(restored);
+		}
 	}
 
 	bm_global_cleanup();

@@ -6,6 +6,23 @@ object WatchEvents {
     const val DISCONNECTED = 2
 }
 
+object LanTransferStates {
+    const val WAITING = 0
+    const val DELIVERED = 1
+    const val EXPIRED = 2
+    const val STOPPED = 3
+}
+
+data class LanPairingSession(
+    val handle: Long,
+    val pairUri: String
+)
+
+data class LanPairingStatus(
+    val state: Int,
+    val remainingSeconds: Int
+)
+
 interface BurnMailBridge {
     var onTokenRefreshed: ((accountId: String, accessToken: String, refreshToken: String, expiresAtMs: Long) -> Unit)?
     var onWatchEvent: ((accountId: String, folderId: String, eventKind: Int) -> Unit)?
@@ -67,4 +84,11 @@ interface BurnMailBridge {
     fun localDraftList(accountId: String = ""): Result<List<LocalDraftSummary>>
     fun localDraftGet(draftId: String): Result<LocalDraftDetail>
     fun localDraftDelete(draftId: String): Result<Unit>
+
+    fun transferLanStart(payloadJson: String, ttlSeconds: Int = 120): Result<LanPairingSession>
+    fun transferLanStatus(handle: Long): LanPairingStatus
+    fun transferLanStop(handle: Long)
+    fun transferLanFetch(pairUri: String, timeoutMs: Int = 5000): Result<String>
+    fun transferOfflineEncode(payloadJson: String, pin: String = "", maxChunkChars: Int = 440): Result<List<String>>
+    fun transferOfflineDecode(frames: List<String>, pin: String = ""): Result<String>
 }

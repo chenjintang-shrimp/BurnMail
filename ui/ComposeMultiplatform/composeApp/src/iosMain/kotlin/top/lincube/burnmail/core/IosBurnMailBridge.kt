@@ -676,4 +676,73 @@ class IosBurnMailBridge : BurnMailBridge {
         bm_error_free(outErr.value)
         if (st == BM_OK) Result.success(Unit) else Result.failure(RuntimeException(em))
     }
+
+    override fun transferLanStart(payloadJson: String, ttlSeconds: Int): Result<LanPairingSession> = memScoped {
+        val outH = alloc<CPointerVar<bm_transfer_lan_t>>()
+        val outUri = alloc<CPointerVar<ByteVar>>()
+        val outErr = alloc<CPointerVar<bm_error_t>>()
+        val bytes = payloadJson.encodeToByteArray()
+        val st = bm_transfer_lan_start(payloadJson, bytes.size.convert(), ttlSeconds.toUInt(), outH.ptr, outUri.ptr, outErr.ptr)
+        val em = outErr.value?.pointed?.message?.toKString() ?: "Failed to start LAN pairing"
+        bm_error_free(outErr.value)
+        val uri = outUri.value?.toKString().orEmpty()
+        if (outUri.value != null) bm_string_free(outUri.value)
+        val h = outH.value
+        if (st != BM_OK || h == null || uri.isEmpty()) {
+            if (h != null) bm_transfer_lan_stop(h)
+            return Result.failure(RuntimeException(em))
+        }
+        Result.success(LanPairingSession(h.rawValue.toLong(), uri))
+    }
+
+    override fun transferLanStatus(handle: Long): LanPairingStatus = memScoped {
+        if (handle == 0L) return LanPairingStatus(LanTransferStates.STOPPED, 0)
+        val h = interpretCPointer<bm_transfer_lan_t>(nativeNullPtr + handle)
+        val rem = alloc<UIntVar>()
+        val st = bm_transfer_lan_status(h, rem.ptr)
+        LanPairingStatus(st.toInt(), rem.value.toInt())
+    }
+
+    override fun transferLanStop(handle: Long) {
+        if (handle == 0L) return
+        val h = interpretCPointer<bm_transfer_lan_t>(nativeNullPtr + handle)
+        bm_transfer_lan_stop(h)
+    }
+
+    override fun transferLanFetch(pairUri: String, timeoutMs: Int): Result<String> = memScoped {
+        val outJson = alloc<CPointerVar<ByteVar>>()
+        val outErr = alloc<CPointerVar<bm_error_t>>()
+        val st = bm_transfer_lan_fetch(pairUri, timeoutMs.toUInt(), outJson.ptr, outErr.ptr)
+        val em = outErr.value?.pointed?.message?.toKString() ?: "LAN pairing fetch failed"
+        bm_error_free(outErr.value)
+        val s = outJson.value?.toKString().orEmpty()
+        if (outJson.value != null) bm_string_free(outJson.value)
+        if (st == BM_OK && s.isNotEmpty()) Result.success(s) else Result.failure(RuntimeException(em))
+    }
+
+    override fun transferOfflineEncode(payloadJson: String, pin: String, maxChunkChars: Int): Result<List<String>> = memScoped {
+        val outFrames = alloc<CPointerVar<ByteVar>>()
+        val outErr = alloc<CPointerVar<bm_error_t>>()
+        val bytes = payloadJson.encodeToByteArray()
+        val st = bm_transfer_offline_encode(
+            payloadJson, bytes.size.convert(), pin.ifEmpty { null }, maxChunkChars.toUInt(), outFrames.ptr, outErr.ptr
+        )
+        val em = outErr.value?.pointed?.message?.toKString() ?: "Offline encode failed"
+        bm_error_free(outErr.value)
+        val raw = outFrames.value?.toKString().orEmpty()
+        if (outFrames.value != null) bm_string_free(outFrames.value)
+        if (st == BM_OK) Result.success(raw.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList())
+        else Result.failure(RuntimeException(em))
+    }
+
+    override fun transferOfflineDecode(frames: List<String>, pin: String): Result<String> = memScoped {
+        val outJson = alloc<CPointerVar<ByteVar>>()
+        val outErr = alloc<CPointerVar<bm_error_t>>()
+        val st = bm_transfer_offline_decode(frames.joinToString("\n"), pin.ifEmpty { null }, outJson.ptr, outErr.ptr)
+        val em = outErr.value?.pointed?.message?.toKString() ?: "Offline decode failed"
+        bm_error_free(outErr.value)
+        val s = outJson.value?.toKString().orEmpty()
+        if (outJson.value != null) bm_string_free(outJson.value)
+        if (st == BM_OK && s.isNotEmpty()) Result.success(s) else Result.failure(RuntimeException(em))
+    }
 }

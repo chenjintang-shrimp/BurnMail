@@ -231,6 +231,40 @@ actual object PlatformServices {
     actual fun registerExternalSyncHandler(handler: (() -> Unit)?) {
         AndroidPlatformHost.onSyncNowRequested = handler
     }
+
+    actual fun shareText(title: String, text: String): Boolean {
+        val ctx = AndroidPlatformHost.appContext
+        return runCatching {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, title)
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            val chooser = Intent.createChooser(send, title).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(chooser)
+            true
+        }.getOrDefault(false)
+    }
+
+    actual fun openSystemQrScanner(): Boolean {
+        val ctx = AndroidPlatformHost.appContext
+        val candidates = listOf(
+            Intent("com.google.zxing.client.android.SCAN"),
+            Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA),
+            Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE)
+        )
+        for (intent in candidates) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (intent.resolveActivity(ctx.packageManager) != null) {
+                if (runCatching { ctx.startActivity(intent); true }.getOrDefault(false)) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
 }
 
 @Composable
