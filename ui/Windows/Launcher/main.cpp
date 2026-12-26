@@ -3,7 +3,6 @@
 #include <cstdio>
 #include <cwchar>
 #include <string>
-#include <vector>
 
 using namespace BurnMail::Windows;
 
@@ -38,11 +37,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         SavePreferredEra(requested_era);
     }
 
-    // Wait smoothly for the previous UI process to close & release SQLite locks before spawning the new era
+    // Wait smoothly for the previous UI process to genuinely exit & release SQLite locks
     if (wait_pid != 0 && wait_pid != GetCurrentProcessId()) {
         HANDLE hp = OpenProcess(SYNCHRONIZE, FALSE, wait_pid);
         if (hp) {
-            WaitForSingleObject(hp, 4000);
+            WaitForSingleObject(hp, 5000);
             CloseHandle(hp);
         }
     }
@@ -50,9 +49,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     UiEra concrete = (requested_era == UiEra::Auto) ? DetectOsDefaultEra() : requested_era;
     std::wstring exe_path = ResolveEraExecutable(concrete);
 
-    // Fallback order if preferred UI executable hasn't been built yet
+    // Graceful fallback order (handles both Win10+ full pack and Win7-8.1 Aero/Metro pack)
     if (exe_path.empty()) {
-        const UiEra fallbacks[4] = { UiEra::Fluent2, UiEra::Fluent1, UiEra::Metro, UiEra::Aero };
+        const UiEra fallbacks[] = {
+            UiEra::Fluent2, UiEra::Fluent1, UiEra::Qt, UiEra::Cmp, UiEra::Metro, UiEra::Aero
+        };
         for (UiEra fb : fallbacks) {
             if (fb == concrete) continue;
             exe_path = ResolveEraExecutable(fb);
@@ -77,12 +78,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (exe_path.empty()) {
         MessageBoxW(
             nullptr,
-            L"Could not find any BurnMail Windows UI executable.\n\n"
-            L"Build one with xmake first:\n"
-            L"  xmake build ui_windows_fluent2\n"
-            L"  xmake build ui_windows_fluent1\n"
-            L"  xmake build ui_windows_metro\n"
-            L"  xmake build ui_windows_aero",
+            L"Could not find any BurnMail UI executable.\n\n"
+            L"Supported --ui values:\n"
+            L"  auto | aero | metro | fluent1 | fluent2 | qt | cmp\n\n"
+            L"Build one with xmake first (or keep BurnMail.exe inside the release bundle).",
             L"BurnMail Launcher",
             MB_OK | MB_ICONERROR
         );

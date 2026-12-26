@@ -893,15 +893,17 @@ void MainWindow::OnAccountSetupClick(IInspectable const&, RoutedEventArgs const&
     switchBtn.Click([this, eraCombo, dlg](auto const&, auto const&) {
         int idx = std::clamp(eraCombo.SelectedIndex(), 0, BurnMail::Windows::kUiEraCount - 1);
         auto era = static_cast<BurnMail::Windows::UiEra>(idx);
-        auto concrete = (era == BurnMail::Windows::UiEra::Auto) ? BurnMail::Windows::DetectOsDefaultEra() : era;
-        if (!BurnMail::Windows::SwitchUiAndRestart(era, BurnMail::Windows::UiEra::Fluent2, nullptr)) {
-            ShowToast(L"UI Not Built", L"Build the target UI with xmake first.", InfoBarSeverity::Warning);
-        } else if (concrete == BurnMail::Windows::UiEra::Fluent2) {
+        bool should_exit = false;
+        if (!BurnMail::Windows::SwitchUiAndRestart(era, BurnMail::Windows::UiEra::Fluent2, &should_exit)) {
+            ShowToast(L"UI Not Available", L"That UI binary is not bundled in this package.", InfoBarSeverity::Warning);
+        } else if (should_exit) {
+            dlg.Hide();
+            really_quit_ = true;
+            tray_.Shutdown();
+            this->Close();
+        } else {
             ShowToast(L"Preference Saved", BurnMail::Windows::UiEraDisplayName(era), InfoBarSeverity::Success);
             dlg.Hide();
-        } else {
-            dlg.Hide();
-            this->Close();
         }
     });
 

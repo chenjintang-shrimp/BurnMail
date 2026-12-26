@@ -15,6 +15,7 @@ if is_plat("windows") then
             "advapi32",
             "shell32",
             "ole32",
+            "uuid",
             "dwmapi",
             "d2d1",
             "dwrite",
@@ -22,13 +23,17 @@ if is_plat("windows") then
             "uxtheme"
         )
 
-        local manifest = path.join(os.projectdir(), "res/windows/burnmail.manifest")
-        add_ldflags(
-            "/SUBSYSTEM:WINDOWS,6.01",
-            "/ENTRY:wWinMainCRTStartup",
-            "/MANIFEST:EMBED",
-            "/MANIFESTINPUT:" .. manifest,
-            {force = true}
-        )
+        if has_config("win_msvcrt") then
+            add_ldflags("-mwindows", "-municode", {force = true})
+        else
+            local manifest = path.join(os.projectdir(), "res/windows/burnmail.manifest")
+            add_ldflags(
+                "/SUBSYSTEM:WINDOWS,6.01",
+                "/ENTRY:wWinMainCRTStartup",
+                "/MANIFEST:EMBED",
+                "/MANIFESTINPUT:" .. manifest,
+                {force = true}
+            )
+        end
     target_end()
 end

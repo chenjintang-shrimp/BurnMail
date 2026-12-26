@@ -137,9 +137,15 @@ compose.desktop {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "BurnMail"
             packageVersion = "1.0.0"
+            modules("java.instrument", "java.logging", "java.naming", "jdk.unsupported")
+            windows {
+                val ico = project.file("../../../res/windows/icons/burnmail-md3e.ico")
+                if (ico.isFile) iconFile.set(ico)
+            }
         }
-        jvmArgs(
-            "-Dburnmail.native.dir=${project.file("native-libs").absolutePath}"
-        )
+        // Only inject local absolute dev path for `gradle run`, never hardcode into distributable app-images.
+        if (project.gradle.startParameter.taskNames.any { it.endsWith(":run") || it == "run" }) {
+            jvmArgs("-Dburnmail.native.dir=${project.file("native-libs").absolutePath}")
+        }
     }
 }

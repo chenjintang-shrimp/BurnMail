@@ -1344,10 +1344,14 @@ void Fluent1App::WireEvents() {
     btn_ui_switch_.Click([this](auto const&, auto const&) {
         int idx = std::clamp(cb_ui_era_.SelectedIndex(), 0, BurnMail::Windows::kUiEraCount - 1);
         auto era = static_cast<BurnMail::Windows::UiEra>(idx);
-        auto concrete = (era == BurnMail::Windows::UiEra::Auto) ? BurnMail::Windows::DetectOsDefaultEra() : era;
-        if (!BurnMail::Windows::SwitchUiAndRestart(era, BurnMail::Windows::UiEra::Fluent1, hwnd_)) {
-            ShowToast(L"UI Not Built", L"Build the target UI with xmake first.");
-        } else if (concrete == BurnMail::Windows::UiEra::Fluent1) {
+        bool should_exit = false;
+        if (!BurnMail::Windows::SwitchUiAndRestart(era, BurnMail::Windows::UiEra::Fluent1, &should_exit)) {
+            ShowToast(L"UI Not Available", L"That UI binary is not bundled in this package.");
+        } else if (should_exit) {
+            really_quit_ = true;
+            tray_.Shutdown();
+            DestroyWindow(hwnd_);
+        } else {
             ShowToast(L"Preference Saved", BurnMail::Windows::UiEraDisplayName(era));
         }
     });

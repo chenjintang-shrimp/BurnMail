@@ -319,6 +319,24 @@ actual object PlatformServices {
             else -> if (arch.contains("aarch64") || arch.contains("arm")) "linux-arm64" else "linux-x86_64"
         }
         val searchDirs = buildList {
+            System.getProperty("compose.application.resources.dir")?.let {
+                add(File(it))
+                add(File(it, platTag))
+            }
+            System.getProperty("jpackage.app-path")?.let { appPath ->
+                val appDir = File(appPath).parentFile
+                if (appDir != null) {
+                    add(appDir)
+                    add(File(appDir, "app"))
+                    add(File(appDir, "app/resources"))
+                    add(File(appDir, "native-libs/$platTag"))
+                    appDir.parentFile?.let { parent ->
+                        add(parent)
+                        add(File(parent, "lib"))
+                        add(File(parent, "lib/app"))
+                    }
+                }
+            }
             System.getProperty("burnmail.native.dir")?.let {
                 add(File(it, platTag))
                 add(File(it))

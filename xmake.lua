@@ -8,22 +8,77 @@ set_warnings("all")
 add_rules("mode.debug", "mode.release")
 add_rules("plugin.compile_commands.autoupdate", {outputdir = ".vscode"})
 
+option("win_msvcrt")
+    set_default(false)
+    set_showmenu(true)
+    set_description("Build Windows 7-8.1 targets (core, launcher, aero, metro) against msvcrt.dll via MinGW-w64 (no UCRT)")
+option_end()
+
+option("linux_glibc_ver")
+    set_default("")
+    set_showmenu(true)
+    set_description("Target a lower glibc symbol version on Linux via zig cc/c++ (e.g. 2.28 or 2.17)")
+option_end()
+
+local function find_mingw_msvcrt_dir()
+    if os.isfile("D:/msys64/mingw64/bin/g++.exe") then
+        return "D:/msys64/mingw64"
+    end
+    local qt_mingws = os.dirs("D:/Qt/Tools/mingw*_64")
+    table.sort(qt_mingws)
+    if #qt_mingws > 0 and os.isfile(path.join(qt_mingws[#qt_mingws], "bin/g++.exe")) then
+        return qt_mingws[#qt_mingws]
+    end
+    return nil
+end
+
+if is_plat("windows") and has_config("win_msvcrt") then
+    local mdir = find_mingw_msvcrt_dir()
+    if mdir then
+        toolchain("mingw_msvcrt")
+            set_kind("standalone")
+            set_sdkdir(mdir)
+            set_bindir(path.join(mdir, "bin"))
+            set_toolset("cc",  "gcc")
+            set_toolset("cxx", "g++")
+            set_toolset("ld",  "g++")
+            set_toolset("sh",  "g++")
+            set_toolset("ar",  "ar")
+        toolchain_end()
+    end
+end
+
 -- Toolchain & platform baseline
 if is_plat("windows") then
-    set_toolchains("clang-cl", {vs_toolset = "14.44"})
-    set_config("vs_toolset", "14.44")
-    add_defines(
-        "WIN32_LEAN_AND_MEAN",
-        "NOMINMAX",
-        "_CRT_SECURE_NO_WARNINGS",
-        "_WIN32_WINNT=0x0601",
-        "WINVER=0x0601",
-        "NTDDI_VERSION=0x06010000"
-    )
-    add_cxflags("/utf-8", {tools = {"cl", "clang_cl"}})
+    if has_config("win_msvcrt") then
+        set_toolchains("mingw_msvcrt")
+        add_defines(
+            "WIN32_LEAN_AND_MEAN",
+            "NOMINMAX",
+            "_CRT_SECURE_NO_WARNINGS",
+            "_WIN32_WINNT=0x0601",
+            "WINVER=0x0601",
+            "NTDDI_VERSION=0x06010000"
+        )
+    else
+        set_toolchains("clang-cl", {vs_toolset = "14.44"})
+        set_config("vs_toolset", "14.44")
+        add_defines(
+            "WIN32_LEAN_AND_MEAN",
+            "NOMINMAX",
+            "_CRT_SECURE_NO_WARNINGS",
+            "_WIN32_WINNT=0x0601",
+            "WINVER=0x0601",
+            "NTDDI_VERSION=0x06010000"
+        )
+        add_cxflags("/utf-8", {tools = {"cl", "clang_cl"}})
+    end
 elseif is_plat("linux") then
+    local glibc_ver = get_config("linux_glibc_ver")
     if has_config("linux_musl") then
         set_toolchains("zig_musl")
+    elseif glibc_ver and #glibc_ver > 0 then
+        set_toolchains("zig_glibc")
     else
         set_toolchains("clang")
     end
@@ -54,6 +109,22 @@ if is_plat("linux") then
         add_cxflags("-target", "x86_64-linux-musl", {force = true})
         add_ldflags("-target", "x86_64-linux-musl", {force = true})
         add_shflags("-target", "x86_64-linux-musl", {force = true})
+    toolchain_end()
+
+    toolchain("zig_glibc")
+        set_kind("standalone")
+        set_toolset("cc", "zig cc")
+        set_toolset("cxx", "zig c++")
+        set_toolset("ld", "zig c++")
+        set_toolset("sh", "zig c++")
+        set_toolset("ar", "zig ar")
+        on_load(function (tc)
+            local gv = get_config("linux_glibc_ver") or "2.28"
+            local tgt = "x86_64-linux-gnu." .. gv
+            tc:add("cxflags", "-target", tgt, {force = true})
+            tc:add("ldflags", "-target", tgt, {force = true})
+            tc:add("shflags", "-target", tgt, {force = true})
+        end)
     toolchain_end()
 end
 
@@ -102,7 +173,7 @@ package("litehtml")
 package_end()
 
 -- Core dependencies
-local use_linux_sys = is_plat("linux") and has_config("linux_system_deps") and not has_config("linux_musl")
+local use_linux_sys = is_plat("linux") and has_config("linux_system_deps") and not has_config("linux_musl") and (not get_config("linux_glibc_ver") or #get_config("linux_glibc_ver") == 0)
 if use_linux_sys then
     add_requires(
         "pkgconfig::openssl",
@@ -154,7 +225,7 @@ target("burnmail_core")
 
     if is_plat("windows") then
         add_syslinks("winhttp", "ws2_32", "crypt32")
-        if has_config("shared_core") then
+        if has_config("shared_core") and not has_config("win_msvcrt") then
             local manifest = path.join(os.projectdir(), "res/windows/burnmail.manifest")
             add_shflags(
                 "/SUBSYSTEM:WINDOWS,6.01",
@@ -213,18 +284,26 @@ end
 -- Sub-workspace native UI projects
 if is_plat("windows") then
     includes("ui/Windows/Launcher/xmake.lua")
-    includes("ui/Windows/Fluent2/xmake.lua")
-    includes("ui/Windows/Fluent1/xmake.lua")
-    includes("ui/Windows/Metro/xmake.lua")
     includes("ui/Windows/Aero/xmake.lua")
+    includes("ui/Windows/Metro/xmake.lua")
+    if not has_config("win_msvcrt") then
+        includes("ui/Windows/Fluent1/xmake.lua")
+        includes("ui/Windows/Fluent2/xmake.lua")
+    end
 end
-if is_plat("linux", "windows", "macosx") then
+if is_plat("linux", "windows", "macosx") and not has_config("win_msvcrt") then
     includes("ui/Linux/QtBreeze/xmake.lua")
 end
 if is_plat("linux") then
     includes("ui/Linux/GnomeAdwaita/xmake.lua")
 end
-includes("ui/ComposeMultiplatform/xmake.lua")
+if not has_config("win_msvcrt") then
+    includes("ui/ComposeMultiplatform/xmake.lua")
+end
+
+-- Release packaging (xpack)
+includes("@builtin/xpack")
+includes("xpack.lua")
 
 target("make_ide_happy")
     set_kind("object")
