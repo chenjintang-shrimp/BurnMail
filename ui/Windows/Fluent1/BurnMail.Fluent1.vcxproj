@@ -85,6 +85,10 @@
     <ClCompile Include="main.cpp" />
   </ItemGroup>
 
+  <ItemGroup>
+    <ResourceCompile Include="..\..\..\res\windows\icons\burnmail-fluent1.rc" />
+  </ItemGroup>
+
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 
   <Target Name="CopyBurnMailCoreDll" AfterTargets="Build">

@@ -18,6 +18,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -47,12 +48,27 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import burnmailcmp.composeapp.generated.resources.Res
+import burnmailcmp.composeapp.generated.resources.burnmail_md2
+import burnmailcmp.composeapp.generated.resources.burnmail_md3
+import burnmailcmp.composeapp.generated.resources.burnmail_md3e
 import kotlinx.coroutines.launch
+import org.jetbrains.compose.resources.DrawableResource
+import org.jetbrains.compose.resources.painterResource
 import top.lincube.burnmail.core.*
 import top.lincube.burnmail.theme.*
 
+fun eraBrandDrawable(style: MaterialDesignStyle): DrawableResource = when (style) {
+    MaterialDesignStyle.M2Classic -> Res.drawable.burnmail_md2
+    MaterialDesignStyle.M3Baseline -> Res.drawable.burnmail_md3
+    MaterialDesignStyle.M3Expressive -> Res.drawable.burnmail_md3e
+}
+
 @Composable
-fun BurnMailApp(initialStyleOverride: MaterialDesignStyle? = null) {
+fun BurnMailApp(
+    initialStyleOverride: MaterialDesignStyle? = null,
+    onDesignStyleChanged: (MaterialDesignStyle) -> Unit = {}
+) {
     val scope = rememberCoroutineScope()
     val state = remember { BurnMailState(scope) }
 
@@ -60,6 +76,10 @@ fun BurnMailApp(initialStyleOverride: MaterialDesignStyle? = null) {
         if (initialStyleOverride != null && state.settings.designStyle != initialStyleOverride) {
             state.updateSettings(state.settings.copy(designStyle = initialStyleOverride))
         }
+    }
+
+    LaunchedEffect(state.settings.designStyle) {
+        onDesignStyleChanged(state.settings.designStyle)
     }
 
     DisposableEffect(Unit) {
@@ -452,29 +472,11 @@ private fun FolderSidebar(
                 .fillMaxWidth()
                 .padding(horizontal = if (style == MaterialDesignStyle.M2Classic) 18.dp else 16.dp, vertical = 4.dp)
         ) {
-            if (style == MaterialDesignStyle.M3Expressive) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(ScallopedCookieShape(lobes = 4, depth = 0.145f, rotationDeg = 45f))
-                        .background(MaterialTheme.colorScheme.primaryContainer)
-                ) {
-                    Icon(
-                        Icons.Default.LocalFireDepartment,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            } else {
-                Icon(
-                    Icons.Default.LocalFireDepartment,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
+            Image(
+                painter = painterResource(eraBrandDrawable(style)),
+                contentDescription = "BurnMail",
+                modifier = Modifier.size(if (style == MaterialDesignStyle.M3Expressive) 36.dp else 30.dp)
+            )
             Spacer(Modifier.width(10.dp))
             Text(
                 "BurnMail",

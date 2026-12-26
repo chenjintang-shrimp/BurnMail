@@ -1,12 +1,45 @@
+#include "AdwaitaAppIcon.h"
 #include "GnomeWindow.h"
 
 #include <adwaita.h>
 
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 
 namespace {
+
+void InstallRuntimeAppIcon() {
+    namespace fs = std::filesystem;
+    const char* xdg = std::getenv("XDG_DATA_HOME");
+    fs::path data_home;
+    if (xdg && xdg[0]) {
+        data_home = xdg;
+    } else {
+        const char* home = std::getenv("HOME");
+        if (!home || !home[0]) return;
+        data_home = fs::path(home) / ".local" / "share";
+    }
+    fs::path icons_root = data_home / "icons";
+    fs::path svg_dir    = icons_root / "hicolor" / "scalable" / "apps";
+    std::error_code ec;
+    fs::create_directories(svg_dir, ec);
+    fs::path svg_path = svg_dir / "top.lincube.BurnMail.Gnome.svg";
+    {
+        std::ofstream ofs(svg_path, std::ios::binary | std::ios::trunc);
+        if (ofs) {
+            ofs << BurnMail::Gnome::kBurnMailAdwaitaIconSvg << "\n";
+        }
+    }
+    if (GdkDisplay* disp = gdk_display_get_default()) {
+        GtkIconTheme* theme = gtk_icon_theme_get_for_display(disp);
+        gtk_icon_theme_add_search_path(theme, icons_root.c_str());
+    }
+    gtk_window_set_default_icon_name("top.lincube.BurnMail.Gnome");
+}
 
 struct AppLaunchOptions {
     bool force_light = false;
@@ -18,6 +51,8 @@ struct AppLaunchOptions {
 
 void OnActivate(GtkApplication* app, gpointer user_data) {
     auto* opts = static_cast<AppLaunchOptions*>(user_data);
+
+    InstallRuntimeAppIcon();
 
     AdwStyleManager* sm = adw_style_manager_get_default();
     if (opts->force_dark) {

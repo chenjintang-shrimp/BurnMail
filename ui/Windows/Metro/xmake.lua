@@ -6,7 +6,7 @@ if is_plat("windows") then
 
         add_deps("burnmail_core")
         add_includedirs(".")
-        add_files("*.cpp")
+        add_files("*.cpp", "../../../res/windows/icons/burnmail-metro.rc")
 
         add_defines("UNICODE", "_UNICODE")
         add_syslinks(

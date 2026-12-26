@@ -107,6 +107,17 @@ target("ui_linux_qtbreeze")
             end
         end)
 
+        before_link(function (target)
+            local windres = path.join(win_mingw_sdk, "bin", "windres.exe")
+            local rc_file = path.join(os.projectdir(), "res/windows/icons/burnmail-breeze.rc")
+            if os.isfile(windres) and os.isfile(rc_file) then
+                local res_obj = path.join(target:autogendir(), "burnmail_breeze_rc.o")
+                os.mkdir(path.directory(res_obj))
+                os.vrunv(windres, {"-I", path.directory(rc_file), "-i", rc_file, "-O", "coff", "-o", res_obj})
+                table.insert(target:objectfiles(), res_obj)
+            end
+        end)
+
         on_run(function (target)
             local envs = os.getenvs()
             envs.PATH = path.join(win_mingw_sdk, "bin") .. ";" .. path.join(win_qt_mingw_dir, "bin") .. ";" .. (envs.PATH or "")

@@ -113,6 +113,16 @@ MainWindow::MainWindow()
 
     if (auto appWin = AppWindow()) {
         appWin.Resize({1280, 820});
+        HWND hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(appWin.Id().Value));
+        if (hwnd) {
+            HINSTANCE hi = GetModuleHandleW(nullptr);
+            if (auto hBig = static_cast<HICON>(LoadImageW(hi, MAKEINTRESOURCEW(101), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR))) {
+                SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(hBig));
+            }
+            if (auto hSm = static_cast<HICON>(LoadImageW(hi, MAKEINTRESOURCEW(101), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR))) {
+                SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(hSm));
+            }
+        }
     }
 
     auto resizeCursor = Microsoft::UI::Input::InputSystemCursor::Create(

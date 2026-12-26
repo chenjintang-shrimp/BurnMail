@@ -155,11 +155,14 @@ constexpr wchar_t kMainXamlPart1[] = LR"XAML(
     <StackPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0" IsHitTestVisible="False">
       <Viewbox Width="16" Height="16" Margin="0,0,8,0">
         <Canvas Width="256" Height="256">
-          <Path Data="M46,112 L128,56 L210,112 Z" Fill="#9A1E3F"/>
-          <Path Data="M36,100 L220,100 L220,224 L36,224 Z" Fill="#7A1636"/>
-          <Path Data="M128,196 C84,196 66,160 74,128 C80,104 98,92 102,66 C104,54 102,44 98,34 C124,44 140,66 140,90 C148,82 152,70 150,58 C176,80 190,112 184,144 C178,176 156,196 128,196 Z" Fill="#FF7A1F"/>
-          <Path Data="M128,196 C102,196 92,174 98,154 C102,140 114,132 116,114 C132,124 140,138 138,152 C146,148 150,140 150,132 C162,146 164,170 154,184 C148,192 138,196 128,196 Z" Fill="#FFE484"/>
-          <Path Data="M36,130 L128,182 L220,130 L220,224 L36,224 Z" Fill="#E8464B"/>
+          <Path Data="M40,112 L128,52 L216,112 Z" Fill="#C21A3E"/>
+          <Path Data="M128,52 L216,112 L128,112 Z" Fill="#24000000"/>
+          <Rectangle Canvas.Left="36" Canvas.Top="100" Width="184" Height="124" RadiusX="6" RadiusY="6" Fill="#94102E"/>
+          <Path Data="M128,196 C84,196 66,160 74,128 C80,104 98,92 102,66 C104,54 102,44 98,34 C124,44 140,66 140,90 C148,82 152,70 150,58 C176,80 190,112 184,144 C178,176 156,196 128,196 Z" Fill="#FF7A1A"/>
+          <Path Data="M128,196 C102,196 92,174 98,154 C102,140 114,132 116,114 C132,124 140,138 138,152 C146,148 150,140 150,132 C162,146 164,170 154,184 C148,192 138,196 128,196 Z" Fill="#FFD23F"/>
+          <Path Data="M36,130 L128,182 L36,224 Z" Fill="#F45A3C"/>
+          <Path Data="M220,130 L128,182 L220,224 Z" Fill="#D63A2E"/>
+          <Path Data="M36,224 L128,182 L220,224 Z" Fill="#E84833"/>
         </Canvas>
       </Viewbox>
       <TextBlock x:Name="TitleBrandTb" Text="BurnMail" FontSize="12" FontWeight="Normal" VerticalAlignment="Center"/>
@@ -652,6 +655,8 @@ bool Fluent1App::Initialize(HINSTANCE hinst, int show_cmd) {
     wc.style         = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc   = &Fluent1App::StaticWndProc;
     wc.hInstance     = hinst_;
+    wc.hIcon         = static_cast<HICON>(LoadImageW(hinst_, MAKEINTRESOURCEW(101), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR));
+    wc.hIconSm       = static_cast<HICON>(LoadImageW(hinst_, MAKEINTRESOURCEW(101), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
     wc.hCursor       = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
     wc.lpszClassName = L"BurnMailFluent1WindowClass";

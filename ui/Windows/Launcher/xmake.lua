@@ -8,7 +8,7 @@ if is_plat("windows") then
         set_basename("BurnMail")
         set_default(false)
 
-        add_files("main.cpp")
+        add_files("main.cpp", "../../../res/windows/icons/burnmail-launcher.rc")
         add_includedirs("../Common")
 
         add_defines("WIN32_LEAN_AND_MEAN", "NOMINMAX", "UNICODE", "_UNICODE")

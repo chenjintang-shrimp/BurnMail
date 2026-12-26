@@ -1,56 +1,22 @@
 package top.lincube.burnmail
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.ImageComposeScene
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.skia.EncodedImageFormat
 import top.lincube.burnmail.core.MaterialDesignStyle
 import top.lincube.burnmail.core.PlatformServices
 import top.lincube.burnmail.ui.BurnMailApp
+import top.lincube.burnmail.ui.eraBrandDrawable
 import java.io.File
-
-private object BurnMailWindowIcon : Painter() {
-    override val intrinsicSize = Size(64f, 64f)
-    override fun DrawScope.onDraw() {
-        val w = size.width
-        val h = size.height
-        drawRoundRect(
-            brush = Brush.linearGradient(listOf(Color(0xFFFF6D3B), Color(0xFFD93025))),
-            cornerRadius = CornerRadius(w * 0.24f, h * 0.24f)
-        )
-        val env = Path().apply {
-            moveTo(w * 0.18f, h * 0.30f)
-            lineTo(w * 0.50f, h * 0.55f)
-            lineTo(w * 0.82f, h * 0.30f)
-        }
-        drawRoundRect(
-            color = Color.White,
-            topLeft = Offset(w * 0.17f, h * 0.26f),
-            size = Size(w * 0.66f, h * 0.48f),
-            cornerRadius = CornerRadius(w * 0.08f, h * 0.08f),
-            style = Stroke(width = w * 0.075f)
-        )
-        drawPath(
-            path = env,
-            color = Color.White,
-            style = Stroke(width = w * 0.075f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        )
-    }
-}
 
 fun main(args: Array<String>) {
     if (args.contains("--smoke-test")) {
@@ -72,13 +38,19 @@ fun main(args: Array<String>) {
     }
     application {
         val state = rememberWindowState(width = 1280.dp, height = 820.dp)
+        var activeStyle by remember {
+            mutableStateOf(styleArg ?: PlatformServices.loadSettings().designStyle)
+        }
         Window(
             onCloseRequest = ::exitApplication,
             state = state,
             title = "BurnMail",
-            icon = BurnMailWindowIcon
+            icon = painterResource(eraBrandDrawable(activeStyle))
         ) {
-            BurnMailApp(initialStyleOverride = styleArg)
+            BurnMailApp(
+                initialStyleOverride = styleArg,
+                onDesignStyleChanged = { activeStyle = it }
+            )
         }
     }
 }

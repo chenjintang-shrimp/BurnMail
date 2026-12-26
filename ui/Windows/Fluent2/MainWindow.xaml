@@ -35,7 +35,52 @@
 
             <Grid Grid.Column="0" Padding="16,0,8,0" Background="Transparent" IsHitTestVisible="False">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="10">
-                    <FontIcon Glyph="&#xE715;" FontSize="16" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                    <Viewbox Width="18" Height="18">
+                        <Canvas Width="256" Height="256">
+                            <Path Data="M46,112 L128,56 L210,112 Z">
+                                <Path.Fill>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                        <GradientStop Color="#DE4C76" Offset="0" />
+                                        <GradientStop Color="#A3224D" Offset="1" />
+                                    </LinearGradientBrush>
+                                </Path.Fill>
+                            </Path>
+                            <Rectangle Canvas.Left="36" Canvas.Top="100" Width="184" Height="124" RadiusX="28" RadiusY="28">
+                                <Rectangle.Fill>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                        <GradientStop Color="#C8325C" Offset="0" />
+                                        <GradientStop Color="#7C1440" Offset="1" />
+                                    </LinearGradientBrush>
+                                </Rectangle.Fill>
+                            </Rectangle>
+                            <Path Data="M128,196 C84,196 66,160 74,128 C80,104 98,92 102,66 C104,54 102,44 98,34 C124,44 140,66 140,90 C148,82 152,70 150,58 C176,80 190,112 184,144 C178,176 156,196 128,196 Z">
+                                <Path.Fill>
+                                    <LinearGradientBrush StartPoint="0,1" EndPoint="0,0">
+                                        <GradientStop Color="#FF4A2A" Offset="0" />
+                                        <GradientStop Color="#FF8C2C" Offset="0.5" />
+                                        <GradientStop Color="#FFC85A" Offset="1" />
+                                    </LinearGradientBrush>
+                                </Path.Fill>
+                            </Path>
+                            <Path Data="M128,196 C102,196 92,174 98,154 C102,140 114,132 116,114 C132,124 140,138 138,152 C146,148 150,140 150,132 C162,146 164,170 154,184 C148,192 138,196 128,196 Z">
+                                <Path.Fill>
+                                    <LinearGradientBrush StartPoint="0,1" EndPoint="0,0">
+                                        <GradientStop Color="#FFDF73" Offset="0" />
+                                        <GradientStop Color="#FFF8DE" Offset="1" />
+                                    </LinearGradientBrush>
+                                </Path.Fill>
+                            </Path>
+                            <Path Data="M36,130 L128,182 L220,130 L220,196 Q220,224 192,224 L64,224 Q36,224 36,196 Z">
+                                <Path.Fill>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                        <GradientStop Color="#FF9A6A" Offset="0" />
+                                        <GradientStop Color="#F65A48" Offset="0.5" />
+                                        <GradientStop Color="#D9304F" Offset="1" />
+                                    </LinearGradientBrush>
+                                </Path.Fill>
+                            </Path>
+                        </Canvas>
+                    </Viewbox>
                     <TextBlock Text="BurnMail" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
                     <TextBlock x:Name="StatusText" Text="Ready"
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
