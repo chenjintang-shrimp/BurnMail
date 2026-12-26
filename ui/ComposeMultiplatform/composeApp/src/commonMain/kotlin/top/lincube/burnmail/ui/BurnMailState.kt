@@ -1,0 +1,659 @@
+package top.lincube.burnmail.ui
+
+import androidx.compose.runtime.*
+import kotlinx.coroutines.*
+import top.lincube.burnmail.core.*
+
+enum class MailFilter { All, Unread, Flagged }
+enum class ComposeFormat { Markdown, Typst, Plain }
+enum class CompactPane { List, Reading, Compose }
+
+data class NavSelection(
+    val isUnified: Boolean = true,
+    val accountId: String = "",
+    val folderId: String = "INBOX",
+    val label: String = "All Inboxes"
+)
+
+class BurnMailState(private val scope: CoroutineScope) {
+    val bridge: BurnMailBridge = PlatformServices.createBridge()
+
+    var settings by mutableStateOf(PlatformServices.loadSettings())
+        private set
+    var accounts by mutableStateOf(PlatformServices.loadAccounts())
+        private set
+    var foldersByAccount by mutableStateOf<Map<String, List<FolderInfo>>>(emptyMap())
+        private set
+    var activeNav by mutableStateOf(NavSelection())
+        private set
+
+    var filter by mutableStateOf(MailFilter.All)
+    var searchQuery by mutableStateOf("")
+    var messages by mutableStateOf<List<MessageSummary>>(emptyList())
+        private set
+
+    var activeMessage by mutableStateOf<MessageDetail?>(null)
+        private set
+    var activeInlineAssets by mutableStateOf<Map<String, ByteArray>>(emptyMap())
+        private set
+    var loadingMessage by mutableStateOf(false)
+        private set
+
+    var composeOpen by mutableStateOf(false)
+    var composeFromIndex by mutableStateOf(0)
+    var composeTo by mutableStateOf("")
+    var composeSubject by mutableStateOf("")
+    var composeBody by mutableStateOf("")
+    var composeFormat by mutableStateOf(ComposeFormat.Markdown)
+    var composePreview by mutableStateOf(false)
+    var composePreviewHtml by mutableStateOf("")
+    var composePreviewAssets by mutableStateOf<Map<String, ByteArray>>(emptyMap())
+    var composeAttachments by mutableStateOf<List<DraftAttachment>>(emptyList())
+    var composeInReplyTo by mutableStateOf("")
+
+    var inlineReplyOpen by mutableStateOf(false)
+    var inlineReplyBody by mutableStateOf("")
+
+    var compactPane by mutableStateOf(CompactPane.List)
+    var settingsOpen by mutableStateOf(false)
+
+    var syncing by mutableStateOf(false)
+        private set
+    var sending by mutableStateOf(false)
+        private set
+    var oauthBusy by mutableStateOf(false)
+        private set
+    var statusText by mutableStateOf("Ready")
+        private set
+    var snackbarMessage by mutableStateOf<String?>(null)
+
+    private var autoRefreshJob: Job? = null
+    private var idleSyncDebounceJob: Job? = null
+    private val activeWatches = HashMap<String, Long>()
+    private var clientOpen = false
+    private var currentDirectProxy = false
+
+    val filteredMessages: List<MessageSummary>
+        get() {
+            val q = searchQuery.trim().lowercase()
+            return messages.filter { m ->
+                val unread = (m.flags and MailFlags.SEEN) == 0
+                val flagged = (m.flags and MailFlags.FLAGGED) != 0
+                val passFilter = when (filter) {
+                    MailFilter.All -> true
+                    MailFilter.Unread -> unread
+                    MailFilter.Flagged -> flagged
+                }
+                val passSearch = q.isEmpty() ||
+                    m.subject.lowercase().contains(q) ||
+                    m.fromName.lowercase().contains(q) ||
+                    m.fromEmail.lowercase().contains(q) ||
+                    m.snippet.lowercase().contains(q)
+                passFilter && passSearch
+            }
+        }
+
+    fun start() {
+        bridge.onTokenRefreshed = { accId, at, rt, exp ->
+            scope.launch(Dispatchers.Main) {
+                val updated = accounts.map { a ->
+                    if (a.accountId == accId) {
+                        a.copy(
+                            accessToken = at.ifEmpty { a.accessToken },
+                            refreshToken = rt.ifEmpty { a.refreshToken },
+                            tokenExpiresAtMs = if (exp > 0) exp else a.tokenExpiresAtMs
+                        )
+                    } else a
+                }
+                accounts = updated
+                PlatformServices.saveAccounts(updated)
+            }
+        }
+
+        bridge.onWatchEvent = { accountId, folderId, eventKind ->
+            scope.launch(Dispatchers.Main) {
+                when (eventKind) {
+                    WatchEvents.NEW_MAIL, WatchEvents.FLAGS_CHANGED -> {
+                        statusText = if (eventKind == WatchEvents.NEW_MAIL) "New mail · Syncing..." else "Updating flags..."
+                        idleSyncDebounceJob?.cancel()
+                        idleSyncDebounceJob = scope.launch {
+                            delay(250)
+                            if (!clientOpen) return@launch
+                            withContext(PlatformServices.ioDispatcher) {
+                                bridge.syncFolder(accountId, folderId, 50)
+                            }
+                            refreshMessageList()
+                            statusText = "Live · IMAP IDLE"
+                            if (eventKind == WatchEvents.NEW_MAIL) {
+                                snackbarMessage = "New mail received ($accountId)"
+                            }
+                        }
+                    }
+                    WatchEvents.DISCONNECTED -> {
+                        if (accounts.isNotEmpty()) {
+                            statusText = "Reconnecting IDLE..."
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!bridge.isNativeAvailable()) {
+            statusText = "Native core library missing"
+            snackbarMessage = "burnmail_core native library was not found on ${PlatformServices.platformName}."
+            return
+        }
+
+        val direct = accounts.firstOrNull()?.directProxy ?: false
+        ensureClientOpen(direct)
+        accounts.forEach { bridge.accountUpsert(it) }
+        restartAutoRefreshLoop()
+
+        if (accounts.isNotEmpty()) {
+            statusText = "Live · IMAP IDLE"
+            refreshFoldersForAll(refreshRemote = false)
+            refreshFoldersForAll(refreshRemote = true)
+            refreshMessageList()
+            if (messages.isEmpty()) syncCurrentView()
+            restartIdleWatches()
+        } else {
+            statusText = "No account connected"
+        }
+    }
+
+    fun dispose() {
+        autoRefreshJob?.cancel()
+        idleSyncDebounceJob?.cancel()
+        stopIdleWatches()
+        bridge.closeClient()
+    }
+
+    private fun stopIdleWatches() {
+        val handles = activeWatches.values.toList()
+        activeWatches.clear()
+        for (h in handles) {
+            bridge.watchFolderStop(h)
+        }
+    }
+
+    private fun restartIdleWatches() {
+        stopIdleWatches()
+        if (!clientOpen) return
+        for (acc in accounts) {
+            val h = bridge.watchFolderStart(acc.accountId, "INBOX")
+            if (h != 0L) {
+                activeWatches[acc.accountId] = h
+            }
+        }
+    }
+
+    private fun ensureClientOpen(directProxy: Boolean): Boolean {
+        if (clientOpen && currentDirectProxy == directProxy) return true
+        stopIdleWatches()
+        val ok = bridge.openClient(PlatformServices.defaultDbPath(), directProxy)
+        clientOpen = ok
+        currentDirectProxy = directProxy
+        return ok
+    }
+
+    fun updateSettings(newSettings: BurnMailSettings) {
+        val refreshChanged = settings.autoRefreshMinutes != newSettings.autoRefreshMinutes
+        settings = newSettings
+        PlatformServices.saveSettings(newSettings)
+        if (refreshChanged) restartAutoRefreshLoop()
+    }
+
+    private fun restartAutoRefreshLoop() {
+        autoRefreshJob?.cancel()
+        val mins = settings.autoRefreshMinutes
+        if (mins <= 0) return
+        autoRefreshJob = scope.launch {
+            while (isActive) {
+                delay(mins * 60_000L)
+                if (!syncing && accounts.isNotEmpty() && clientOpen) {
+                    syncCurrentView()
+                }
+            }
+        }
+    }
+
+    fun selectNav(nav: NavSelection) {
+        activeNav = nav
+        composeOpen = false
+        compactPane = CompactPane.List
+        refreshMessageList()
+    }
+
+    fun refreshFoldersForAll(refreshRemote: Boolean) {
+        val list = accounts
+        for (acc in list) {
+            scope.launch(PlatformServices.ioDispatcher) {
+                val res = bridge.listFolders(acc.accountId, refreshRemote)
+                res.onSuccess { folders ->
+                    if (folders.isNotEmpty() || refreshRemote) {
+                        withContext(Dispatchers.Main) {
+                            foldersByAccount = foldersByAccount + (acc.accountId to folders)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun refreshMessageList() {
+        if (!clientOpen || accounts.isEmpty()) {
+            messages = emptyList()
+            return
+        }
+        val nav = activeNav
+        scope.launch(PlatformServices.ioDispatcher) {
+            val res = bridge.queryMessages(nav.isUnified, nav.accountId, nav.folderId, "", 150)
+            res.onSuccess { list ->
+                withContext(Dispatchers.Main) {
+                    messages = list
+                    activeMessage?.let { cur ->
+                        val updated = list.firstOrNull {
+                            it.accountId == cur.summary.accountId &&
+                                it.folderId == cur.summary.folderId &&
+                                it.uid == cur.summary.uid
+                        }
+                        if (updated != null) activeMessage = cur.copy(summary = updated)
+                    }
+                }
+            }
+        }
+    }
+
+    fun syncCurrentView() {
+        if (!clientOpen || accounts.isEmpty() || syncing) return
+        syncing = true
+        val nav = activeNav
+        statusText = if (nav.isUnified) "Syncing all inboxes..." else "Syncing ${nav.label}..."
+        val targets = if (nav.isUnified) accounts.map { it.accountId to "INBOX" }
+        else listOf(nav.accountId to nav.folderId)
+
+        scope.launch(PlatformServices.ioDispatcher) {
+            var firstErr: String? = null
+            for ((aid, fid) in targets) {
+                val r = bridge.syncFolder(aid, fid, 30)
+                if (r.isFailure && firstErr == null) {
+                    firstErr = r.exceptionOrNull()?.message ?: "Sync failed"
+                }
+            }
+            withContext(Dispatchers.Main) {
+                syncing = false
+                refreshMessageList()
+                if (firstErr != null) {
+                    statusText = "Sync warning"
+                    snackbarMessage = firstErr
+                } else {
+                    statusText = "Up to date"
+                }
+            }
+        }
+    }
+
+    fun openMessage(summary: MessageSummary) {
+        composeOpen = false
+        inlineReplyOpen = false
+        compactPane = CompactPane.Reading
+        loadingMessage = true
+        activeInlineAssets = emptyMap()
+        activeMessage = MessageDetail(summary = summary, bodyPlain = "Loading message...")
+
+        scope.launch(PlatformServices.ioDispatcher) {
+            val res = bridge.fetchMessage(summary.accountId, summary.folderId, summary.uid)
+            res.onSuccess { detail ->
+                withContext(Dispatchers.Main) {
+                    loadingMessage = false
+                    activeMessage = detail
+                }
+                val cidParts = detail.inlineCidParts()
+                if (cidParts.isNotEmpty()) {
+                    val map = HashMap<String, ByteArray>()
+                    for ((partId, cid) in cidParts) {
+                        bridge.fetchAttachment(summary.accountId, summary.folderId, summary.uid, partId)
+                            .onSuccess { bytes -> if (bytes.isNotEmpty()) map[cid] = bytes }
+                    }
+                    if (map.isNotEmpty()) {
+                        withContext(Dispatchers.Main) {
+                            if (activeMessage?.summary?.uid == summary.uid) {
+                                activeInlineAssets = map
+                            }
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                withContext(Dispatchers.Main) {
+                    loadingMessage = false
+                    snackbarMessage = err.message ?: "Failed to load message"
+                }
+            }
+        }
+    }
+
+    fun toggleFlag(summary: MessageSummary, flag: Int) {
+        if (!clientOpen) return
+        val hasIt = (summary.flags and flag) != 0
+        val add = if (hasIt) 0 else flag
+        val rem = if (hasIt) flag else 0
+        scope.launch(PlatformServices.ioDispatcher) {
+            val res = bridge.setMessageFlags(summary.accountId, summary.folderId, summary.uid, add, rem)
+            withContext(Dispatchers.Main) {
+                if (res.isSuccess) {
+                    refreshMessageList()
+                } else {
+                    snackbarMessage = res.exceptionOrNull()?.message ?: "Flag update failed"
+                }
+            }
+        }
+    }
+
+    fun downloadAndSaveAttachment(att: AttachmentMeta) {
+        val msg = activeMessage?.summary ?: return
+        statusText = "Downloading ${att.filename}..."
+        scope.launch(PlatformServices.ioDispatcher) {
+            val fetchRes = bridge.fetchAttachment(msg.accountId, msg.folderId, msg.uid, att.partId)
+            fetchRes.onSuccess { bytes ->
+                val saveRes = PlatformServices.saveAttachmentBytes(att.filename.ifEmpty { "attachment.bin" }, bytes)
+                withContext(Dispatchers.Main) {
+                    if (saveRes.isSuccess) {
+                        statusText = "Attachment saved"
+                        snackbarMessage = "Saved ${att.filename}"
+                    } else {
+                        val em = saveRes.exceptionOrNull()?.message
+                        statusText = "Ready"
+                        if (em != "Cancelled") snackbarMessage = em ?: "Save failed"
+                    }
+                }
+            }.onFailure { err ->
+                withContext(Dispatchers.Main) {
+                    statusText = "Download failed"
+                    snackbarMessage = err.message ?: "Download failed"
+                }
+            }
+        }
+    }
+
+    fun openCompose(
+        to: String = "",
+        subject: String = "",
+        inReplyTo: String = "",
+        format: ComposeFormat? = null
+    ) {
+        composeTo = to
+        composeSubject = subject
+        composeBody = ""
+        composeInReplyTo = inReplyTo
+        if (format != null) composeFormat = format
+        composeAttachments = emptyList()
+        composePreview = false
+        composePreviewHtml = ""
+        composePreviewAssets = emptyMap()
+        inlineReplyOpen = false
+        composeOpen = true
+        compactPane = CompactPane.Compose
+    }
+
+    fun closeCompose() {
+        composeOpen = false
+        compactPane = if (activeMessage != null) CompactPane.Reading else CompactPane.List
+    }
+
+    fun pickComposeAttachments() {
+        scope.launch {
+            val picked = PlatformServices.pickFilesToAttach()
+            if (picked.isNotEmpty()) {
+                composeAttachments = composeAttachments + picked
+            }
+        }
+    }
+
+    fun removeComposeAttachment(index: Int) {
+        if (index in composeAttachments.indices) {
+            composeAttachments = composeAttachments.filterIndexed { i, _ -> i != index }
+        }
+    }
+
+    fun refreshComposePreview(darkTheme: Boolean) {
+        val src = composeBody.ifEmpty { "*Nothing to preview yet...*" }
+        val fmt = composeFormat
+        if (fmt == ComposeFormat.Plain) {
+            composePreviewHtml = "<html><body style='font-family:sans-serif;font-size:15px;line-height:1.6'>" +
+                escapeHtml(src) + "</body></html>"
+            composePreviewAssets = emptyMap()
+            return
+        }
+        scope.launch(PlatformServices.ioDispatcher) {
+            val res = bridge.compileCompose(src, isTypst = fmt == ComposeFormat.Typst, darkTheme = darkTheme)
+            withContext(Dispatchers.Main) {
+                res.onSuccess { compiled ->
+                    composePreviewHtml = compiled.html
+                    composePreviewAssets = compiled.inlineAssets
+                        .filter { !it.contentId.isNullOrEmpty() }
+                        .associate { it.contentId!! to it.bytes }
+                }.onFailure { err ->
+                    composePreviewHtml = "<html><body style='color:#c62828;font-family:sans-serif'>${escapeHtml(err.message ?: "Compile error")}</body></html>"
+                    composePreviewAssets = emptyMap()
+                }
+            }
+        }
+    }
+
+    fun sendComposedMail() {
+        if (sending) return
+        if (accounts.isEmpty()) {
+            snackbarMessage = "Add an account in Settings before sending."
+            settingsOpen = true
+            return
+        }
+        val to = composeTo.trim()
+        if (to.isEmpty()) {
+            snackbarMessage = "Enter a recipient email address."
+            return
+        }
+        val from = accounts[composeFromIndex.coerceIn(0, accounts.lastIndex)]
+        val subj = composeSubject
+        val body = composeBody
+        val fmt = composeFormat
+        val replyTo = composeInReplyTo
+        val userAtts = composeAttachments
+
+        sending = true
+        statusText = "Sending..."
+        scope.launch(PlatformServices.ioDispatcher) {
+            val allAtts = ArrayList<OutgoingAttachment>()
+            var htmlBody: String? = null
+            var plainBody = body
+
+            if (fmt != ComposeFormat.Plain) {
+                bridge.compileCompose(body, isTypst = fmt == ComposeFormat.Typst, darkTheme = false)
+                    .onSuccess { compiled ->
+                        htmlBody = compiled.html
+                        if (compiled.plainText.isNotEmpty()) plainBody = compiled.plainText
+                        allAtts.addAll(compiled.inlineAssets)
+                    }
+            }
+            for (ua in userAtts) {
+                allAtts.add(OutgoingAttachment(ua.filename, ua.mimeType, null, false, ua.bytes))
+            }
+
+            val res = bridge.sendMessage(
+                from.accountId, to, subj, plainBody, htmlBody,
+                replyTo.ifEmpty { null }, allAtts
+            )
+            withContext(Dispatchers.Main) {
+                sending = false
+                if (res.isSuccess) {
+                    statusText = "Sent"
+                    composeAttachments = emptyList()
+                    closeCompose()
+                    snackbarMessage = "Message sent via SMTP."
+                } else {
+                    statusText = "Send failed"
+                    snackbarMessage = res.exceptionOrNull()?.message ?: "Send failed"
+                }
+            }
+        }
+    }
+
+    fun sendInlineReply() {
+        val msg = activeMessage?.summary ?: return
+        val body = inlineReplyBody.trim()
+        if (sending || body.isEmpty()) return
+        val subj = if (msg.subject.startsWith("Re:", ignoreCase = true)) msg.subject else "Re: ${msg.subject}"
+
+        sending = true
+        statusText = "Sending reply..."
+        scope.launch(PlatformServices.ioDispatcher) {
+            var htmlBody: String? = null
+            var plainBody = body
+            val allAtts = ArrayList<OutgoingAttachment>()
+            bridge.compileCompose(body, isTypst = false, darkTheme = false).onSuccess { c ->
+                htmlBody = c.html
+                if (c.plainText.isNotEmpty()) plainBody = c.plainText
+                allAtts.addAll(c.inlineAssets)
+            }
+            val res = bridge.sendMessage(
+                msg.accountId, msg.fromEmail, subj, plainBody, htmlBody,
+                msg.messageId.ifEmpty { null }, allAtts
+            )
+            withContext(Dispatchers.Main) {
+                sending = false
+                if (res.isSuccess) {
+                    inlineReplyOpen = false
+                    inlineReplyBody = ""
+                    statusText = "Reply sent"
+                    snackbarMessage = "Reply delivered."
+                } else {
+                    statusText = "Send failed"
+                    snackbarMessage = res.exceptionOrNull()?.message ?: "Reply failed"
+                }
+            }
+        }
+    }
+
+    fun addManualAccount(
+        email: String,
+        password: String,
+        imapHost: String,
+        smtpHost: String,
+        directProxy: Boolean
+    ) {
+        val cleanEmail = email.trim()
+        val cleanImap = imapHost.trim()
+        val cleanSmtp = smtpHost.trim().ifEmpty { cleanImap }
+        if (cleanEmail.isEmpty() || password.isEmpty() || cleanImap.isEmpty()) {
+            snackbarMessage = "Please fill Email, Password, and IMAP Host."
+            return
+        }
+        val acc = SavedAccount(
+            accountId = cleanEmail,
+            email = cleanEmail,
+            displayName = cleanEmail.substringBefore('@'),
+            provider = ProviderKinds.IMAP_SMTP,
+            authKind = AuthKinds.PASSWORD,
+            password = password,
+            imapHost = cleanImap,
+            imapPort = 993,
+            smtpHost = cleanSmtp,
+            smtpPort = 465,
+            directProxy = directProxy
+        )
+        ensureClientOpen(directProxy)
+        accounts.forEach { bridge.accountUpsert(it) }
+        val res = bridge.accountUpsert(acc)
+        if (res.isSuccess) {
+            val next = accounts.filterNot { it.accountId == acc.accountId } + acc
+            accounts = next
+            PlatformServices.saveAccounts(next)
+            refreshFoldersForAll(refreshRemote = true)
+            syncCurrentView()
+            restartIdleWatches()
+            snackbarMessage = "Connected ${acc.email}"
+        } else {
+            snackbarMessage = res.exceptionOrNull()?.message ?: "Failed to add account"
+        }
+    }
+
+    fun startOutlookOAuth(directProxy: Boolean) {
+        if (oauthBusy) {
+            snackbarMessage = "Outlook sign-in is already waiting in your browser."
+            return
+        }
+        oauthBusy = true
+        statusText = "Waiting for Outlook sign-in..."
+        scope.launch(PlatformServices.ioDispatcher) {
+            val startRes = bridge.oauthStartOutlook(directProxy)
+            startRes.onFailure { err ->
+                withContext(Dispatchers.Main) {
+                    oauthBusy = false
+                    statusText = "Sign-in failed"
+                    snackbarMessage = err.message ?: "Failed to start Outlook sign-in"
+                }
+                return@launch
+            }
+            val started = startRes.getOrThrow()
+            withContext(Dispatchers.Main) {
+                val opened = PlatformServices.openBrowserUrl(started.authUrl)
+                if (!opened) snackbarMessage = "Open this URL in browser: ${started.authUrl}"
+                else snackbarMessage = "Complete Microsoft sign-in in your browser..."
+            }
+            val finRes = bridge.oauthFinish(started.handle, 180_000)
+            withContext(Dispatchers.Main) {
+                oauthBusy = false
+                finRes.onSuccess { tok ->
+                    val em = tok.email.ifEmpty { "outlook-user@outlook.com" }
+                    val acc = SavedAccount(
+                        accountId = em,
+                        email = em,
+                        displayName = tok.displayName.ifEmpty { em.substringBefore('@') },
+                        provider = ProviderKinds.OUTLOOK,
+                        authKind = AuthKinds.OAUTH2_XOAUTH2,
+                        accessToken = tok.accessToken,
+                        refreshToken = tok.refreshToken,
+                        tokenExpiresAtMs = tok.expiresAtMs,
+                        oauthClientId = started.clientId,
+                        oauthTenant = started.tenant,
+                        imapHost = "outlook.office365.com",
+                        imapPort = 993,
+                        smtpHost = "smtp-mail.outlook.com",
+                        smtpPort = 587,
+                        directProxy = directProxy
+                    )
+                    ensureClientOpen(directProxy)
+                    accounts.forEach { bridge.accountUpsert(it) }
+                    bridge.accountUpsert(acc)
+                    val next = accounts.filterNot { it.accountId == acc.accountId } + acc
+                    accounts = next
+                    PlatformServices.saveAccounts(next)
+                    refreshFoldersForAll(refreshRemote = true)
+                    syncCurrentView()
+                    restartIdleWatches()
+                    statusText = "Live · IMAP IDLE"
+                    snackbarMessage = "Signed in as ${acc.email}"
+                }.onFailure { err ->
+                    statusText = "Sign-in failed"
+                    snackbarMessage = err.message ?: "Outlook sign-in failed"
+                }
+            }
+        }
+    }
+
+    fun removeAccount(accountId: String) {
+        if (clientOpen) bridge.accountRemove(accountId)
+        val next = accounts.filterNot { it.accountId == accountId }
+        accounts = next
+        PlatformServices.saveAccounts(next)
+        foldersByAccount = foldersByAccount - accountId
+        if (!activeNav.isUnified && activeNav.accountId == accountId) {
+            activeNav = NavSelection()
+        }
+        refreshMessageList()
+        restartIdleWatches()
+        snackbarMessage = "Removed $accountId"
+    }
+
+    fun emailForAccount(accountId: String): String =
+        accounts.firstOrNull { it.accountId == accountId }?.email ?: accountId
+}

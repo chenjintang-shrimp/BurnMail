@@ -1,0 +1,3 @@
+headers = burnmail/burnmail.h
+package = top.lincube.burnmail.cinterop
+compilerOpts = -DBURNMAIL_STATIC

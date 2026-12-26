@@ -177,6 +177,7 @@ if has_config("build_tests") then
         add_deps("burnmail_core")
         add_files("tests/**.cpp")
         if is_plat("windows") then
+            add_syslinks("ws2_32")
             local manifest = path.join(os.projectdir(), "res/windows/burnmail.manifest")
             add_ldflags(
                 "/SUBSYSTEM:CONSOLE,6.01",
@@ -210,13 +211,20 @@ if has_config("build_tui") then
 end
 
 -- Sub-workspace native UI projects
-includes("ui/Windows/Launcher/xmake.lua")
-includes("ui/Windows/Fluent2/xmake.lua")
-includes("ui/Windows/Fluent1/xmake.lua")
-includes("ui/Windows/Metro/xmake.lua")
-includes("ui/Windows/Aero/xmake.lua")
-includes("ui/Linux/QtBreeze/xmake.lua")
-includes("ui/Linux/GnomeAdwaita/xmake.lua")
+if is_plat("windows") then
+    includes("ui/Windows/Launcher/xmake.lua")
+    includes("ui/Windows/Fluent2/xmake.lua")
+    includes("ui/Windows/Fluent1/xmake.lua")
+    includes("ui/Windows/Metro/xmake.lua")
+    includes("ui/Windows/Aero/xmake.lua")
+end
+if is_plat("linux", "windows", "macosx") then
+    includes("ui/Linux/QtBreeze/xmake.lua")
+end
+if is_plat("linux") then
+    includes("ui/Linux/GnomeAdwaita/xmake.lua")
+end
+includes("ui/ComposeMultiplatform/xmake.lua")
 
 target("make_ide_happy")
     set_kind("object")

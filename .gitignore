@@ -10,6 +10,15 @@ ui/Windows/*/Generated Files/
 ui/Windows/*/x64/
 ui/Linux/*/build/
 
+# Compose Multiplatform / Gradle build artifacts & compiled native binaries
+ui/ComposeMultiplatform/.gradle/
+ui/ComposeMultiplatform/.kotlin/
+ui/ComposeMultiplatform/build/
+ui/ComposeMultiplatform/composeApp/build/
+ui/ComposeMultiplatform/local.properties
+ui/ComposeMultiplatform/composeApp/native-libs/
+ui/ComposeMultiplatform/composeApp/src/androidMain/jniLibs/
+
 # IDE / editor
 .vscode/
 .idea/

@@ -1,0 +1,8 @@
+.gradle/
+build/
+composeApp/build/
+local.properties
+composeApp/native-libs/
+composeApp/src/androidMain/jniLibs/
+.idea/
+*.iml
