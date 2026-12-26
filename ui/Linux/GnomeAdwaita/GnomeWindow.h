@@ -4,6 +4,7 @@
 #include "GtkHtmlCanvas.h"
 #include "../../Common/AttachmentHelper.h"
 #include "../../Common/EditorLspController.h"
+#include "../../Common/IdleWatchManager.h"
 #include "../../Common/OAuthVaultHelper.h"
 
 #include <adwaita.h>
@@ -79,6 +80,7 @@ private:
     void LoadDemoData();
     static void BURNMAIL_CALL OnTokenRefreshedStatic(const char* account_id, const bm_oauth_tokens_t* new_tokens, void* user_data);
     void ConfigureAutoRefreshTimer(int minutes, bool persist);
+    void SyncIdleWatchers();
     void StartOutlookOAuthFlow(bool direct_proxy, const std::string& hint_email);
 
     // UI refresh
@@ -194,6 +196,7 @@ private:
     bool        rebuilding_ui_ = false;
     guint       auto_refresh_timer_id_ = 0;
     int         auto_refresh_minutes_ = BurnMail::UiCommon::kDefaultAutoRefreshMinutes;
+    BurnMail::UiCommon::IdleWatchManager idle_watch_;
     bool        oauth_in_progress_ = false;
 
     bool        demo_mode_ = false;

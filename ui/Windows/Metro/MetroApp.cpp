@@ -177,6 +177,7 @@ MetroApp::MetroApp() {
 
 MetroApp::~MetroApp() {
     alive_->store(false, std::memory_order_release);
+    idle_watch_.StopAll();
     if (client_) {
         bm_client_destroy(client_);
         client_ = nullptr;
@@ -3471,8 +3472,26 @@ void MetroApp::StartOutlookOAuthFlow(bool direct_proxy, const std::string& hint_
     }).detach();
 }
 
+void MetroApp::SyncIdleWatchers() {
+    auto alive = alive_;
+    idle_watch_.SetCallback([this, alive](const std::string&, const std::string&, bm_watch_event_kind_t kind) {
+        if (!alive->load(std::memory_order_acquire)) return;
+        if (kind == BM_WATCH_NEW_MAIL || kind == BM_WATCH_FLAGS_CHANGED) {
+            PostUiTask([this, alive]() {
+                if (!alive->load(std::memory_order_acquire) || syncing_ || !client_) return;
+                SyncCurrentViewAsync();
+            });
+        }
+    });
+    std::vector<std::string> ids;
+    ids.reserve(accounts_.size());
+    for (const auto& a : accounts_) ids.push_back(a.account_id);
+    idle_watch_.SyncAccounts(client_, ids);
+}
+
 bool MetroApp::EnsureClientOpen(bool direct_proxy) {
     if (client_ && current_direct_proxy_ == direct_proxy) return true;
+    idle_watch_.StopAll();
     if (client_) {
         bm_client_destroy(client_);
         client_ = nullptr;
@@ -3515,7 +3534,8 @@ std::string MetroApp::EmailForAccountId(const std::string& id) const {
 
 void MetroApp::RebuildNavItems() {
     nav_items_.clear();
-    if (accounts_.empty()) return;
+    if (accounts_.empty()) { SyncIdleWatchers(); return; }
+    SyncIdleWatchers();
 
     nav_items_.push_back({ true, false, "", "INBOX", "All Inboxes", L"All Inboxes", 0, {} });
 

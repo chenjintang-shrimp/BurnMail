@@ -8,6 +8,7 @@
 #include "../Common/UiSwitcher.h"
 #include "../../Common/AttachmentHelper.h"
 #include "../../Common/EditorLspController.h"
+#include "../../Common/IdleWatchManager.h"
 #include "../../Common/OAuthVaultHelper.h"
 
 #include <burnmail/burnmail.h>
@@ -118,6 +119,7 @@ private:
     bool RegisterAccountInCore(const SavedAccount& acc);
     static void BURNMAIL_CALL OnTokenRefreshedStatic(const char* account_id, const bm_oauth_tokens_t* new_tokens, void* user_data);
     void ConfigureAutoRefreshTimer(int minutes, bool persist);
+    void SyncIdleWatchers();
     void StartOutlookOAuthFlow(bool direct_proxy, const std::string& hint_email);
     void RebuildNavItems();
     void RefreshAccountFoldersAsync(const std::string& account_id, bool refresh_remote);
@@ -291,6 +293,7 @@ private:
     std::vector<std::pair<std::string, D2D1_RECT_F>> overlay_remove_rects_;
 
     int  auto_refresh_minutes_ = BurnMail::UiCommon::kDefaultAutoRefreshMinutes;
+    BurnMail::UiCommon::IdleWatchManager idle_watch_;
     bool oauth_in_progress_    = false;
 
     std::mutex                         ui_mutex_;

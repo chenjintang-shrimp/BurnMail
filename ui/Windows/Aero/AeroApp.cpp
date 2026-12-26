@@ -154,6 +154,7 @@ AeroApp::AeroApp() {
 
 AeroApp::~AeroApp() {
     alive_->store(false, std::memory_order_release);
+    idle_watch_.StopAll();
     if (client_) { bm_client_destroy(client_); client_ = nullptr; }
     DiscardDeviceResources();
     SafeRelease(tf_title_);
@@ -2234,8 +2235,26 @@ void AeroApp::StartOutlookOAuthFlow(bool direct_proxy, const std::string& hint_e
     }).detach();
 }
 
+void AeroApp::SyncIdleWatchers() {
+    auto alive = alive_;
+    idle_watch_.SetCallback([this, alive](const std::string&, const std::string&, bm_watch_event_kind_t kind) {
+        if (!alive->load(std::memory_order_acquire)) return;
+        if (kind == BM_WATCH_NEW_MAIL || kind == BM_WATCH_FLAGS_CHANGED) {
+            PostUiTask([this, alive]() {
+                if (!alive->load(std::memory_order_acquire) || syncing_ || !client_) return;
+                SyncCurrentViewAsync();
+            });
+        }
+    });
+    std::vector<std::string> ids;
+    ids.reserve(accounts_.size());
+    for (const auto& a : accounts_) ids.push_back(a.account_id);
+    idle_watch_.SyncAccounts(client_, ids);
+}
+
 bool AeroApp::EnsureClientOpen(bool direct_proxy) {
     if (client_ && current_direct_proxy_ == direct_proxy) return true;
+    idle_watch_.StopAll();
     if (client_) { bm_client_destroy(client_); client_ = nullptr; }
     bm_client_options_t opts{};
     opts.struct_size = sizeof(opts);
@@ -2273,7 +2292,8 @@ std::string AeroApp::EmailForAccountId(const std::string& id) const {
 
 void AeroApp::RebuildNavItems() {
     nav_items_.clear();
-    if (accounts_.empty()) return;
+    if (accounts_.empty()) { SyncIdleWatchers(); return; }
+    SyncIdleWatchers();
     nav_items_.push_back({ true, false, "", "INBOX", "All Inboxes", L"All Inboxes", BM_FOLDER_ALL, 0, {} });
     for (const auto& acc : accounts_) {
         nav_items_.push_back({ false, true, acc.account_id, "", acc.email, Utf8ToW(acc.email.c_str()), BM_FOLDER_CUSTOM, 0, {} });

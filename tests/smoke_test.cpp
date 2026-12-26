@@ -1,18 +1,29 @@
 #include "burnmail/burnmail.h"
 #include "../ui/Common/AttachmentHelper.h"
 
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #endif
 
 #define CHECK(cond)                                                              \
@@ -719,6 +730,170 @@ int main(int argc, char **argv)
 		bm_client_destroy(cli);
 
 		fs::remove_all(tmp_dir, ec);
+	}
+
+	// 13. End-to-end RFC 2177 IMAP IDLE test against real loopback mock IMAP server
+	{
+#ifdef _WIN32
+		using SockT = SOCKET;
+		constexpr SockT kBadSock = INVALID_SOCKET;
+		auto close_sock = [](SockT s) { if (s != INVALID_SOCKET) closesocket(s); };
+		WSADATA wsa{};
+		WSAStartup(MAKEWORD(2, 2), &wsa);
+#else
+		using SockT = int;
+		constexpr SockT kBadSock = -1;
+		auto close_sock = [](SockT s) { if (s >= 0) close(s); };
+#endif
+		SockT listen_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+		CHECK(listen_fd != kBadSock);
+		int one = 1;
+		::setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char *>(&one), sizeof(one));
+
+		sockaddr_in addr{};
+		addr.sin_family      = AF_INET;
+		addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		addr.sin_port        = 0;
+		CHECK(::bind(listen_fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == 0);
+		CHECK(::listen(listen_fd, 4) == 0);
+
+		sockaddr_in bound{};
+#ifdef _WIN32
+		int bound_len = sizeof(bound);
+#else
+		socklen_t bound_len = sizeof(bound);
+#endif
+		CHECK(::getsockname(listen_fd, reinterpret_cast<sockaddr *>(&bound), &bound_len) == 0);
+		uint16_t port = ntohs(bound.sin_port);
+		CHECK(port > 0);
+
+		std::atomic<int> idle_entries{0};
+		std::atomic<int> done_received{0};
+		std::atomic<bool> stop_server{false};
+
+		std::thread mock_server([&]() {
+			auto send_str = [&](SockT c, const std::string &s) {
+				::send(c, s.data(), static_cast<int>(s.size()), 0);
+			};
+			auto read_line = [&](SockT c, std::string &buf, std::string &line) -> bool {
+				while (!stop_server.load()) {
+					size_t nl = buf.find('\n');
+					if (nl != std::string::npos) {
+						line = buf.substr(0, nl);
+						if (!line.empty() && line.back() == '\r') line.pop_back();
+						buf.erase(0, nl + 1);
+						return true;
+					}
+					char tmp[512];
+					int n = ::recv(c, tmp, sizeof(tmp), 0);
+					if (n <= 0) return false;
+					buf.append(tmp, static_cast<size_t>(n));
+				}
+				return false;
+			};
+
+			SockT client_fd = ::accept(listen_fd, nullptr, nullptr);
+			if (client_fd == kBadSock) return;
+
+			send_str(client_fd, "* OK [CAPABILITY IMAP4rev1 IDLE AUTH=PLAIN] Mock BurnMail IMAP ready\r\n");
+			std::string buf, line;
+			while (read_line(client_fd, buf, line)) {
+				size_t sp = line.find(' ');
+				if (sp == std::string::npos) continue;
+				std::string tag = line.substr(0, sp);
+				std::string cmd = line.substr(sp + 1);
+				if (cmd.rfind("LOGIN ", 0) == 0) {
+					send_str(client_fd, tag + " OK LOGIN completed\r\n");
+				} else if (cmd.rfind("CAPABILITY", 0) == 0) {
+					send_str(client_fd, "* CAPABILITY IMAP4rev1 IDLE\r\n" + tag + " OK CAPABILITY completed\r\n");
+				} else if (cmd.rfind("EXAMINE ", 0) == 0 || cmd.rfind("SELECT ", 0) == 0) {
+					send_str(client_fd, "* 5 EXISTS\r\n* OK [UIDVALIDITY 42] ok\r\n* OK [UIDNEXT 100] ok\r\n" + tag + " OK [READ-ONLY] EXAMINE completed\r\n");
+				} else if (cmd == "IDLE") {
+					int n = ++idle_entries;
+					send_str(client_fd, "+ idling\r\n");
+					if (n == 1) {
+						std::this_thread::sleep_for(std::chrono::milliseconds(60));
+						send_str(client_fd, "* 6 EXISTS\r\n");
+					} else if (n == 2) {
+						std::this_thread::sleep_for(std::chrono::milliseconds(60));
+						send_str(client_fd, "* 2 EXPUNGE\r\n");
+					}
+					std::string done_line;
+					if (!read_line(client_fd, buf, done_line)) break;
+					if (done_line == "DONE") {
+						++done_received;
+						send_str(client_fd, tag + " OK IDLE terminated\r\n");
+					}
+				} else if (cmd == "LOGOUT") {
+					send_str(client_fd, "* BYE logging out\r\n" + tag + " OK LOGOUT completed\r\n");
+					break;
+				} else {
+					send_str(client_fd, tag + " OK\r\n");
+				}
+			}
+			close_sock(client_fd);
+		});
+
+		struct IdleTestCtx {
+			std::mutex                     mu;
+			std::condition_variable        cv;
+			std::vector<bm_watch_event_kind_t> events;
+		} ctx;
+
+		auto watch_cb = [](const char *, const char *, bm_watch_event_kind_t kind, void *ud) {
+			auto *c = static_cast<IdleTestCtx *>(ud);
+			std::lock_guard<std::mutex> lk(c->mu);
+			c->events.push_back(kind);
+			c->cv.notify_all();
+		};
+
+		bm_client_options_t copts{};
+		copts.struct_size = sizeof(copts);
+		copts.db_path     = ":memory:";
+		copts.proxy.mode  = BM_PROXY_DIRECT;
+		bm_client_t *cli  = nullptr;
+		bm_error_t  *err  = nullptr;
+		CHECK(bm_client_create(&copts, &cli, &err) == BM_OK);
+
+		bm_account_config_t acc{};
+		acc.struct_size   = sizeof(acc);
+		acc.account_id    = "idle-acc";
+		acc.email         = "idle@example.com";
+		acc.provider      = BM_PROVIDER_IMAP_SMTP;
+		acc.auth_kind     = BM_AUTH_PASSWORD;
+		acc.password      = "secret";
+		acc.imap.host     = "127.0.0.1";
+		acc.imap.port     = port;
+		acc.imap.security = BM_SECURITY_NONE;
+		CHECK(bm_account_upsert(cli, &acc, &err) == BM_OK);
+
+		bm_watch_handle_t *watch = nullptr;
+		CHECK(bm_folder_watch_start(cli, "idle-acc", "INBOX", watch_cb, &ctx, &watch, &err) == BM_OK);
+		CHECK(watch != nullptr);
+
+		{
+			std::unique_lock<std::mutex> lk(ctx.mu);
+			bool got_both = ctx.cv.wait_for(lk, std::chrono::seconds(5), [&]() {
+				return ctx.events.size() >= 2;
+			});
+			CHECK(got_both);
+			CHECK(ctx.events[0] == BM_WATCH_NEW_MAIL);
+			CHECK(ctx.events[1] == BM_WATCH_FLAGS_CHANGED);
+		}
+
+		// Wait briefly for 3rd IDLE entry, then verify responsive bm_folder_watch_stop()
+		auto stop_t0 = std::chrono::steady_clock::now();
+		bm_folder_watch_stop(watch);
+		auto stop_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+			std::chrono::steady_clock::now() - stop_t0).count();
+		CHECK(stop_ms < 2500);
+		CHECK(idle_entries.load() >= 2);
+		CHECK(done_received.load() >= 2);
+
+		stop_server.store(true);
+		close_sock(listen_fd);
+		if (mock_server.joinable()) mock_server.join();
+		bm_client_destroy(cli);
 	}
 
 	bm_global_cleanup();

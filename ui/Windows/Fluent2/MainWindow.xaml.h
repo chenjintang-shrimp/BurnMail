@@ -4,6 +4,7 @@
 #include "HtmlRendererD2D.h"
 #include "CredentialStore.h"
 #include "../../Common/EditorLspController.h"
+#include "../../Common/IdleWatchManager.h"
 #include "../../Common/OAuthVaultHelper.h"
 #include "../../Common/AttachmentHelper.h"
 
@@ -100,6 +101,7 @@ namespace winrt::BurnMailFluent2::implementation
         void StartOutlookOAuthFlow(bool direct_proxy, const std::string& hint_email);
         void ConfigureAutoRefreshTimer(int minutes, bool persist);
         void TriggerBackgroundAutoRefresh();
+        void SyncIdleWatchers();
         void RebuildNavigationTree();
         void RefreshAccountFoldersAsync(const std::string& account_id, bool refresh_remote);
         void UpdateAccountsFooterAndCompose();
@@ -178,6 +180,7 @@ namespace winrt::BurnMailFluent2::implementation
         std::atomic<uint64_t>                   msg_load_seq_{ 0 };
         winrt::Microsoft::UI::Xaml::DispatcherTimer auto_refresh_timer_{ nullptr };
         int  auto_refresh_minutes_ = BurnMail::UiCommon::kDefaultAutoRefreshMinutes;
+        BurnMail::UiCommon::IdleWatchManager idle_watch_;
         bool syncing_ = false;
         bool oauth_in_progress_ = false;
     };

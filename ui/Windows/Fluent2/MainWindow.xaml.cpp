@@ -191,6 +191,7 @@ MainWindow::~MainWindow()
         auto_refresh_timer_.Stop();
     }
     lsp_.Stop();
+    idle_watch_.StopAll();
     if (client_) {
         bm_client_destroy(client_);
         client_ = nullptr;
@@ -282,11 +283,31 @@ void MainWindow::StartOutlookOAuthFlow(bool direct_proxy, const std::string& hin
     }).detach();
 }
 
+void MainWindow::SyncIdleWatchers()
+{
+    auto alive = alive_;
+    auto dq    = DispatcherQueue();
+    idle_watch_.SetCallback([this, alive, dq](const std::string&, const std::string&, bm_watch_event_kind_t kind) {
+        if (!alive->load(std::memory_order_acquire)) return;
+        if (kind == BM_WATCH_NEW_MAIL || kind == BM_WATCH_FLAGS_CHANGED) {
+            dq.TryEnqueue([this, alive]() {
+                if (!alive->load(std::memory_order_acquire)) return;
+                TriggerBackgroundAutoRefresh();
+            });
+        }
+    });
+    std::vector<std::string> ids;
+    ids.reserve(accounts_.size());
+    for (const auto& a : accounts_) ids.push_back(a.account_id);
+    idle_watch_.SyncAccounts(client_, ids);
+}
+
 bool MainWindow::EnsureClientOpen(bool direct_proxy)
 {
     if (client_ && current_direct_proxy_ == direct_proxy) {
         return true;
     }
+    idle_watch_.StopAll();
     if (client_) {
         bm_client_destroy(client_);
         client_ = nullptr;
@@ -480,8 +501,10 @@ void MainWindow::RebuildNavigationTree()
         FolderTitleText().Text(L"Inbox");
         FolderCountText().Text(L"0 messages");
         suppress_nav_selection_ = false;
+        SyncIdleWatchers();
         return;
     }
+    SyncIdleWatchers();
 
     NavigationViewItem selected_item{ nullptr };
 

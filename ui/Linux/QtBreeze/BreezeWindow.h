@@ -5,6 +5,7 @@
 #include "QtHtmlWidget.h"
 #include "../../Common/AttachmentHelper.h"
 #include "../../Common/EditorLspController.h"
+#include "../../Common/IdleWatchManager.h"
 #include "../../Common/OAuthVaultHelper.h"
 
 #include <burnmail/burnmail.h>
@@ -86,6 +87,7 @@ private:
     bool RegisterAccountInCore(const SavedAccount& acc);
     static void BURNMAIL_CALL OnTokenRefreshedStatic(const char* account_id, const bm_oauth_tokens_t* new_tokens, void* user_data);
     void ConfigureAutoRefreshTimer(int minutes, bool persist);
+    void SyncIdleWatchers();
     void StartOutlookOAuthFlow(bool direct_proxy, const std::string& hint_email);
     void RebuildNavTree();
     void RefreshAccountFoldersAsync(const std::string& account_id, bool refresh_remote);
@@ -193,6 +195,7 @@ private:
     QTimer*  toast_timer_        = nullptr;
     QTimer*  auto_refresh_timer_ = nullptr;
     int      auto_refresh_minutes_ = BurnMail::UiCommon::kDefaultAutoRefreshMinutes;
+    BurnMail::UiCommon::IdleWatchManager idle_watch_;
     bool     oauth_in_progress_    = false;
 
     // Core & App state

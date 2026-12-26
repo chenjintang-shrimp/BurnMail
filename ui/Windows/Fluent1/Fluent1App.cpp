@@ -616,6 +616,7 @@ Fluent1App::~Fluent1App() {
         CompositionTarget::Rendering(nav_render_token_);
         nav_animating_ = false;
     }
+    idle_watch_.StopAll();
     if (client_) {
         bm_client_destroy(client_);
         client_ = nullptr;
@@ -1899,8 +1900,26 @@ void Fluent1App::StartOutlookOAuthFlow(bool direct_proxy, const std::string& hin
     }).detach();
 }
 
+void Fluent1App::SyncIdleWatchers() {
+    auto alive = alive_;
+    idle_watch_.SetCallback([this, alive](const std::string&, const std::string&, bm_watch_event_kind_t kind) {
+        if (!alive->load(std::memory_order_acquire)) return;
+        if (kind == BM_WATCH_NEW_MAIL || kind == BM_WATCH_FLAGS_CHANGED) {
+            PostUiTask([this, alive]() {
+                if (!alive->load(std::memory_order_acquire) || syncing_ || !client_) return;
+                SyncCurrentViewAsync();
+            });
+        }
+    });
+    std::vector<std::string> ids;
+    ids.reserve(accounts_.size());
+    for (const auto& a : accounts_) ids.push_back(a.account_id);
+    idle_watch_.SyncAccounts(client_, ids);
+}
+
 bool Fluent1App::EnsureClientOpen(bool direct_proxy) {
     if (client_ && current_direct_proxy_ == direct_proxy) return true;
+    idle_watch_.StopAll();
     if (client_) { bm_client_destroy(client_); client_ = nullptr; }
 
     bm_client_options_t opts{};
@@ -1944,8 +1963,10 @@ void Fluent1App::RebuildNavList() {
     nav_items_panel_.Children().Clear();
     if (accounts_.empty()) {
         if (nav_active_pill_) nav_active_pill_.Visibility(Visibility::Collapsed);
+        SyncIdleWatchers();
         return;
     }
+    SyncIdleWatchers();
 
     nav_items_.push_back({ true, false, "", "INBOX", "All Inboxes", L"All Inboxes", BM_FOLDER_ALL });
     for (const auto& acc : accounts_) {

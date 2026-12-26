@@ -184,6 +184,7 @@ GnomeWindow::~GnomeWindow() {
         g_source_remove(auto_refresh_timer_id_);
         auto_refresh_timer_id_ = 0;
     }
+    idle_watch_.StopAll();
     if (client_) {
         bm_client_destroy(client_);
         client_ = nullptr;
@@ -882,6 +883,24 @@ void GnomeWindow::StartOutlookOAuthFlow(bool direct_proxy, const std::string& hi
     }).detach();
 }
 
+void GnomeWindow::SyncIdleWatchers() {
+    if (demo_mode_) return;
+    auto alive = alive_;
+    idle_watch_.SetCallback([this, alive](const std::string&, const std::string&, bm_watch_event_kind_t kind) {
+        if (!alive->load(std::memory_order_acquire)) return;
+        if (kind == BM_WATCH_NEW_MAIL || kind == BM_WATCH_FLAGS_CHANGED) {
+            PostUi([this, alive]() {
+                if (!alive->load(std::memory_order_acquire) || demo_mode_ || sync_busy_ || !client_) return;
+                SyncCurrentScope();
+            });
+        }
+    });
+    std::vector<std::string> ids;
+    ids.reserve(accounts_.size());
+    for (const auto& a : accounts_) ids.push_back(a.account_id);
+    idle_watch_.SyncAccounts(client_, ids);
+}
+
 void GnomeWindow::InitClient() {
     bm_client_options_t opts{};
     opts.struct_size = sizeof(opts);
@@ -1110,6 +1129,7 @@ void GnomeWindow::RebuildSidebar() {
 
     if (to_select) gtk_list_box_select_row(GTK_LIST_BOX(sidebar_list_), to_select);
     rebuilding_ui_ = false;
+    SyncIdleWatchers();
 }
 
 void GnomeWindow::QueryCurrentFolder() {

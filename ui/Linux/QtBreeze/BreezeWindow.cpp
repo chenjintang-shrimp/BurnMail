@@ -241,6 +241,7 @@ BreezeWindow::BreezeWindow(QWidget* parent) : QMainWindow(parent) {
 }
 
 BreezeWindow::~BreezeWindow() {
+    idle_watch_.StopAll();
     if (client_) {
         bm_client_destroy(client_);
         client_ = nullptr;
@@ -919,8 +920,25 @@ void BreezeWindow::StartOutlookOAuthFlow(bool direct_proxy, const std::string& h
     }).detach();
 }
 
+void BreezeWindow::SyncIdleWatchers() {
+    idle_watch_.SetCallback([this](const std::string&, const std::string&, bm_watch_event_kind_t kind) {
+        if (kind == BM_WATCH_NEW_MAIL || kind == BM_WATCH_FLAGS_CHANGED) {
+            QMetaObject::invokeMethod(this, [this]() {
+                if (!syncing_ && client_ && !accounts_.empty()) {
+                    SyncCurrentViewAsync();
+                }
+            }, Qt::QueuedConnection);
+        }
+    });
+    std::vector<std::string> ids;
+    ids.reserve(accounts_.size());
+    for (const auto& a : accounts_) ids.push_back(a.account_id);
+    idle_watch_.SyncAccounts(client_, ids);
+}
+
 bool BreezeWindow::EnsureClientOpen(bool direct_proxy) {
     if (client_ && current_direct_proxy_ == direct_proxy) return true;
+    idle_watch_.StopAll();
     if (client_) { bm_client_destroy(client_); client_ = nullptr; }
 
     bm_client_options_t opts{};
@@ -965,6 +983,7 @@ void BreezeWindow::RebuildNavTree() {
     const auto c = MakeBreezeColors(dark_mode_, accent_idx_);
     QTreeWidgetItem* to_select = nullptr;
 
+    SyncIdleWatchers();
     if (!accounts_.empty()) {
         auto* unified = new QTreeWidgetItem(nav_tree_, {QStringLiteral("All Inboxes")});
         unified->setIcon(0, MakeBreezeSvgIcon(BreezeSvg::AllMail, c.accent, 16));

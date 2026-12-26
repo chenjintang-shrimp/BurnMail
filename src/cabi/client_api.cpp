@@ -5,6 +5,7 @@
 #include "core/curl_session.hpp"
 #include "core/error_util.hpp"
 #include "imap/imap_client.hpp"
+#include "imap/imap_idle.hpp"
 #include "oauth/oauth.hpp"
 #include "smtp/smtp_client.hpp"
 #include "storage/storage.hpp"
@@ -1142,9 +1143,36 @@ BURNMAIL_API bm_status_t BURNMAIL_CALL bm_folder_watch_start(
 		watch->worker = std::thread(
 			[watch]()
 			{
-				uint64_t last_uid_next = 0;
-				uint32_t last_unseen   = 0;
-				bool     initialized   = false;
+				ClientOpGuard guard(watch->client);
+				if (!guard.acquired) return;
+
+				bm::IdleWatchState idle_state{};
+				bool               idle_unsupported    = false;
+				bool               notified_disconnect = false;
+				int                backoff_sec         = 2;
+
+				auto sleep_cancelable = [&](int total_ms)
+				{
+					int elapsed = 0;
+					while (elapsed < total_ms && !bm::is_cancelled(watch->cancel))
+					{
+						int step = (total_ms - elapsed > 200) ? 200 : (total_ms - elapsed);
+						std::this_thread::sleep_for(std::chrono::milliseconds(step));
+						elapsed += step;
+					}
+				};
+
+				auto emit = [&](bm_watch_event_kind_t kind)
+				{
+					if (!bm::is_cancelled(watch->cancel) && watch->on_event)
+					{
+						watch->on_event(
+							watch->account_id.c_str(),
+							watch->folder_id.c_str(),
+							kind,
+							watch->user_data);
+					}
+				};
 
 				while (!bm::is_cancelled(watch->cancel))
 				{
@@ -1154,68 +1182,104 @@ BURNMAIL_API bm_status_t BURNMAIL_CALL bm_folder_watch_start(
 						watch->cancel);
 					if (!acc)
 					{
-						if (!bm::is_cancelled(watch->cancel))
+						if (!notified_disconnect)
 						{
-							watch->on_event(
-								watch->account_id.c_str(),
-								watch->folder_id.c_str(),
-								BM_WATCH_DISCONNECTED,
-								watch->user_data);
+							emit(BM_WATCH_DISCONNECTED);
+							notified_disconnect = true;
+						}
+						sleep_cancelable(backoff_sec * 1000);
+						backoff_sec = (backoff_sec < 30) ? (backoff_sec * 2) : 30;
+						continue;
+					}
+
+					if (!idle_unsupported)
+					{
+						auto start_tp = std::chrono::steady_clock::now();
+						auto outcome  = bm::imap_idle_run_session(
+							acc.value(),
+							watch->folder_id,
+							watch->client->curl_opts,
+							watch->cancel,
+							idle_state,
+							[&](bm_watch_event_kind_t kind)
+							{
+								notified_disconnect = false;
+								backoff_sec         = 2;
+								emit(kind);
+							});
+
+						auto lived_sec = std::chrono::duration_cast<std::chrono::seconds>(
+							std::chrono::steady_clock::now() - start_tp).count();
+						if (lived_sec >= 10)
+						{
+							backoff_sec         = 2;
+							notified_disconnect = false;
+						}
+
+						if (outcome == bm::IdleSessionOutcome::Cancelled)
+						{
+							break;
+						}
+						if (outcome == bm::IdleSessionOutcome::TokenExpiring)
+						{
+							// Immediate reconnect with fresh OAuth2 token
+							continue;
+						}
+						if (outcome == bm::IdleSessionOutcome::Unsupported)
+						{
+							idle_unsupported = true;
+							continue;
+						}
+
+						// Disconnected or AuthFailed -> notify once and backoff reconnect
+						if (!notified_disconnect)
+						{
+							emit(BM_WATCH_DISCONNECTED);
+							notified_disconnect = true;
+						}
+						sleep_cancelable(backoff_sec * 1000);
+						backoff_sec = (backoff_sec < 30) ? (backoff_sec * 2) : 30;
+						continue;
+					}
+
+					// Fallback for legacy IMAP servers without RFC 2177 IDLE capability: STATUS polling
+					auto st = bm::imap_folder_status(
+						acc.value(),
+						watch->folder_id,
+						watch->client->curl_opts,
+						watch->cancel);
+					if (!st)
+					{
+						if (!notified_disconnect)
+						{
+							emit(BM_WATCH_DISCONNECTED);
+							notified_disconnect = true;
 						}
 					}
 					else
 					{
-						auto st = bm::imap_folder_status(
-							acc.value(),
-							watch->folder_id,
-							watch->client->curl_opts,
-							watch->cancel);
-						if (!st)
+						notified_disconnect = false;
+						if (!idle_state.initialized)
 						{
-							if (!bm::is_cancelled(watch->cancel))
-							{
-								watch->on_event(
-									watch->account_id.c_str(),
-									watch->folder_id.c_str(),
-									BM_WATCH_DISCONNECTED,
-									watch->user_data);
-							}
+							idle_state.last_uid_next = st.value().uid_next;
+							idle_state.last_exists   = st.value().messages;
+							idle_state.initialized   = true;
 						}
-						else
+						else if (st.value().uid_next > idle_state.last_uid_next ||
+						         st.value().messages > idle_state.last_exists)
 						{
-							if (!initialized)
-							{
-								last_uid_next = st.value().uid_next;
-								last_unseen   = st.value().unseen;
-								initialized   = true;
-							}
-							else if (st.value().uid_next > last_uid_next)
-							{
-								last_uid_next = st.value().uid_next;
-								last_unseen   = st.value().unseen;
-								watch->on_event(
-									watch->account_id.c_str(),
-									watch->folder_id.c_str(),
-									BM_WATCH_NEW_MAIL,
-									watch->user_data);
-							}
-							else if (st.value().unseen != last_unseen)
-							{
-								last_unseen = st.value().unseen;
-								watch->on_event(
-									watch->account_id.c_str(),
-									watch->folder_id.c_str(),
-									BM_WATCH_FLAGS_CHANGED,
-									watch->user_data);
-							}
+							idle_state.last_uid_next = st.value().uid_next;
+							idle_state.last_exists   = st.value().messages;
+							emit(BM_WATCH_NEW_MAIL);
+						}
+						else if (st.value().messages != idle_state.last_exists)
+						{
+							idle_state.last_exists = st.value().messages;
+							emit(BM_WATCH_FLAGS_CHANGED);
 						}
 					}
 
-					// Sleep 15s in 250ms slices for responsive stop
-					for (int i = 0; i < 60 && !bm::is_cancelled(watch->cancel); ++i)
-					{
-						std::this_thread::sleep_for(std::chrono::milliseconds(250));
-					}
+					sleep_cancelable(15000);
 				}
 			});
 

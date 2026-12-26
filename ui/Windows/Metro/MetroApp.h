@@ -5,6 +5,7 @@
 #include "../../Common/OAuthVaultHelper.h"
 #include "../Common/UiSwitcher.h"
 #include "../../Common/EditorLspController.h"
+#include "../../Common/IdleWatchManager.h"
 #include "MetroAnim.h"
 #include "MetroHtmlCanvas.h"
 #include "MetroIcons.h"
@@ -134,6 +135,7 @@ private:
     bool RegisterAccountInCore(const SavedAccount& acc);
     static void BURNMAIL_CALL OnTokenRefreshedStatic(const char* account_id, const bm_oauth_tokens_t* new_tokens, void* user_data);
     void ConfigureAutoRefreshTimer(int minutes, bool persist);
+    void SyncIdleWatchers();
     void StartOutlookOAuthFlow(bool direct_proxy, const std::string& hint_email);
     void RebuildNavItems();
     void RefreshAccountFoldersAsync(const std::string& account_id, bool refresh_remote);
@@ -345,6 +347,7 @@ private:
     D2D1_RECT_F             flyout_phone_rect_{};
 
     int                     auto_refresh_minutes_ = BurnMail::UiCommon::kDefaultAutoRefreshMinutes;
+    BurnMail::UiCommon::IdleWatchManager idle_watch_;
     bool                    oauth_in_progress_    = false;
     D2D1_RECT_F             phone_back_rect_{};
     D2D1_RECT_F             phone_folder_hdr_rect_{};
