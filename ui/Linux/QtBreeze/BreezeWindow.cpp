@@ -4,8 +4,13 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QCloseEvent>
 #include <QDateTime>
 #include <QDesktopServices>
+#if defined(Q_OS_LINUX)
+#include <QDBusConnection>
+#include <QDBusMessage>
+#endif
 #include <QDialog>
 #include <QFileDialog>
 #include <QFormLayout>
@@ -208,6 +213,7 @@ BreezeWindow::BreezeWindow(QWidget* parent) : QMainWindow(parent) {
     BuildUi();
     WireShortcuts();
     ApplyTheme();
+    SetupSystemTray();
 
     accounts_ = LoadAccountsFromVault();
     bool direct = !accounts_.empty() && accounts_.front().direct_proxy;
@@ -241,6 +247,9 @@ BreezeWindow::BreezeWindow(QWidget* parent) : QMainWindow(parent) {
 }
 
 BreezeWindow::~BreezeWindow() {
+    if (tray_icon_) {
+        tray_icon_->hide();
+    }
     idle_watch_.StopAll();
     if (client_) {
         bm_client_destroy(client_);
@@ -827,8 +836,91 @@ void BreezeWindow::resizeEvent(QResizeEvent* event) {
     RelayoutActiveHtml();
 }
 
+void BreezeWindow::SetupSystemTray() {
+    if (!QSystemTrayIcon::isSystemTrayAvailable()) return;
+    qApp->setQuitOnLastWindowClosed(false);
+
+    tray_icon_ = new QSystemTrayIcon(MakeBurnMailLogoIcon(32), this);
+    tray_icon_->setToolTip(QStringLiteral("BurnMail — KDE Breeze (IMAP IDLE Active)"));
+
+    auto* menu = new QMenu(this);
+    auto* act_open = menu->addAction(QStringLiteral("Open BurnMail"));
+    auto* act_sync = menu->addAction(QStringLiteral("Sync Now"));
+    menu->addSeparator();
+    auto* act_quit = menu->addAction(QStringLiteral("Quit BurnMail"));
+
+    connect(act_open, &QAction::triggered, this, [this]() {
+        showNormal();
+        raise();
+        activateWindow();
+    });
+    connect(act_sync, &QAction::triggered, this, [this]() {
+        SyncCurrentViewAsync();
+    });
+    connect(act_quit, &QAction::triggered, this, [this]() {
+        really_quit_ = true;
+        if (tray_icon_) tray_icon_->hide();
+        SaveSettings();
+        qApp->quit();
+    });
+    connect(tray_icon_, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
+        if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) {
+            if (isVisible() && !isMinimized()) {
+                hide();
+            } else {
+                showNormal();
+                raise();
+                activateWindow();
+            }
+        }
+    });
+
+    tray_icon_->setContextMenu(menu);
+    tray_icon_->show();
+}
+
+void BreezeWindow::SendSystemNotification(const QString& title, const QString& body) {
+#if defined(Q_OS_LINUX)
+    auto bus = QDBusConnection::sessionBus();
+    if (bus.isConnected()) {
+        QDBusMessage msg = QDBusMessage::createMethodCall(
+            QStringLiteral("org.freedesktop.Notifications"),
+            QStringLiteral("/org/freedesktop/Notifications"),
+            QStringLiteral("org.freedesktop.Notifications"),
+            QStringLiteral("Notify"));
+        QVariantMap hints;
+        hints.insert(QStringLiteral("category"), QStringLiteral("email.arrived"));
+        hints.insert(QStringLiteral("desktop-entry"), QStringLiteral("top.lincube.BurnMail.Breeze"));
+        hints.insert(QStringLiteral("urgency"), static_cast<uchar>(1));
+        msg << QStringLiteral("BurnMail")
+            << static_cast<quint32>(0)
+            << QStringLiteral("mail-unread")
+            << title
+            << body
+            << QStringList()
+            << hints
+            << static_cast<qint32>(5000);
+        if (bus.send(msg)) return;
+    }
+#endif
+    if (tray_icon_ && tray_icon_->isVisible()) {
+        tray_icon_->showMessage(title, body, MakeBurnMailLogoIcon(48), 5000);
+    }
+}
+
 void BreezeWindow::closeEvent(QCloseEvent* event) {
     SaveSettings();
+    if (!really_quit_ && tray_icon_ && tray_icon_->isVisible()) {
+        event->ignore();
+        hide();
+        if (!shown_tray_hint_) {
+            shown_tray_hint_ = true;
+            SendSystemNotification(
+                QStringLiteral("BurnMail is running in the background"),
+                QStringLiteral("IMAP IDLE stays connected for instant mail. Click the tray icon to reopen."));
+        }
+        return;
+    }
     QMainWindow::closeEvent(event);
 }
 
@@ -921,9 +1013,16 @@ void BreezeWindow::StartOutlookOAuthFlow(bool direct_proxy, const std::string& h
 }
 
 void BreezeWindow::SyncIdleWatchers() {
-    idle_watch_.SetCallback([this](const std::string&, const std::string&, bm_watch_event_kind_t kind) {
+    idle_watch_.SetCallback([this](const std::string& account_id, const std::string& folder_id, bm_watch_event_kind_t kind) {
         if (kind == BM_WATCH_NEW_MAIL || kind == BM_WATCH_FLAGS_CHANGED) {
-            QMetaObject::invokeMethod(this, [this]() {
+            QMetaObject::invokeMethod(this, [this, account_id, folder_id, kind]() {
+                if (kind == BM_WATCH_NEW_MAIL) {
+                    QString who = QString::fromUtf8(EmailForAccountId(account_id).c_str());
+                    QString fld = QString::fromUtf8(folder_id.c_str());
+                    SendSystemNotification(
+                        QStringLiteral("New Mail in BurnMail"),
+                        QStringLiteral("%1 (%2)").arg(who, fld));
+                }
                 if (!syncing_ && client_ && !accounts_.empty()) {
                     SyncCurrentViewAsync();
                 }

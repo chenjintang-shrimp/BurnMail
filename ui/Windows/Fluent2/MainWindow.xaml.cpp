@@ -122,6 +122,41 @@ MainWindow::MainWindow()
             if (auto hSm = static_cast<HICON>(LoadImageW(hi, MAKEINTRESOURCEW(101), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR))) {
                 SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(hSm));
             }
+            auto dq_tray = DispatcherQueue();
+            auto alive_tray = alive_;
+            tray_.Initialize(
+                hwnd, hi, 101,
+                L"LinCube.BurnMail.Fluent2", L"BurnMail (Fluent 2)",
+                {
+                    [this, dq_tray, alive_tray]() {
+                        if (!alive_tray->load(std::memory_order_acquire)) return;
+                        dq_tray.TryEnqueue([this, alive_tray]() {
+                            if (alive_tray->load(std::memory_order_acquire)) tray_.RestoreFromTray();
+                        });
+                    },
+                    [this, dq_tray, alive_tray]() {
+                        if (!alive_tray->load(std::memory_order_acquire)) return;
+                        dq_tray.TryEnqueue([this, alive_tray]() {
+                            if (alive_tray->load(std::memory_order_acquire)) TriggerBackgroundAutoRefresh();
+                        });
+                    },
+                    [this, dq_tray, alive_tray]() {
+                        if (!alive_tray->load(std::memory_order_acquire)) return;
+                        dq_tray.TryEnqueue([this, alive_tray]() {
+                            if (!alive_tray->load(std::memory_order_acquire)) return;
+                            really_quit_ = true;
+                            tray_.Shutdown();
+                            this->Close();
+                        });
+                    }
+                }
+            );
+            appWin.Closing([this](auto const&, Microsoft::UI::Windowing::AppWindowClosingEventArgs const& args) {
+                if (!really_quit_) {
+                    args.Cancel(true);
+                    tray_.HideToTray();
+                }
+            });
         }
     }
 
@@ -197,6 +232,7 @@ MainWindow::MainWindow()
 MainWindow::~MainWindow()
 {
     alive_->store(false, std::memory_order_release);
+    tray_.Shutdown();
     if (auto_refresh_timer_) {
         auto_refresh_timer_.Stop();
     }
@@ -297,11 +333,16 @@ void MainWindow::SyncIdleWatchers()
 {
     auto alive = alive_;
     auto dq    = DispatcherQueue();
-    idle_watch_.SetCallback([this, alive, dq](const std::string&, const std::string&, bm_watch_event_kind_t kind) {
+    idle_watch_.SetCallback([this, alive, dq](const std::string& account_id, const std::string& folder_id, bm_watch_event_kind_t kind) {
         if (!alive->load(std::memory_order_acquire)) return;
         if (kind == BM_WATCH_NEW_MAIL || kind == BM_WATCH_FLAGS_CHANGED) {
-            dq.TryEnqueue([this, alive]() {
+            dq.TryEnqueue([this, alive, account_id, folder_id, kind]() {
                 if (!alive->load(std::memory_order_acquire)) return;
+                if (kind == BM_WATCH_NEW_MAIL) {
+                    std::wstring who = Utf8ToW(EmailForAccountId(account_id).c_str());
+                    tray_.ShowNotification(L"New Mail in BurnMail",
+                        who + L" (" + Utf8ToW(folder_id.c_str()) + L")");
+                }
                 TriggerBackgroundAutoRefresh();
             });
         }

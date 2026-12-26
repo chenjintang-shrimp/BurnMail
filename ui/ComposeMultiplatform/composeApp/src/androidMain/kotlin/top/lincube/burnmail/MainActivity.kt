@@ -1,7 +1,10 @@
 package top.lincube.burnmail
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -33,6 +36,10 @@ class MainActivity : ComponentActivity() {
         pendingSaveCallback = null
     }
 
+    private val notificationPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* Permission granted or denied; channels are already created */ }
+
     private fun parseStyleIntent(intent: Intent?) {
         val raw = intent?.getStringExtra("style")?.lowercase() ?: return
         styleOverride = when (raw) {
@@ -43,12 +50,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun ensureNotificationPermission() {
+        BurnMailNotifications.ensureChannels(this)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         parseStyleIntent(intent)
 
         AndroidPlatformHost.init(this)
+        ensureNotificationPermission()
         AndroidPlatformHost.launchOpenDocuments = { cb ->
             pendingOpenCallback = cb
             openDocsLauncher.launch(arrayOf("*/*"))

@@ -6,6 +6,7 @@
 #include "../../Common/EditorLspController.h"
 #include "../../Common/IdleWatchManager.h"
 #include "../../Common/OAuthVaultHelper.h"
+#include "../Common/LinuxDbusTrayNotifier.h"
 
 #include <adwaita.h>
 #include <burnmail/burnmail.h>
@@ -100,6 +101,8 @@ private:
     void UpdateThemeButtonIcon();
     void SetSyncBusy(bool busy, const std::string& subtitle = {});
     void ShowToast(const std::string& text);
+    void RestoreFromTray();
+    void QuitApplication();
 
     // Async helpers
     void PostUi(std::function<void()> fn);
@@ -197,6 +200,10 @@ private:
     guint       auto_refresh_timer_id_ = 0;
     int         auto_refresh_minutes_ = BurnMail::UiCommon::kDefaultAutoRefreshMinutes;
     BurnMail::UiCommon::IdleWatchManager idle_watch_;
+    BurnMail::LinuxCommon::LinuxDbusTrayNotifier dbus_tray_;
+    bool        really_quit_ = false;
+    bool        holding_app_ = false;
+    bool        shown_tray_hint_ = false;
     bool        oauth_in_progress_ = false;
 
     bool        demo_mode_ = false;

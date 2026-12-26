@@ -204,7 +204,8 @@ data class BurnMailSettings(
     val designStyle: MaterialDesignStyle = MaterialDesignStyle.M3Expressive,
     val accentIndex: Int = 0,
     val useDynamicColor: Boolean = true,
-    val autoRefreshMinutes: Int = 15
+    val autoRefreshMinutes: Int = 15,
+    val keepAliveEnabled: Boolean = true
 )
 
 val kAutoRefreshPresets = listOf(0, 5, 15, 30, 60)

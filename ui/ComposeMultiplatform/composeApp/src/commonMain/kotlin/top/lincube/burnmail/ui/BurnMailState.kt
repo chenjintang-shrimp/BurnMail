@@ -125,7 +125,9 @@ class BurnMailState(private val scope: CoroutineScope) {
                             refreshMessageList()
                             statusText = "Live · IMAP IDLE"
                             if (eventKind == WatchEvents.NEW_MAIL) {
-                                snackbarMessage = "New mail received ($accountId)"
+                                val email = accounts.firstOrNull { it.accountId == accountId }?.email ?: accountId
+                                snackbarMessage = "New mail received ($email)"
+                                PlatformServices.showNotification("New Mail in BurnMail", "$email ($folderId)")
                             }
                         }
                     }
@@ -149,6 +151,14 @@ class BurnMailState(private val scope: CoroutineScope) {
         accounts.forEach { bridge.accountUpsert(it) }
         restartAutoRefreshLoop()
 
+        PlatformServices.registerExternalSyncHandler {
+            scope.launch(Dispatchers.Main) {
+                if (!syncing && accounts.isNotEmpty() && clientOpen) {
+                    syncCurrentView()
+                }
+            }
+        }
+
         if (accounts.isNotEmpty()) {
             statusText = "Live · IMAP IDLE"
             refreshFoldersForAll(refreshRemote = false)
@@ -158,14 +168,26 @@ class BurnMailState(private val scope: CoroutineScope) {
             restartIdleWatches()
         } else {
             statusText = "No account connected"
+            syncKeepAliveState()
         }
     }
 
     fun dispose() {
+        PlatformServices.registerExternalSyncHandler(null)
         autoRefreshJob?.cancel()
         idleSyncDebounceJob?.cancel()
         stopIdleWatches()
         bridge.closeClient()
+    }
+
+    private fun syncKeepAliveState() {
+        val active = settings.keepAliveEnabled && accounts.isNotEmpty()
+        val detail = if (accounts.size == 1) {
+            "Listening on ${accounts.first().email} · IMAP IDLE"
+        } else {
+            "Listening on ${accounts.size} accounts · IMAP IDLE"
+        }
+        PlatformServices.setKeepAliveRunning(active, detail)
     }
 
     private fun stopIdleWatches() {
@@ -178,13 +200,17 @@ class BurnMailState(private val scope: CoroutineScope) {
 
     private fun restartIdleWatches() {
         stopIdleWatches()
-        if (!clientOpen) return
+        if (!clientOpen) {
+            syncKeepAliveState()
+            return
+        }
         for (acc in accounts) {
             val h = bridge.watchFolderStart(acc.accountId, "INBOX")
             if (h != 0L) {
                 activeWatches[acc.accountId] = h
             }
         }
+        syncKeepAliveState()
     }
 
     private fun ensureClientOpen(directProxy: Boolean): Boolean {
@@ -198,9 +224,11 @@ class BurnMailState(private val scope: CoroutineScope) {
 
     fun updateSettings(newSettings: BurnMailSettings) {
         val refreshChanged = settings.autoRefreshMinutes != newSettings.autoRefreshMinutes
+        val keepAliveChanged = settings.keepAliveEnabled != newSettings.keepAliveEnabled
         settings = newSettings
         PlatformServices.saveSettings(newSettings)
         if (refreshChanged) restartAutoRefreshLoop()
+        if (keepAliveChanged) syncKeepAliveState()
     }
 
     private fun restartAutoRefreshLoop() {

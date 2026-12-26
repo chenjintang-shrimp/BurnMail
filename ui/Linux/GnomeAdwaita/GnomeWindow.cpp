@@ -155,6 +155,26 @@ GnomeWindow::GnomeWindow(AdwApplication* app, bool demo_mode, const std::string&
     if (demo_mode_) {
         LoadDemoData();
     } else {
+        auto alive = alive_;
+        dbus_tray_.Initialize(
+            "top.lincube.BurnMail.Gnome",
+            "BurnMail",
+            "mail-unread",
+            {
+                [this, alive]() {
+                    if (!alive->load(std::memory_order_acquire)) return;
+                    PostUi([this]() { RestoreFromTray(); });
+                },
+                [this, alive]() {
+                    if (!alive->load(std::memory_order_acquire)) return;
+                    PostUi([this]() { TriggerSync(); });
+                },
+                [this, alive]() {
+                    if (!alive->load(std::memory_order_acquire)) return;
+                    PostUi([this]() { QuitApplication(); });
+                }
+            }
+        );
         InitClient();
         LoadSavedAccounts();
         ConfigureAutoRefreshTimer(BurnMail::UiCommon::LoadAutoRefreshMinutes(), false);
@@ -171,6 +191,11 @@ GnomeWindow::GnomeWindow(AdwApplication* app, bool demo_mode, const std::string&
 
 GnomeWindow::~GnomeWindow() {
     alive_->store(false, std::memory_order_release);
+    dbus_tray_.Shutdown();
+    if (holding_app_ && app_) {
+        g_application_release(G_APPLICATION(app_));
+        holding_app_ = false;
+    }
     if (lsp_debounce_id_ != 0) {
         g_source_remove(lsp_debounce_id_);
         lsp_debounce_id_ = 0;
@@ -193,6 +218,28 @@ GnomeWindow::~GnomeWindow() {
 
 void GnomeWindow::Present() {
     gtk_window_present(GTK_WINDOW(window_));
+}
+
+void GnomeWindow::RestoreFromTray() {
+    if (!window_) return;
+    gtk_widget_set_visible(window_, TRUE);
+    gtk_window_present(GTK_WINDOW(window_));
+    if (holding_app_ && app_) {
+        g_application_release(G_APPLICATION(app_));
+        holding_app_ = false;
+    }
+}
+
+void GnomeWindow::QuitApplication() {
+    really_quit_ = true;
+    dbus_tray_.Shutdown();
+    if (holding_app_ && app_) {
+        g_application_release(G_APPLICATION(app_));
+        holding_app_ = false;
+    }
+    if (app_) {
+        g_application_quit(G_APPLICATION(app_));
+    }
 }
 
 void GnomeWindow::PostUi(std::function<void()> fn) {
@@ -279,6 +326,24 @@ void GnomeWindow::BuildUi() {
     window_ = adw_application_window_new(GTK_APPLICATION(app_));
     gtk_window_set_title(GTK_WINDOW(window_), "BurnMail");
     gtk_window_set_default_size(GTK_WINDOW(window_), 1320, 820);
+    g_signal_connect(window_, "close-request", G_CALLBACK(+[](GtkWindow*, gpointer ud) -> gboolean {
+        auto* self = static_cast<GnomeWindow*>(ud);
+        if (!self->really_quit_ && !self->demo_mode_ && self->dbus_tray_.IsConnected()) {
+            if (!self->holding_app_ && self->app_) {
+                g_application_hold(G_APPLICATION(self->app_));
+                self->holding_app_ = true;
+            }
+            gtk_widget_set_visible(self->window_, FALSE);
+            if (!self->shown_tray_hint_) {
+                self->shown_tray_hint_ = true;
+                self->dbus_tray_.ShowNotification(
+                    "BurnMail is running in the background",
+                    "IMAP IDLE stays connected for instant mail. Click the tray icon to reopen.");
+            }
+            return TRUE;
+        }
+        return FALSE;
+    }), this);
 
     toast_overlay_ = ADW_TOAST_OVERLAY(adw_toast_overlay_new());
     adw_application_window_set_content(ADW_APPLICATION_WINDOW(window_), GTK_WIDGET(toast_overlay_));
@@ -811,7 +876,7 @@ void GnomeWindow::SetupActions() {
     add_action("sync",     "F5",         [](GnomeWindow* w) { w->TriggerSync(); });
     add_action("search",   "<Primary>f", [](GnomeWindow* w) { w->ToggleSearch(); });
     add_action("reply",    "<Primary>r", [](GnomeWindow* w) { w->ToggleQuickReply(); });
-    add_action("quit",     "<Primary>q", [](GnomeWindow* w) { gtk_window_close(GTK_WINDOW(w->window_)); });
+    add_action("quit",     "<Primary>q", [](GnomeWindow* w) { w->QuitApplication(); });
 }
 
 void BURNMAIL_CALL GnomeWindow::OnTokenRefreshedStatic(const char* account_id, const bm_oauth_tokens_t* new_tokens, void* user_data) {
@@ -886,11 +951,19 @@ void GnomeWindow::StartOutlookOAuthFlow(bool direct_proxy, const std::string& hi
 void GnomeWindow::SyncIdleWatchers() {
     if (demo_mode_) return;
     auto alive = alive_;
-    idle_watch_.SetCallback([this, alive](const std::string&, const std::string&, bm_watch_event_kind_t kind) {
+    idle_watch_.SetCallback([this, alive](const std::string& account_id, const std::string& folder_id, bm_watch_event_kind_t kind) {
         if (!alive->load(std::memory_order_acquire)) return;
         if (kind == BM_WATCH_NEW_MAIL || kind == BM_WATCH_FLAGS_CHANGED) {
-            PostUi([this, alive]() {
-                if (!alive->load(std::memory_order_acquire) || demo_mode_ || sync_busy_ || !client_) return;
+            PostUi([this, alive, account_id, folder_id, kind]() {
+                if (!alive->load(std::memory_order_acquire) || demo_mode_) return;
+                if (kind == BM_WATCH_NEW_MAIL) {
+                    std::string who = account_id;
+                    for (const auto& a : accounts_) {
+                        if (a.account_id == account_id) { who = a.email; break; }
+                    }
+                    dbus_tray_.ShowNotification("New Mail in BurnMail", who + " (" + folder_id + ")");
+                }
+                if (sync_busy_ || !client_) return;
                 SyncCurrentScope();
             });
         }

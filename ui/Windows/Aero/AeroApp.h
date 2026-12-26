@@ -6,6 +6,7 @@
 #include "AeroTheme.h"
 #include "CredentialStore.h"
 #include "../Common/UiSwitcher.h"
+#include "../Common/WindowsTrayNotifier.h"
 #include "../../Common/AttachmentHelper.h"
 #include "../../Common/EditorLspController.h"
 #include "../../Common/IdleWatchManager.h"
@@ -294,6 +295,8 @@ private:
 
     int  auto_refresh_minutes_ = BurnMail::UiCommon::kDefaultAutoRefreshMinutes;
     BurnMail::UiCommon::IdleWatchManager idle_watch_;
+    BurnMail::WinCommon::WindowsTrayNotifier tray_;
+    bool really_quit_          = false;
     bool oauth_in_progress_    = false;
 
     std::mutex                         ui_mutex_;

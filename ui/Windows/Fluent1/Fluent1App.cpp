@@ -709,6 +709,16 @@ bool Fluent1App::Initialize(HINSTANCE hinst, int show_cmd) {
     UpdateWindow(hwnd_);
     UpdateMaximizeGlyph();
 
+    tray_.Initialize(
+        hwnd_, hinst_, 101,
+        L"LinCube.BurnMail.Fluent1", L"BurnMail (Fluent 1)",
+        {
+            [this]() { PostUiTask([this]() { tray_.RestoreFromTray(); }); },
+            [this]() { PostUiTask([this]() { SyncCurrentViewAsync(); }); },
+            [this]() { PostUiTask([this]() { really_quit_ = true; DestroyWindow(hwnd_); }); }
+        }
+    );
+
     if (!accounts_.empty()) {
         status_sub_tb_.Text(L"Connecting...");
         for (const auto& acc : accounts_) {
@@ -805,7 +815,16 @@ LRESULT Fluent1App::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
             DrainUiTasks();
             return 0;
 
+        case WM_CLOSE:
+            if (!really_quit_) {
+                tray_.HideToTray();
+                return 0;
+            }
+            DestroyWindow(hwnd_);
+            return 0;
+
         case WM_DESTROY:
+            tray_.Shutdown();
             SaveSettingsToRegistry();
             PostQuitMessage(0);
             return 0;
@@ -1907,11 +1926,17 @@ void Fluent1App::StartOutlookOAuthFlow(bool direct_proxy, const std::string& hin
 
 void Fluent1App::SyncIdleWatchers() {
     auto alive = alive_;
-    idle_watch_.SetCallback([this, alive](const std::string&, const std::string&, bm_watch_event_kind_t kind) {
+    idle_watch_.SetCallback([this, alive](const std::string& account_id, const std::string& folder_id, bm_watch_event_kind_t kind) {
         if (!alive->load(std::memory_order_acquire)) return;
         if (kind == BM_WATCH_NEW_MAIL || kind == BM_WATCH_FLAGS_CHANGED) {
-            PostUiTask([this, alive]() {
-                if (!alive->load(std::memory_order_acquire) || syncing_ || !client_) return;
+            PostUiTask([this, alive, account_id, folder_id, kind]() {
+                if (!alive->load(std::memory_order_acquire)) return;
+                if (kind == BM_WATCH_NEW_MAIL) {
+                    std::wstring who = Utf8ToW(EmailForAccountId(account_id).c_str());
+                    tray_.ShowNotification(L"New Mail in BurnMail",
+                        who + L" (" + Utf8ToW(folder_id.c_str()) + L")");
+                }
+                if (syncing_ || !client_) return;
                 SyncCurrentViewAsync();
             });
         }

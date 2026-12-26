@@ -129,6 +129,9 @@ target("ui_linux_qtbreeze")
         add_rules("qt.widgetapp")
         add_deps("burnmail_core")
         add_frameworks("QtWidgets", "QtSvg")
+        if is_plat("linux") then
+            add_frameworks("QtDBus")
+        end
         add_files("QtHtmlWidget.h", "BreezeWindow.h")
         if is_plat("windows") then
             add_syslinks("advapi32", "shell32")

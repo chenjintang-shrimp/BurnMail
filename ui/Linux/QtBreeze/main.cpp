@@ -12,7 +12,8 @@ namespace {
 
 QIcon BuildBurnMailBreezeIcon() {
     QIcon icon;
-    QSvgRenderer renderer(QByteArray(BurnMail::Breeze::kBurnMailBreezeIconSvg));
+    QByteArray svg_bytes(BurnMail::Breeze::kBurnMailBreezeIconSvg);
+    QSvgRenderer renderer(svg_bytes);
     if (!renderer.isValid()) return icon;
     for (int sz : {16, 24, 32, 48, 64, 128, 256}) {
         QPixmap pm(sz, sz);

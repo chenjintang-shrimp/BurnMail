@@ -23,6 +23,7 @@
 #include <QScrollArea>
 #include <QSplitter>
 #include <QStackedWidget>
+#include <QSystemTrayIcon>
 #include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
@@ -80,6 +81,8 @@ private:
     void SaveSettings() const;
 
     void ShowToast(const QString& title, const QString& body);
+    void SetupSystemTray();
+    void SendSystemNotification(const QString& title, const QString& body);
     void PositionToast();
     void UpdateStatusBar();
 
@@ -196,6 +199,9 @@ private:
     QTimer*  auto_refresh_timer_ = nullptr;
     int      auto_refresh_minutes_ = BurnMail::UiCommon::kDefaultAutoRefreshMinutes;
     BurnMail::UiCommon::IdleWatchManager idle_watch_;
+    QSystemTrayIcon* tray_icon_    = nullptr;
+    bool     really_quit_          = false;
+    bool     shown_tray_hint_      = false;
     bool     oauth_in_progress_    = false;
 
     // Core & App state

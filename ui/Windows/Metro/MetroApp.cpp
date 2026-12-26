@@ -177,6 +177,7 @@ MetroApp::MetroApp() {
 
 MetroApp::~MetroApp() {
     alive_->store(false, std::memory_order_release);
+    tray_.Shutdown();
     idle_watch_.StopAll();
     if (client_) {
         bm_client_destroy(client_);
@@ -489,6 +490,11 @@ bool MetroApp::Initialize(HINSTANCE hinst, int show_cmd) {
     }
     RebuildNavItems();
     ConfigureAutoRefreshTimer(BurnMail::UiCommon::LoadAutoRefreshMinutes(), false);
+    tray_.Initialize(hwnd_, hinst_, 101, L"LinCube.BurnMail.Metro", L"BurnMail", {
+        [this]() { tray_.RestoreFromTray(); },
+        [this]() { if (!syncing_ && client_ && !accounts_.empty()) SyncCurrentViewAsync(); },
+        [this]() { really_quit_ = true; DestroyWindow(hwnd_); }
+    });
 
     html_canvas_.SetOnImageReady([this, alive = alive_]() {
         if (!alive->load(std::memory_order_acquire)) return;
@@ -907,7 +913,16 @@ LRESULT MetroApp::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
 
+        case WM_CLOSE:
+            if (!really_quit_) {
+                tray_.HideToTray();
+                return 0;
+            }
+            DestroyWindow(hwnd_);
+            return 0;
+
         case WM_DESTROY:
+            tray_.Shutdown();
             KillTimer(hwnd_, kAutoRefreshTimerId);
             SaveSettingsToRegistry();
             PostQuitMessage(0);
@@ -3476,12 +3491,17 @@ void MetroApp::StartOutlookOAuthFlow(bool direct_proxy, const std::string& hint_
 
 void MetroApp::SyncIdleWatchers() {
     auto alive = alive_;
-    idle_watch_.SetCallback([this, alive](const std::string&, const std::string&, bm_watch_event_kind_t kind) {
+    idle_watch_.SetCallback([this, alive](const std::string& acc_id, const std::string& folder_id, bm_watch_event_kind_t kind) {
         if (!alive->load(std::memory_order_acquire)) return;
         if (kind == BM_WATCH_NEW_MAIL || kind == BM_WATCH_FLAGS_CHANGED) {
-            PostUiTask([this, alive]() {
-                if (!alive->load(std::memory_order_acquire) || syncing_ || !client_) return;
-                SyncCurrentViewAsync();
+            PostUiTask([this, alive, acc_id, folder_id, kind]() {
+                if (!alive->load(std::memory_order_acquire) || !client_) return;
+                if (kind == BM_WATCH_NEW_MAIL) {
+                    tray_.ShowNotification(
+                        L"New Mail",
+                        L"New message arrived in " + Utf8ToW(EmailForAccountId(acc_id).c_str()) + L" (" + Utf8ToW(folder_id.c_str()) + L")");
+                }
+                if (!syncing_) SyncCurrentViewAsync();
             });
         }
     });

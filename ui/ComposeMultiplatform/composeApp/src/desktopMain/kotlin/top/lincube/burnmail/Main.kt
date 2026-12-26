@@ -1,5 +1,6 @@
 package top.lincube.burnmail
 
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -12,6 +13,7 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.skia.EncodedImageFormat
+import top.lincube.burnmail.core.DesktopTrayController
 import top.lincube.burnmail.core.MaterialDesignStyle
 import top.lincube.burnmail.core.PlatformServices
 import top.lincube.burnmail.ui.BurnMailApp
@@ -41,8 +43,36 @@ fun main(args: Array<String>) {
         var activeStyle by remember {
             mutableStateOf(styleArg ?: PlatformServices.loadSettings().designStyle)
         }
+        var isWindowVisible by remember { mutableStateOf(true) }
+
+        DisposableEffect(Unit) {
+            DesktopTrayController.install(
+                onRestoreWindow = {
+                    isWindowVisible = true
+                    state.isMinimized = false
+                },
+                onQuitApp = {
+                    DesktopTrayController.uninstall()
+                    exitApplication()
+                }
+            )
+            onDispose {
+                DesktopTrayController.uninstall()
+            }
+        }
+
         Window(
-            onCloseRequest = ::exitApplication,
+            visible = isWindowVisible,
+            onCloseRequest = {
+                val keepAlive = PlatformServices.loadSettings().keepAliveEnabled
+                if (keepAlive && DesktopTrayController.isActive) {
+                    isWindowVisible = false
+                    DesktopTrayController.notifyHiddenOnce()
+                } else {
+                    DesktopTrayController.uninstall()
+                    exitApplication()
+                }
+            },
             state = state,
             title = "BurnMail",
             icon = painterResource(eraBrandDrawable(activeStyle))

@@ -4,6 +4,7 @@
 #include "../../Common/AttachmentHelper.h"
 #include "../../Common/OAuthVaultHelper.h"
 #include "../Common/UiSwitcher.h"
+#include "../Common/WindowsTrayNotifier.h"
 #include "../../Common/EditorLspController.h"
 #include "../../Common/IdleWatchManager.h"
 #include "MetroAnim.h"
@@ -348,6 +349,8 @@ private:
 
     int                     auto_refresh_minutes_ = BurnMail::UiCommon::kDefaultAutoRefreshMinutes;
     BurnMail::UiCommon::IdleWatchManager idle_watch_;
+    BurnMail::WinCommon::WindowsTrayNotifier tray_;
+    bool                    really_quit_          = false;
     bool                    oauth_in_progress_    = false;
     D2D1_RECT_F             phone_back_rect_{};
     D2D1_RECT_F             phone_folder_hdr_rect_{};

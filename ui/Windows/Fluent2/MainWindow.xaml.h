@@ -7,6 +7,7 @@
 #include "../../Common/IdleWatchManager.h"
 #include "../../Common/OAuthVaultHelper.h"
 #include "../../Common/AttachmentHelper.h"
+#include "../Common/WindowsTrayNotifier.h"
 
 #include <string>
 #include <unordered_map>
@@ -181,6 +182,8 @@ namespace winrt::BurnMailFluent2::implementation
         winrt::Microsoft::UI::Xaml::DispatcherTimer auto_refresh_timer_{ nullptr };
         int  auto_refresh_minutes_ = BurnMail::UiCommon::kDefaultAutoRefreshMinutes;
         BurnMail::UiCommon::IdleWatchManager idle_watch_;
+        BurnMail::WinCommon::WindowsTrayNotifier tray_;
+        bool really_quit_ = false;
         bool syncing_ = false;
         bool oauth_in_progress_ = false;
     };

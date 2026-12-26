@@ -5,8 +5,12 @@ import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.system.Os
+import top.lincube.burnmail.BurnMailIdleService
+import top.lincube.burnmail.BurnMailNotifications
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -32,6 +36,8 @@ object AndroidPlatformHost {
 
     var launchOpenDocuments: (((List<Uri>) -> Unit) -> Unit)? = null
     var launchCreateDocument: ((String, (Uri?) -> Unit) -> Unit)? = null
+    @Volatile
+    var onSyncNowRequested: (() -> Unit)? = null
 
     fun init(context: Context) {
         val app = context.applicationContext
@@ -66,6 +72,8 @@ actual object PlatformServices {
     actual val platformName: String = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
 
     actual val supportsDynamicColor: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    actual val supportsKeepAliveService: Boolean = true
+    actual val supportsBatteryOptimizationWhitelist: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
     actual val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 
     private fun filesDir(): File = AndroidPlatformHost.appContext.filesDir
@@ -178,6 +186,51 @@ actual object PlatformServices {
     }
 
     actual fun createBridge(): BurnMailBridge = JniBurnMailBridge(nativeLoaded)
+
+    actual fun showNotification(title: String, body: String) {
+        BurnMailNotifications.showMailNotification(AndroidPlatformHost.appContext, title, body)
+    }
+
+    actual fun setKeepAliveRunning(enabled: Boolean, statusDetail: String) {
+        val ctx = AndroidPlatformHost.appContext
+        if (enabled) {
+            BurnMailIdleService.start(ctx, statusDetail)
+        } else {
+            BurnMailIdleService.stop(ctx)
+        }
+    }
+
+    actual fun isBatteryOptimizationIgnored(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        val ctx = AndroidPlatformHost.appContext
+        val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+        return pm.isIgnoringBatteryOptimizations(ctx.packageName)
+    }
+
+    actual fun requestIgnoreBatteryOptimizations(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
+        val ctx = AndroidPlatformHost.appContext
+        return runCatching {
+            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = Uri.parse("package:${ctx.packageName}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(intent)
+            true
+        }.getOrElse {
+            runCatching {
+                val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                ctx.startActivity(fallback)
+                true
+            }.getOrDefault(false)
+        }
+    }
+
+    actual fun registerExternalSyncHandler(handler: (() -> Unit)?) {
+        AndroidPlatformHost.onSyncNowRequested = handler
+    }
 }
 
 @Composable

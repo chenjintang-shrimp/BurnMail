@@ -17,6 +17,7 @@ import org.jetbrains.skia.Image
 import platform.Foundation.*
 import platform.UIKit.UIApplication
 import platform.UIKit.UIDevice
+import platform.UserNotifications.*
 
 actual object PlatformServices {
     private val json = Json {
@@ -29,6 +30,8 @@ actual object PlatformServices {
         "${UIDevice.currentDevice.systemName} ${UIDevice.currentDevice.systemVersion}"
 
     actual val supportsDynamicColor: Boolean = false
+    actual val supportsKeepAliveService: Boolean = false
+    actual val supportsBatteryOptimizationWhitelist: Boolean = false
     actual val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 
     private fun docsDir(): String {
@@ -98,6 +101,41 @@ actual object PlatformServices {
     }
 
     actual fun createBridge(): BurnMailBridge = IosBurnMailBridge()
+
+    private var iosNotifRequested = false
+
+    actual fun showNotification(title: String, body: String) {
+        val center = UNUserNotificationCenter.currentNotificationCenter()
+        if (!iosNotifRequested) {
+            iosNotifRequested = true
+            center.requestAuthorizationWithOptions(
+                UNAuthorizationOptionAlert or UNAuthorizationOptionSound or UNAuthorizationOptionBadge
+            ) { _, _ -> }
+        }
+        val content = UNMutableNotificationContent().apply {
+            setTitle(title.ifBlank { "BurnMail" })
+            setBody(body)
+            setSound(UNNotificationSound.defaultSound())
+        }
+        val req = UNNotificationRequest.requestWithIdentifier(
+            identifier = "burnmail-${NSDate().timeIntervalSince1970}",
+            content = content,
+            trigger = null
+        )
+        center.addNotificationRequest(req, withCompletionHandler = null)
+    }
+
+    actual fun setKeepAliveRunning(enabled: Boolean, statusDetail: String) {
+        // iOS manages background fetch via BGAppRefreshTask / APNs
+    }
+
+    actual fun isBatteryOptimizationIgnored(): Boolean = true
+
+    actual fun requestIgnoreBatteryOptimizations(): Boolean = false
+
+    actual fun registerExternalSyncHandler(handler: (() -> Unit)?) {
+        // Handled by iOS scene lifecycle
+    }
 }
 
 @Composable

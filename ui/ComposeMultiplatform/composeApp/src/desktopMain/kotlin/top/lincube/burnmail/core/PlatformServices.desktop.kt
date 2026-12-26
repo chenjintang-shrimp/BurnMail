@@ -10,14 +10,124 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.jetbrains.skia.Image
+import java.awt.BasicStroke
+import java.awt.Color as AwtColor
 import java.awt.Desktop
 import java.awt.FileDialog
 import java.awt.Frame
+import java.awt.GradientPaint
+import java.awt.MenuItem
+import java.awt.PopupMenu
+import java.awt.RenderingHints
+import java.awt.SystemTray
+import java.awt.TrayIcon
+import java.awt.image.BufferedImage
 import java.io.File
 import java.net.URI
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+object DesktopTrayController {
+    @Volatile
+    private var trayIcon: TrayIcon? = null
+    @Volatile
+    private var onRestore: (() -> Unit)? = null
+    @Volatile
+    private var onSync: (() -> Unit)? = null
+    @Volatile
+    private var onQuit: (() -> Unit)? = null
+    @Volatile
+    private var shownHideHint = false
+
+    val isActive: Boolean
+        get() = trayIcon != null
+
+    fun setSyncHandler(handler: (() -> Unit)?) {
+        onSync = handler
+    }
+
+    fun install(onRestoreWindow: () -> Unit, onQuitApp: () -> Unit): Boolean {
+        onRestore = onRestoreWindow
+        onQuit = onQuitApp
+        if (trayIcon != null) return true
+        if (!runCatching { SystemTray.isSupported() }.getOrDefault(false)) return false
+
+        return runCatching {
+            val tray = SystemTray.getSystemTray()
+            val menu = PopupMenu("BurnMail").apply {
+                add(MenuItem("Open BurnMail").apply {
+                    addActionListener { onRestore?.invoke() }
+                })
+                add(MenuItem("Sync Now").apply {
+                    addActionListener { onSync?.invoke() }
+                })
+                addSeparator()
+                add(MenuItem("Quit BurnMail").apply {
+                    addActionListener { onQuit?.invoke() }
+                })
+            }
+            val icon = TrayIcon(renderTrayIconImage(), "BurnMail — IMAP IDLE Active", menu).apply {
+                isImageAutoSize = true
+                addActionListener { onRestore?.invoke() }
+            }
+            tray.add(icon)
+            trayIcon = icon
+            true
+        }.getOrDefault(false)
+    }
+
+    fun notifyHiddenOnce() {
+        if (!shownHideHint) {
+            shownHideHint = true
+            showNotification(
+                "BurnMail is running in the background",
+                "IMAP IDLE stays connected for instant mail. Click the tray icon to reopen."
+            )
+        }
+    }
+
+    fun showNotification(title: String, body: String) {
+        val icon = trayIcon ?: return
+        runCatching {
+            icon.displayMessage(title, body, TrayIcon.MessageType.INFO)
+        }
+    }
+
+    fun updateTooltip(detail: String) {
+        val icon = trayIcon ?: return
+        runCatching {
+            icon.toolTip = if (detail.isBlank()) "BurnMail" else "BurnMail — $detail"
+        }
+    }
+
+    fun uninstall() {
+        val icon = trayIcon ?: return
+        trayIcon = null
+        runCatching {
+            SystemTray.getSystemTray().remove(icon)
+        }
+    }
+
+    private fun renderTrayIconImage(): BufferedImage {
+        val img = BufferedImage(32, 32, BufferedImage.TYPE_INT_ARGB)
+        val g = img.createGraphics()
+        try {
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            g.paint = GradientPaint(0f, 0f, AwtColor(0x00, 0x89, 0x7B), 32f, 32f, AwtColor(0x00, 0x4D, 0x40))
+            g.fillRoundRect(2, 2, 28, 28, 10, 10)
+            g.color = AwtColor.WHITE
+            g.stroke = BasicStroke(2.2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+            g.drawRoundRect(7, 10, 18, 13, 3, 3)
+            g.drawPolyline(intArrayOf(8, 16, 24), intArrayOf(11, 17, 11), 3)
+            g.color = AwtColor(0xFF, 0x8F, 0x00)
+            g.fillOval(21, 5, 6, 6)
+        } finally {
+            g.dispose()
+        }
+        return img
+    }
+}
 
 actual object PlatformServices {
     private val json = Json {
@@ -32,6 +142,8 @@ actual object PlatformServices {
         "Desktop (${System.getProperty("os.name") ?: "JVM"})"
 
     actual val supportsDynamicColor: Boolean = false
+    actual val supportsKeepAliveService: Boolean = runCatching { SystemTray.isSupported() }.getOrDefault(false)
+    actual val supportsBatteryOptimizationWhitelist: Boolean = false
     actual val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 
     private fun configDir(): File {
@@ -167,6 +279,24 @@ actual object PlatformServices {
     }
 
     actual fun createBridge(): BurnMailBridge = JniBurnMailBridge(nativeLoaded)
+
+    actual fun showNotification(title: String, body: String) {
+        DesktopTrayController.showNotification(title, body)
+    }
+
+    actual fun setKeepAliveRunning(enabled: Boolean, statusDetail: String) {
+        DesktopTrayController.updateTooltip(
+            if (enabled) statusDetail.ifBlank { "IMAP IDLE Active" } else "Background keep-alive paused"
+        )
+    }
+
+    actual fun isBatteryOptimizationIgnored(): Boolean = true
+
+    actual fun requestIgnoreBatteryOptimizations(): Boolean = false
+
+    actual fun registerExternalSyncHandler(handler: (() -> Unit)?) {
+        DesktopTrayController.setSyncHandler(handler)
+    }
 
     private fun loadDesktopNativeLibs(): Boolean {
         val os = (System.getProperty("os.name") ?: "").lowercase()

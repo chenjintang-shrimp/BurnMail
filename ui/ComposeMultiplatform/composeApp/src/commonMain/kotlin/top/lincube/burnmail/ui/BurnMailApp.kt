@@ -2069,6 +2069,63 @@ private fun SettingsDialog(
 
                 HorizontalDivider()
 
+                // 3b. Notifications & Background Keep-Alive
+                Text("Notifications & Keep-Alive", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                if (PlatformServices.supportsKeepAliveService) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Background Keep-Alive", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                if (PlatformServices.supportsBatteryOptimizationWhitelist)
+                                    "Foreground service keeps IMAP IDLE alive"
+                                else
+                                    "Minimize to system tray when closed",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = state.settings.keepAliveEnabled,
+                            onCheckedChange = { enabled ->
+                                state.updateSettings(state.settings.copy(keepAliveEnabled = enabled))
+                            }
+                        )
+                    }
+                }
+                var batteryIgnored by remember { mutableStateOf(PlatformServices.isBatteryOptimizationIgnored()) }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (PlatformServices.supportsBatteryOptimizationWhitelist) {
+                        FilledTonalButton(
+                            onClick = {
+                                PlatformServices.requestIgnoreBatteryOptimizations()
+                                batteryIgnored = PlatformServices.isBatteryOptimizationIgnored()
+                            }
+                        ) {
+                            Text(
+                                if (batteryIgnored) "Battery: Unrestricted" else "Ignore Battery Optimization",
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            PlatformServices.showNotification(
+                                "BurnMail Notification",
+                                "Instant mail notifications & IMAP IDLE keep-alive are ready!"
+                            )
+                            state.snackbarMessage = "Test notification sent"
+                        }
+                    ) {
+                        Text("Test Notification", maxLines = 1, softWrap = false)
+                    }
+                }
+
+                HorizontalDivider()
+
                 // 4. Connected Accounts
                 Text("Connected Accounts", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 FlowRow(

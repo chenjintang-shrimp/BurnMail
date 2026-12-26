@@ -8,6 +8,7 @@
 #include "../../Common/OAuthVaultHelper.h"
 #include "../../Common/AttachmentHelper.h"
 #include "../Common/UiSwitcher.h"
+#include "../Common/WindowsTrayNotifier.h"
 
 namespace BurnMail::Fluent1 {
 
@@ -294,6 +295,8 @@ private:
     winrt::Windows::UI::Xaml::DispatcherTimer       auto_refresh_timer_{ nullptr };
     int                                             auto_refresh_minutes_ = BurnMail::UiCommon::kDefaultAutoRefreshMinutes;
     BurnMail::UiCommon::IdleWatchManager            idle_watch_;
+    BurnMail::WinCommon::WindowsTrayNotifier        tray_;
+    bool                                            really_quit_ = false;
     bool                                            oauth_in_progress_ = false;
 
     // Style & layout state

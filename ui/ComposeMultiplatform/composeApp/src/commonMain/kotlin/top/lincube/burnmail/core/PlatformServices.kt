@@ -8,6 +8,8 @@ import kotlinx.coroutines.CoroutineDispatcher
 expect object PlatformServices {
     val platformName: String
     val supportsDynamicColor: Boolean
+    val supportsKeepAliveService: Boolean
+    val supportsBatteryOptimizationWhitelist: Boolean
     val ioDispatcher: CoroutineDispatcher
 
     fun defaultDbPath(): String
@@ -22,6 +24,12 @@ expect object PlatformServices {
     suspend fun saveAttachmentBytes(suggestedFilename: String, bytes: ByteArray): Result<String>
     fun decodeImageBitmap(bytes: ByteArray): ImageBitmap?
     fun createBridge(): BurnMailBridge
+
+    fun showNotification(title: String, body: String)
+    fun setKeepAliveRunning(enabled: Boolean, statusDetail: String)
+    fun isBatteryOptimizationIgnored(): Boolean
+    fun requestIgnoreBatteryOptimizations(): Boolean
+    fun registerExternalSyncHandler(handler: (() -> Unit)?)
 }
 
 @Composable
