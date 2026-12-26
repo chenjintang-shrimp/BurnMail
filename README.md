@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="res/brand/burnmail-logo-animated.svg" alt="BurnMail Logo" width="128" height="128" />
+  <img src="res/brand/banner/burnmail-banner.png" alt="BurnMail — Cross-Era Native Mail Client" width="100%" />
 </p>
 
 <h1 align="center">BurnMail</h1>
@@ -20,8 +20,8 @@
 
 - **单一原生核心，零 WebView 依赖**：基于 C++20 实现，对外暴露稳定的纯 C11 ABI（`include/burnmail/*.h`），由 `libcurl` + `OpenSSL 3` + `SQLite 3` + `litehtml` + `md4c` 驱动；所有桌面端 HTML 邮件正文均由平台原生绘图引擎（Direct2D / DirectWrite、Qt Painter、Cairo / Pango、Skiko / Canvas）直接光栅化。
 - **跨年代原生设计语言**：不是换皮主题，而是为每个平台与时代分别编写原生前端，并配备智能时代分发启动器与 11 套专属静态 / 动态 SVG 品牌图标。
-- **写信即排版**：内置 GFM Markdown、LaTeX 公式、Typst（含跨工作区模板引用）实时编译与 HTML 优先内嵌 PNG 导出，并接入通用 stdio JSON-RPC LSP 补全与诊断（如 `tinymist`）。
-- **实时推信与原生保活**：完整实现 RFC 2177 IMAP IDLE 推送、15 分钟可配自动刷新兜底，以及各平台最原生的通知、系统托盘与后台保活机制。
+- **写信即排版与离线草稿**：内置 GFM Markdown、LaTeX 公式、Typst（含跨工作区模板引用）实时编译与 HTML 优先内嵌 PNG 导出，接入通用 stdio JSON-RPC LSP 补全与诊断（如 `tinymist`），并支持 SQLite 离线草稿箱（含附件二进制持久化）。
+- **实时推信、原生保活与 `burnmail://` 扫码同步**：完整实现 RFC 2177 IMAP IDLE 推送、15 分钟可配自动刷新、各平台原生通知与系统托盘/保活机制，以及 `burnmail://` 自定义协议——支持局域网一次性 AES-256-GCM 加密直传与离线 PIN 加密多帧二维码跨端同步。
 
 ---
 
