@@ -301,7 +301,7 @@ if is_plat("linux") then
         set_company("LinCube")
         set_basename("BurnMail-linux-x86_64-v$(version)")
         set_formats("targz")
-        add_targets("burnmail_core")
+        add_targets("burnmail", "burnmail_core")
 
         on_package(function (package)
             local h         = make_helpers(os, path, is_host("windows"))
@@ -316,7 +316,14 @@ if is_plat("linux") then
             os.mkdir(stage_dir)
             os.mkdir(path.join(stage_dir, "lib"))
 
-            -- Launcher script (ensure Unix LF)
+            -- Native Linux Smart Launcher (`BurnMail`) + fallback shell script
+            local launcher_bin = path.join(build_dir, "BurnMail")
+            if os.isfile(launcher_bin) then
+                h.copy_if_exists(launcher_bin, path.join(stage_dir, "BurnMail"))
+                os.vrunv("chmod", {"+x", path.join(stage_dir, "BurnMail")})
+            else
+                print("[linux] WARNING: Native BurnMail launcher not built yet (run: xmake b burnmail)")
+            end
             local launcher_dst = path.join(stage_dir, "burnmail-launcher.sh")
             h.copy_if_exists(path.join(root, "res/linux/burnmail-launcher.sh"), launcher_dst)
             os.vrunv("sed", {"-i", "s/\\r$//", launcher_dst})
@@ -412,6 +419,10 @@ if is_plat("linux") then
                 os.vrunv("mkdir", {"-p", appdir .. "/usr/bin", appdir .. "/usr/lib", appdir .. "/usr/share/applications", appdir .. "/usr/share/icons/hicolor/256x256/apps"})
 
                 os.vrunv("cp", {"-a", stage_dir .. "/.", appdir .. "/"})
+                if os.isfile(launcher_bin) then
+                    os.vrunv("cp", {launcher_bin, appdir .. "/usr/bin/BurnMail"})
+                    os.vrunv("chmod", {"+x", appdir .. "/usr/bin/BurnMail"})
+                end
                 os.vrunv("cp", {launcher_dst, appdir .. "/usr/bin/burnmail-launcher.sh"})
                 os.vrunv("chmod", {"+x", appdir .. "/usr/bin/burnmail-launcher.sh"})
 

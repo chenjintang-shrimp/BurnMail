@@ -9,6 +9,8 @@
 #    define NOMINMAX
 #  endif
 #  include "../../Windows/Common/UiSwitcher.h"
+#elif defined(Q_OS_LINUX)
+#  include "../Common/LinuxUiSwitcher.h"
 #endif
 
 #include <QApplication>
@@ -1865,6 +1867,35 @@ void BreezeWindow::OpenSettingsDialog() {
         } else {
             ShowToast(QStringLiteral("Preference Saved"),
                       QString::fromWCharArray(BurnMail::Windows::UiEraDisplayName(era)));
+        }
+    });
+    era_hl->addWidget(cb_era, 1);
+    era_hl->addWidget(btn_switch);
+    vl->addLayout(era_hl);
+#elif defined(Q_OS_LINUX)
+    auto* era_hl = new QHBoxLayout();
+    era_hl->addWidget(new QLabel(QStringLiteral("Interface Style:"), &dlg));
+    auto* cb_era = new QComboBox(&dlg);
+    for (int i = 0; i < BurnMail::Linux::kUiEraCount; ++i) {
+        cb_era->addItem(QString::fromUtf8(
+            BurnMail::Linux::UiEraDisplayName(static_cast<BurnMail::Linux::UiEra>(i))), i);
+    }
+    cb_era->setCurrentIndex(static_cast<int>(BurnMail::Linux::LoadPreferredEra()));
+    auto* btn_switch = new QPushButton(QStringLiteral("Switch"), &dlg);
+    connect(btn_switch, &QPushButton::clicked, this, [this, cb_era, &dlg]() {
+        auto era = static_cast<BurnMail::Linux::UiEra>(cb_era->currentData().toInt());
+        bool should_exit = false;
+        if (!BurnMail::Linux::SwitchUiAndRestart(era, BurnMail::Linux::UiEra::Kde, &should_exit)) {
+            ShowToast(QStringLiteral("UI Not Available"), QStringLiteral("That UI binary is not bundled in this package."));
+        } else if (should_exit) {
+            dlg.accept();
+            really_quit_ = true;
+            if (tray_icon_) tray_icon_->hide();
+            SaveSettings();
+            qApp->quit();
+        } else {
+            ShowToast(QStringLiteral("Preference Saved"),
+                      QString::fromUtf8(BurnMail::Linux::UiEraDisplayName(era)));
         }
     });
     era_hl->addWidget(cb_era, 1);

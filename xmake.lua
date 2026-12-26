@@ -295,6 +295,7 @@ if is_plat("linux", "windows", "macosx") and not has_config("win_msvcrt") then
     includes("ui/Linux/QtBreeze/xmake.lua")
 end
 if is_plat("linux") then
+    includes("ui/Linux/Launcher/xmake.lua")
     includes("ui/Linux/GnomeAdwaita/xmake.lua")
 end
 if not has_config("win_msvcrt") then

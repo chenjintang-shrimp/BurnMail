@@ -6,4 +6,7 @@ export APPDIR="${APPDIR:-$HERE}"
 export LD_LIBRARY_PATH="$HERE/lib:$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export XDG_DATA_DIRS="$HERE/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 
+if [[ -x "$HERE/BurnMail" ]]; then
+    exec "$HERE/BurnMail" "$@"
+fi
 exec "$HERE/usr/bin/burnmail-launcher.sh" "$@"

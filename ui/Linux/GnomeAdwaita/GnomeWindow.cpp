@@ -1,5 +1,6 @@
 #include "GnomeWindow.h"
 #include "MathPngRenderer.h"
+#include "../Common/LinuxUiSwitcher.h"
 
 #include <algorithm>
 #include <cctype>
@@ -2463,6 +2464,48 @@ void GnomeWindow::OpenPreferences() {
 
     adw_preferences_group_add(theme_grp, GTK_WIDGET(scheme_row));
     adw_preferences_page_add(app_page, theme_grp);
+
+    // Interface Style Switcher (spawns native BurnMail launcher and exits cleanly)
+    AdwPreferencesGroup* ui_grp = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
+    adw_preferences_group_set_title(ui_grp, "Interface Style");
+    AdwComboRow* ui_row = ADW_COMBO_ROW(adw_combo_row_new());
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(ui_row), "Frontend (Via Launcher & Exit)");
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(ui_row), "Saved to ~/.config/burnmail/launcher.conf");
+    const char* ui_labels[] = {
+        BurnMail::Linux::UiEraDisplayName(BurnMail::Linux::UiEra::Auto),
+        BurnMail::Linux::UiEraDisplayName(BurnMail::Linux::UiEra::Gnome),
+        BurnMail::Linux::UiEraDisplayName(BurnMail::Linux::UiEra::Kde),
+        BurnMail::Linux::UiEraDisplayName(BurnMail::Linux::UiEra::Cmp),
+        nullptr
+    };
+    GtkStringList* ui_model = gtk_string_list_new(ui_labels);
+    adw_combo_row_set_model(ui_row, G_LIST_MODEL(ui_model));
+    g_object_unref(ui_model);
+    adw_combo_row_set_selected(ui_row, static_cast<guint>(BurnMail::Linux::LoadPreferredEra()));
+    GtkWidget* ui_switch_btn = gtk_button_new_with_label("Switch");
+    gtk_widget_set_valign(ui_switch_btn, GTK_ALIGN_CENTER);
+    gtk_widget_add_css_class(ui_switch_btn, "suggested-action");
+    g_object_set_data(G_OBJECT(ui_switch_btn), "ui-row", ui_row);
+    g_object_set_data(G_OBJECT(ui_switch_btn), "dlg", dlg);
+    g_signal_connect(ui_switch_btn, "clicked", G_CALLBACK(+[](GtkButton* btn, gpointer ud) {
+        auto* self = static_cast<GnomeWindow*>(ud);
+        auto* row  = ADW_COMBO_ROW(g_object_get_data(G_OBJECT(btn), "ui-row"));
+        auto* d    = ADW_DIALOG(g_object_get_data(G_OBJECT(btn), "dlg"));
+        guint idx  = adw_combo_row_get_selected(row);
+        auto era   = static_cast<BurnMail::Linux::UiEra>(idx);
+        bool should_exit = false;
+        if (!BurnMail::Linux::SwitchUiAndRestart(era, BurnMail::Linux::UiEra::Gnome, &should_exit)) {
+            self->ShowToast("That UI binary is not bundled in this package");
+        } else if (should_exit) {
+            if (d) adw_dialog_close(d);
+            self->QuitApplication();
+        } else {
+            self->ShowToast(std::string("Preference saved: ") + BurnMail::Linux::UiEraDisplayName(era));
+        }
+    }), this);
+    adw_action_row_add_suffix(ADW_ACTION_ROW(ui_row), ui_switch_btn);
+    adw_preferences_group_add(ui_grp, GTK_WIDGET(ui_row));
+    adw_preferences_page_add(app_page, ui_grp);
 
     AdwPreferencesGroup* sync_grp = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
     adw_preferences_group_set_title(sync_grp, "Synchronization");
