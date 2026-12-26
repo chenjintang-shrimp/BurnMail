@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="BurnMail · Metro">
+  <title>BurnMail · Metro</title>
+  <defs>
+    
+  </defs>
+  <rect width="256" height="256" fill="#E51400"/>
+  <g transform="translate(0 0)"><g fill="none" stroke="#FFFFFF" stroke-width="8" stroke-miterlimit="10"><path d="M70 118 L70 186 L186 186 L186 118 Z"/><path d="M70 118 L128 80 L186 118"/></g><g transform="translate(128 150) scale(0.5) translate(-128 -196)"><path d="M128 196 C 84 196 66 160 74 128 C 80 104 98 92 102 66 C 104 54 102 44 98 34 C 124 44 140 66 140 90 C 148 82 152 70 150 58 C 176 80 190 112 184 144 C 178 176 156 196 128 196 Z" fill="#FFFFFF" stroke="#E51400" stroke-width="20" paint-order="stroke"/><path d="M128 196 C 102 196 92 174 98 154 C 102 140 114 132 116 114 C 132 124 140 138 138 152 C 146 148 150 140 150 132 C 162 146 164 170 154 184 C 148 192 138 196 128 196 Z" fill="#E51400"/></g><path d="M70 118 L128 158 L186 118 L186 186 L70 186 Z" fill="#E51400" stroke="#FFFFFF" stroke-width="8"/></g>
+</svg>

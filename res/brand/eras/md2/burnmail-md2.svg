@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="BurnMail · Material Design 2">
+  <title>BurnMail · Material Design 2</title>
+  <defs>
+    <filter id="elev" x="-25%" y="-25%" width="150%" height="160%"><feDropShadow dx="0" dy="4" stdDeviation="4" flood-color="#000" flood-opacity="0.28"></feDropShadow></filter>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="4"/></filter>
+    <radialGradient id="finish" cx="24" cy="20" r="300" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FFFFFF" stop-opacity="0.24"/><stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/></radialGradient>
+    <linearGradient id="castV" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#000" stop-opacity="0.24"/><stop offset="1" stop-color="#000" stop-opacity="0"/></linearGradient>
+    <clipPath id="pocketClip"><path d="M36 130 L128 182 L220 130 L220 216 Q220 224 212 224 L44 224 Q36 224 36 216 Z"/></clipPath>
+    <clipPath id="flameClip"><path d="M128 196 C 84 196 66 160 74 128 C 80 104 98 92 102 66 C 104 54 102 44 98 34 C 124 44 140 66 140 90 C 148 82 152 70 150 58 C 176 80 190 112 184 144 C 178 176 156 196 128 196 Z" /></clipPath>
+    <clipPath id="backClip"><rect x="36" y="100" width="184" height="124" rx="8"/><path d="M40 112 L128 54 L216 112 Z"/></clipPath>
+    <clipPath id="silClip"><rect x="36" y="100" width="184" height="124" rx="8"/><path d="M40 112 L128 54 L216 112 Z"/><path d="M128 196 C 84 196 66 160 74 128 C 80 104 98 92 102 66 C 104 54 102 44 98 34 C 124 44 140 66 140 90 C 148 82 152 70 150 58 C 176 80 190 112 184 144 C 178 176 156 196 128 196 Z" /></clipPath>
+  </defs>
+  <g filter="url(#elev)">
+  <path d="M40 112 L128 54 L216 112 Z" fill="#EEEEEE" stroke="#EEEEEE" stroke-width="8" stroke-linejoin="round"/>
+  <rect x="36" y="100" width="184" height="124" rx="8" fill="#E0E0E0"/>
+  <g clip-path="url(#backClip)"><path d="M128 196 C 84 196 66 160 74 128 C 80 104 98 92 102 66 C 104 54 102 44 98 34 C 124 44 140 66 140 90 C 148 82 152 70 150 58 C 176 80 190 112 184 144 C 178 176 156 196 128 196 Z" transform="translate(3 6)" fill="#000" fill-opacity="0.2" filter="url(#soft)"/></g>
+  <path d="M128 196 C 84 196 66 160 74 128 C 80 104 98 92 102 66 C 104 54 102 44 98 34 C 124 44 140 66 140 90 C 148 82 152 70 150 58 C 176 80 190 112 184 144 C 178 176 156 196 128 196 Z" fill="#FF5722"/>
+<path d="M128 196 C 102 196 92 174 98 154 C 102 140 114 132 116 114 C 132 124 140 138 138 152 C 146 148 150 140 150 132 C 162 146 164 170 154 184 C 148 192 138 196 128 196 Z" fill="#FFC107"/>
+  <g clip-path="url(#flameClip)"><path d="M36 130 L128 182 L220 130 L220 112 L128 164 L36 112 Z" fill="url(#castV)"/></g>
+  <g clip-path="url(#pocketClip)"><path d="M36 130 L128 182 L36 224 Z" fill="#FAFAFA"/><path d="M220 130 L128 182 L220 224 Z" fill="#F0F0F0"/><path d="M36 224 L128 182 L220 224 Z" fill="#FFFFFF"/><path d="M36 224 L128 182 L220 224" fill="none" stroke="#000" stroke-opacity="0.06" stroke-width="1.5"/></g>
+  <rect width="256" height="256" fill="url(#finish)" clip-path="url(#silClip)"/>
+  </g>
+</svg>
