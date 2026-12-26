@@ -1,6 +1,8 @@
 #include "pch.h"
 #include "Fluent1App.h"
 #include "../../Common/ConfigExportWin32Dialog.h"
+#include "../Common/WinAppPaths.h"
+#include "../Common/WinClipboardHelper.h"
 #include "../Common/WinMathPngRenderer.h"
 
 namespace BurnMail::Fluent1 {
@@ -448,7 +450,10 @@ constexpr wchar_t kMainXamlPart2b[] = LR"XAML(
       <!-- Direct2D litehtml Rendered Body -->
       <Border Grid.Row="4" BorderThickness="1" BorderBrush="#1F808080" Background="White">
         <ScrollViewer x:Name="BodyScroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
-          <Image x:Name="BodyImage" Stretch="None" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="14,12,14,16"/>
+          <Grid HorizontalAlignment="Left" VerticalAlignment="Top" Margin="14,12,14,16" Background="Transparent">
+            <Image x:Name="BodyImage" Stretch="None" HorizontalAlignment="Left" VerticalAlignment="Top"/>
+            <Canvas x:Name="BodySelectionCanvas" IsHitTestVisible="False" HorizontalAlignment="Left" VerticalAlignment="Top"/>
+          </Grid>
         </ScrollViewer>
       </Border>
     </Grid>
@@ -943,6 +948,7 @@ bool Fluent1App::BuildXamlTree() {
     btn_inline_discard_   = find(L"BtnInlineDiscard").as<Button>();
     body_scroller_        = find(L"BodyScroller").as<ScrollViewer>();
     body_image_           = find(L"BodyImage").as<Image>();
+    body_selection_canvas_= find(L"BodySelectionCanvas").as<Canvas>();
 
     compose_grid_         = find(L"ComposeGrid").as<Grid>();
     btn_comp_send_        = find(L"BtnCompSend").as<Button>();
@@ -1297,14 +1303,88 @@ void Fluent1App::WireEvents() {
                       WToUtf8(tb_inline_reply_.Text().c_str()), active_msg_.message_id, true, true);
     });
 
-    // Hyperlink click inside Direct2D rendered email body
+    // Free text selection + hyperlink click + right-click copy menu inside Direct2D rendered email body
+    body_image_.PointerPressed([this](auto const&, PointerRoutedEventArgs const& e) {
+        auto pt_obj = e.GetCurrentPoint(body_image_);
+        if (!pt_obj.Properties().IsLeftButtonPressed()) return;
+        auto pt = pt_obj.Position();
+        html_selecting_ = true;
+        html_dragged_ = false;
+        html_sel_down_x_ = pt.X;
+        html_sel_down_y_ = pt.Y;
+        ClearHtmlSelection();
+        body_image_.CapturePointer(e.Pointer());
+        e.Handled(true);
+    });
+    body_image_.PointerMoved([this](auto const&, PointerRoutedEventArgs const& e) {
+        if (!html_selecting_) return;
+        auto pt = e.GetCurrentPoint(body_image_).Position();
+        if (!html_dragged_ && (std::fabs(pt.X - html_sel_down_x_) > 3.0f || std::fabs(pt.Y - html_sel_down_y_) > 3.0f)) {
+            html_dragged_ = true;
+        }
+        if (html_dragged_) {
+            ApplyHtmlSelection(html_renderer_.SelectRange(html_sel_down_x_, html_sel_down_y_, pt.X, pt.Y));
+        }
+    });
     body_image_.PointerReleased([this](auto const&, PointerRoutedEventArgs const& e) {
         auto pt = e.GetCurrentPoint(body_image_).Position();
-        std::string url = html_renderer_.HitTestLink(pt.X, pt.Y);
-        if (!url.empty()) {
-            std::wstring wurl = Utf8ToW(url.c_str());
-            ShellExecuteW(nullptr, L"open", wurl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-            ShowToast(L"Opened Link", wurl);
+        bool was_dragged = html_dragged_;
+        if (html_selecting_) {
+            html_selecting_ = false;
+            html_dragged_ = false;
+            body_image_.ReleasePointerCapture(e.Pointer());
+        }
+        if (!was_dragged) {
+            std::string url = html_renderer_.HitTestLink(pt.X, pt.Y);
+            if (!url.empty()) {
+                std::wstring wurl = Utf8ToW(url.c_str());
+                ShellExecuteW(nullptr, L"open", wurl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                ShowToast(L"Opened Link", wurl);
+            }
+        }
+    });
+    body_image_.PointerCaptureLost([this](auto const&, auto const&) {
+        html_selecting_ = false;
+        html_dragged_ = false;
+    });
+    body_image_.DoubleTapped([this](auto const&, DoubleTappedRoutedEventArgs const& e) {
+        auto pt = e.GetPosition(body_image_);
+        ApplyHtmlSelection(html_renderer_.SelectWord(pt.X, pt.Y));
+        e.Handled(true);
+    });
+    body_image_.RightTapped([this](auto const&, RightTappedRoutedEventArgs const& e) {
+        MenuFlyout flyout;
+        MenuFlyoutItem copy_item;
+        copy_item.Text(L"Copy");
+        copy_item.IsEnabled(!html_selected_text_.empty());
+        copy_item.Click([this](auto const&, auto const&) {
+            if (!html_selected_text_.empty() && BurnMail::WinCommon::CopyUtf8ToClipboard(hwnd_, html_selected_text_)) {
+                ShowToast(L"Copied", L"Selected text copied to clipboard");
+            }
+        });
+        MenuFlyoutItem all_item;
+        all_item.Text(L"Select All");
+        all_item.Click([this](auto const&, auto const&) {
+            ApplyHtmlSelection(html_renderer_.SelectAll());
+        });
+        flyout.Items().Append(copy_item);
+        flyout.Items().Append(all_item);
+        flyout.ShowAt(body_image_, e.GetPosition(body_image_));
+        e.Handled(true);
+    });
+    root_grid_.KeyDown([this](auto const&, KeyRoutedEventArgs const& e) {
+        bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        if (!ctrl || settings_open_ || compose_open_ || !has_active_msg_) return;
+        auto focused = FocusManager::GetFocusedElement(root_grid_.XamlRoot());
+        if (focused && (focused.try_as<TextBox>() || focused.try_as<PasswordBox>())) return;
+        if (e.Key() == winrt::Windows::System::VirtualKey::C && !html_selected_text_.empty()) {
+            if (BurnMail::WinCommon::CopyUtf8ToClipboard(hwnd_, html_selected_text_)) {
+                ShowToast(L"Copied", L"Selected text copied to clipboard");
+            }
+            e.Handled(true);
+        } else if (e.Key() == winrt::Windows::System::VirtualKey::A && html_renderer_.HasDocument()) {
+            ApplyHtmlSelection(html_renderer_.SelectAll());
+            e.Handled(true);
         }
     });
 
@@ -1986,7 +2066,8 @@ bool Fluent1App::EnsureClientOpen(bool direct_proxy) {
 
     bm_client_options_t opts{};
     opts.struct_size        = sizeof(opts);
-    opts.db_path            = "burnmail_fluent1.db";
+    std::string db_path = BurnMail::WinCommon::ResolveAppDataDbPath("burnmail_fluent1.db");
+    opts.db_path            = db_path.c_str();
     opts.proxy.mode         = direct_proxy ? BM_PROXY_DIRECT : BM_PROXY_SYSTEM;
     opts.on_token_refreshed = &Fluent1App::OnTokenRefreshedStatic;
     opts.user_data          = this;
@@ -2442,6 +2523,29 @@ void Fluent1App::LoadAndShowMessage(const MsgEntry& msg) {
     AnimateEntrance(reading_content_grid_);
 }
 
+void Fluent1App::ApplyHtmlSelection(const HtmlRendererD2D::TextSelection& sel) {
+    html_selected_text_ = sel.text;
+    if (!body_selection_canvas_) return;
+    body_selection_canvas_.Children().Clear();
+    if (sel.rects.empty()) return;
+    auto brush = MakeBrush(0x0078D4, 74);
+    for (const auto& r : sel.rects) {
+        winrt::Windows::UI::Xaml::Shapes::Rectangle rect;
+        rect.Width(std::max(1.0f, r.width));
+        rect.Height(std::max(1.0f, r.height));
+        rect.Fill(brush);
+        rect.IsHitTestVisible(false);
+        Canvas::SetLeft(rect, r.x);
+        Canvas::SetTop(rect, r.y);
+        body_selection_canvas_.Children().Append(rect);
+    }
+}
+
+void Fluent1App::ClearHtmlSelection() {
+    html_selected_text_.clear();
+    if (body_selection_canvas_) body_selection_canvas_.Children().Clear();
+}
+
 void Fluent1App::RenderActiveBody() {
     if (!html_renderer_.HasDocument()) return;
     float vp_w = std::max(280.0f, static_cast<float>(reading_pane_bg_.ActualWidth()) - 86.0f);
@@ -2451,6 +2555,11 @@ void Fluent1App::RenderActiveBody() {
         body_image_.Source(wb);
         body_image_.Width(lw);
         body_image_.Height(lh);
+        if (body_selection_canvas_) {
+            body_selection_canvas_.Width(lw);
+            body_selection_canvas_.Height(lh);
+        }
+        ClearHtmlSelection();
     }
 }
 

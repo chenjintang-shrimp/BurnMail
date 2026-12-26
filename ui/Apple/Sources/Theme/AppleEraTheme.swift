@@ -352,6 +352,7 @@ public struct MacToolbarEraPatcher: NSViewRepresentable {
                     } else {
                         let img = NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: "Toggle Sidebar")
                         let btn = NSButton(image: img ?? NSImage(), target: item.target, action: item.action)
+                        btn.tag = 9018
                         btn.bezelStyle = .regularSquare
                         btn.isBordered = false
                         btn.contentTintColor = nsAccent
@@ -360,14 +361,24 @@ public struct MacToolbarEraPatcher: NSViewRepresentable {
                         item.view = btn
                     }
                 } else {
-                    if item.view is NSButton {
+                    if let btn = item.view as? NSButton, btn.tag == 9018 {
                         item.view = nil
+                        item.image = NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: "Toggle Sidebar")
                     } else if let view = item.view {
                         patchButtons(in: view, isClassic: false, tint: nsAccent)
                     }
+                    item.isBordered = true
+                }
+            } else if item.itemIdentifier != .flexibleSpace
+                        && item.itemIdentifier != .space
+                        && item.itemIdentifier != .sidebarTrackingSeparator {
+                item.isBordered = !isClassic
+                if let view = item.view {
+                    patchButtons(in: view, isClassic: isClassic, tint: nsAccent)
                 }
             }
         }
+        toolbar.validateVisibleItems()
     }
 
     private func patchButtons(in view: NSView, isClassic: Bool, tint: NSColor) {

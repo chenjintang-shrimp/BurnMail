@@ -34,8 +34,16 @@ public:
         float& out_logical_height
     );
 
+    struct TextSelection {
+        std::string            text;
+        std::vector<bm_rect_t> rects;
+    };
+
     // Returns UTF-8 URL if (x, y) in logical DIPs hits an <a> tag, or empty string.
     std::string HitTestLink(float logical_x, float logical_y);
+    TextSelection SelectRange(float anchor_x, float anchor_y, float focus_x, float focus_y);
+    TextSelection SelectWord(float logical_x, float logical_y);
+    TextSelection SelectAll();
 
 private:
     static uintptr_t BURNMAIL_CALL CreateFontCb(const bm_font_desc_t* desc, bm_font_metrics_t* out_metrics, void* user_data);

@@ -4,6 +4,11 @@ import CoreText
 import Foundation
 import ImageIO
 import SwiftUI
+#if os(macOS)
+import AppKit
+#elseif os(iOS)
+import UIKit
+#endif
 
 // MARK: - Native Zero-WebView CoreGraphics / CoreText HTML Email Renderer
 
@@ -148,7 +153,11 @@ private final class NativeHtmlRenderEngine: ObservableObject {
     @Published var contentSize: CGSize = CGSize(width: 320, height: 120)
     @Published var commands: [RenderCommand] = []
     @Published var revision: Int = 0
+    @Published var selectionRects: [CGRect] = []
+    @Published var selectedText: String = ""
 
+    var selectionStartDoc: CGPoint = .zero
+    var selectionEndDoc: CGPoint = .zero
     var hostContext: AppleHtmlHostContext?
     private var doc: OpaquePointer?
     private var lastHtml: String = ""
@@ -299,6 +308,8 @@ private final class NativeHtmlRenderEngine: ObservableObject {
         }
         self.commands = built
         self.contentSize = CGSize(width: max(width, CGFloat(outW)), height: max(48, CGFloat(outH) + 20))
+        self.selectionRects = []
+        self.selectedText = ""
         self.revision += 1
     }
 
@@ -307,6 +318,64 @@ private final class NativeHtmlRenderEngine: ObservableObject {
         guard let cUrl = bm_html_doc_hit_test_link(doc, Float(point.x), Float(point.y)) else { return nil }
         defer { bm_string_free(cUrl) }
         return URL(string: String(cString: cUrl))
+    }
+
+    private func applySelection(_ selPtr: UnsafeMutablePointer<bm_text_selection_t>?, updateEndpoints: Bool = true) {
+        guard let selPtr else {
+            clearSelection()
+            return
+        }
+        defer { bm_text_selection_free(selPtr) }
+        let sel = selPtr.pointee
+        let txt = sel.selected_text.map { String(cString: $0) } ?? ""
+        var rects: [CGRect] = []
+        if let ptr = sel.rects, sel.rect_count > 0 {
+            rects.reserveCapacity(sel.rect_count)
+            for i in 0..<sel.rect_count {
+                let r = ptr[i]
+                rects.append(CGRect(x: CGFloat(r.x), y: CGFloat(r.y), width: CGFloat(r.width), height: CGFloat(r.height)))
+            }
+        }
+        self.selectedText = txt
+        self.selectionRects = rects
+        if updateEndpoints, let first = rects.first, let last = rects.last {
+            self.selectionStartDoc = CGPoint(x: first.minX, y: first.midY)
+            self.selectionEndDoc = CGPoint(x: last.maxX, y: last.midY)
+        }
+    }
+
+    func selectRange(anchor: CGPoint, focus: CGPoint, updateEndpoints: Bool = true) {
+        guard let doc else { return }
+        var outSel: UnsafeMutablePointer<bm_text_selection_t>?
+        var outErr: UnsafeMutablePointer<bm_error_t>?
+        let st = bm_html_doc_select_range(doc, Float(anchor.x), Float(anchor.y), Float(focus.x), Float(focus.y), &outSel, &outErr)
+        if let outErr { bm_error_free(outErr) }
+        if st == BM_OK { applySelection(outSel, updateEndpoints: updateEndpoints) }
+    }
+
+    func selectWord(at point: CGPoint) {
+        guard let doc else { return }
+        var outSel: UnsafeMutablePointer<bm_text_selection_t>?
+        var outErr: UnsafeMutablePointer<bm_error_t>?
+        let st = bm_html_doc_select_word(doc, Float(point.x), Float(point.y), &outSel, &outErr)
+        if let outErr { bm_error_free(outErr) }
+        if st == BM_OK { applySelection(outSel, updateEndpoints: true) }
+    }
+
+    func selectAll() {
+        guard let doc else { return }
+        var outSel: UnsafeMutablePointer<bm_text_selection_t>?
+        var outErr: UnsafeMutablePointer<bm_error_t>?
+        let st = bm_html_doc_select_all(doc, &outSel, &outErr)
+        if let outErr { bm_error_free(outErr) }
+        if st == BM_OK { applySelection(outSel, updateEndpoints: true) }
+    }
+
+    func clearSelection() {
+        if !selectedText.isEmpty || !selectionRects.isEmpty {
+            selectedText = ""
+            selectionRects = []
+        }
     }
 
     private static func wrapEmailHtml(_ raw: String, isDark: Bool) -> String {
@@ -393,26 +462,184 @@ public struct HtmlEmailCanvasView: View {
             }
             .frame(height: 0)
 
-            Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: false) { context, _ in
-                context.withCGContext { cg in
-                    draw(commands: engine.commands, into: cg)
+            ZStack(alignment: .topLeading) {
+                Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: false) { context, _ in
+                    context.withCGContext { cg in
+                        draw(commands: engine.commands, into: cg)
+                    }
+                }
+                .id(engine.revision)
+
+                if !engine.selectionRects.isEmpty {
+                    Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: false) { context, _ in
+                        let fillCol = Color.accentColor.opacity(0.28)
+                        for r in engine.selectionRects {
+                            let path = Path(roundedRect: r, cornerRadius: 2.5)
+                            context.fill(path, with: .color(fillCol))
+                        }
+                    }
+                    .allowsHitTesting(false)
+                }
+
+                #if os(iOS)
+                if !engine.selectedText.isEmpty, let firstR = engine.selectionRects.first, let lastR = engine.selectionRects.last {
+                    // Start selection lollipop handle (draggable)
+                    SelectionLollipopHandle(isStart: true, height: max(16, firstR.height))
+                        .position(x: firstR.minX, y: firstR.midY)
+                        .gesture(
+                            DragGesture(minimumDistance: 0, coordinateSpace: .named("HtmlDocSpace"))
+                                .onChanged { val in
+                                    engine.selectionStartDoc = val.location
+                                    engine.selectRange(anchor: val.location, focus: engine.selectionEndDoc, updateEndpoints: false)
+                                }
+                        )
+
+                    // End selection lollipop handle (draggable)
+                    SelectionLollipopHandle(isStart: false, height: max(16, lastR.height))
+                        .position(x: lastR.maxX, y: lastR.midY)
+                        .gesture(
+                            DragGesture(minimumDistance: 0, coordinateSpace: .named("HtmlDocSpace"))
+                                .onChanged { val in
+                                    engine.selectionEndDoc = val.location
+                                    engine.selectRange(anchor: engine.selectionStartDoc, focus: val.location, updateEndpoints: false)
+                                }
+                        )
+                }
+                #endif
+
+                if !engine.selectedText.isEmpty, let firstR = engine.selectionRects.first, let lastR = engine.selectionRects.last {
+                    let pillY = firstR.minY > 44 ? max(18, firstR.minY - 24) : (lastR.maxY + 26)
+                    let pillX = min(max(104, firstR.midX), max(104, measuredWidth - 104))
+                    selectionActionPill
+                        .position(x: pillX, y: pillY)
                 }
             }
+            .coordinateSpace(name: "HtmlDocSpace")
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: engine.contentSize.height, maxHeight: engine.contentSize.height, alignment: .topLeading)
             .contentShape(Rectangle())
+            #if os(macOS)
             .gesture(
-                SpatialTapGesture()
-                    .onEnded { value in
-                        if let url = engine.hitTestLink(at: value.location) {
+                DragGesture(minimumDistance: 3)
+                    .onChanged { val in
+                        engine.selectRange(anchor: val.startLocation, focus: val.location)
+                    }
+            )
+            .highPriorityGesture(
+                SpatialTapGesture(count: 2)
+                    .onEnded { val in
+                        engine.selectWord(at: val.location)
+                    }
+            )
+            .simultaneousGesture(
+                SpatialTapGesture(count: 1)
+                    .onEnded { val in
+                        if !engine.selectedText.isEmpty {
+                            engine.clearSelection()
+                        } else if let url = engine.hitTestLink(at: val.location) {
                             openURL(url)
                         }
                     }
             )
-            .id(engine.revision)
+            .contextMenu {
+                Button("Copy") { copySelectedText() }
+                    .disabled(engine.selectedText.isEmpty)
+                Button("Select All") { engine.selectAll() }
+            }
+            .background {
+                if !engine.selectedText.isEmpty {
+                    Button("") { copySelectedText() }
+                        .keyboardShortcut("c", modifiers: .command)
+                        .frame(width: 0, height: 0)
+                        .opacity(0)
+                }
+            }
+            #else
+            .highPriorityGesture(
+                SpatialTapGesture(count: 2)
+                    .onEnded { val in
+                        engine.selectWord(at: val.location)
+                    }
+            )
+            .gesture(
+                SpatialTapGesture(count: 1)
+                    .onEnded { val in
+                        if !engine.selectedText.isEmpty {
+                            engine.clearSelection()
+                        } else if let url = engine.hitTestLink(at: val.location) {
+                            openURL(url)
+                        }
+                    }
+            )
+            .simultaneousGesture(
+                LongPressGesture(minimumDuration: 0.35)
+                    .sequenced(before: DragGesture(minimumDistance: 0))
+                    .onChanged { value in
+                        if case .second(true, let drag?) = value {
+                            let dist = hypot(drag.location.x - drag.startLocation.x, drag.location.y - drag.startLocation.y)
+                            if dist < 6 {
+                                if engine.selectedText.isEmpty {
+                                    engine.selectWord(at: drag.startLocation)
+                                }
+                            } else {
+                                engine.selectRange(anchor: drag.startLocation, focus: drag.location)
+                            }
+                        }
+                    }
+            )
+            #endif
         }
         .onChange(of: html) { _, _ in triggerRender() }
         .onChange(of: plainFallback) { _, _ in triggerRender() }
         .onChange(of: colorScheme) { _, _ in triggerRender() }
+    }
+
+    private var selectionActionPill: some View {
+        HStack(spacing: 0) {
+            Button("Copy") {
+                copySelectedText()
+                engine.clearSelection()
+            }
+            .buttonStyle(.plain)
+            .font(.subheadline.weight(.medium))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+
+            Divider().frame(height: 16)
+
+            Button("Select All") {
+                engine.selectAll()
+            }
+            .buttonStyle(.plain)
+            .font(.subheadline.weight(.medium))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+
+            Divider().frame(height: 16)
+
+            Button {
+                engine.clearSelection()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+            }
+            .buttonStyle(.plain)
+        }
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+    }
+
+    private func copySelectedText() {
+        guard !engine.selectedText.isEmpty else { return }
+        #if os(macOS)
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(engine.selectedText, forType: .string)
+        #elseif os(iOS)
+        UIPasteboard.general.string = engine.selectedText
+        #endif
     }
 
     private func triggerRender() {
@@ -564,3 +791,32 @@ public struct HtmlEmailCanvasView: View {
         strokeSide(borders.left, from: CGPoint(x: rect.minX, y: rect.minY), to: CGPoint(x: rect.minX, y: rect.maxY))
     }
 }
+
+#if os(iOS)
+private struct SelectionLollipopHandle: View {
+    let isStart: Bool
+    let height: CGFloat
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if isStart {
+                Circle()
+                    .fill(Color.accentColor)
+                    .frame(width: 11, height: 11)
+                Rectangle()
+                    .fill(Color.accentColor)
+                    .frame(width: 2, height: height)
+            } else {
+                Rectangle()
+                    .fill(Color.accentColor)
+                    .frame(width: 2, height: height)
+                Circle()
+                    .fill(Color.accentColor)
+                    .frame(width: 11, height: 11)
+            }
+        }
+        .frame(width: 30, height: height + 24)
+        .contentShape(Rectangle())
+    }
+}
+#endif

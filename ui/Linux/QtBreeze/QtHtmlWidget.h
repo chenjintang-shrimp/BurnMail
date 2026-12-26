@@ -37,8 +37,12 @@ signals:
 
 protected:
     void paintEvent(QPaintEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
+    void contextMenuEvent(QContextMenuEvent* event) override;
 
 private:
     static uintptr_t BURNMAIL_CALL CreateFontCb(const bm_font_desc_t* desc, bm_font_metrics_t* out_metrics, void* user_data);
@@ -49,6 +53,10 @@ private:
 
     const QImage* ResolveImage(const std::string& src, const std::string& baseurl = {});
 
+    void ApplySelection(bm_text_selection_t* sel);
+    void ClearSelection();
+    void CopySelection();
+
     bm_html_doc_t*  doc_             = nullptr;
     bm_draw_list_t* draw_list_       = nullptr;
     float           last_viewport_w_ = 300.0f;
@@ -56,6 +64,12 @@ private:
     float           content_h_       = 120.0f;
     bool            dark_bg_         = false;
     bool            direct_proxy_    = false;
+    bool            selecting_       = false;
+    bool            dragged_         = false;
+    float           sel_anchor_x_    = 0.0f;
+    float           sel_anchor_y_    = 0.0f;
+    std::string     sel_text_;
+    std::vector<bm_rect_t> sel_rects_;
 
     std::unordered_map<std::string, std::vector<uint8_t>> inline_assets_;
     std::unordered_map<std::string, UiCommon::EmailImageCache::BytesPtr> decoded_b64_;

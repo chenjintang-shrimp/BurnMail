@@ -1,5 +1,7 @@
 #include "MetroApp.h"
 #include "../../Common/ConfigExportWin32Dialog.h"
+#include "../Common/WinAppPaths.h"
+#include "../Common/WinClipboardHelper.h"
 #include "../Common/WinMathPngRenderer.h"
 
 #include <dwmapi.h>
@@ -759,6 +761,17 @@ LRESULT MetroApp::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
                     || (std::fabs(mouse_x_ - nav_width_) <= 5.0f && mouse_y_ >= kTopChromeH)
                     || (std::fabs(mouse_x_ - (nav_width_ + list_width_)) <= 5.0f && mouse_y_ >= kTopChromeH))) {
                     SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
+                    return TRUE;
+                }
+                if (!flyout_open_ && !compose_open_ && has_active_msg_ && html_canvas_.HasDocument()
+                    && (!IsPhoneMode() || phone_view_ == PhoneView::Reading)
+                    && PtIn(html_area_rect_, mouse_x_, mouse_y_)) {
+                    float pad_x = IsPhoneMode() ? 12.0f : 16.0f;
+                    float pad_y = IsPhoneMode() ? 10.0f : 14.0f;
+                    float lx = mouse_x_ - (html_area_rect_.left + pad_x);
+                    float ly = mouse_y_ - (html_area_rect_.top + pad_y) + reading_scroll_.pos;
+                    bool on_link = !html_selecting_ && !html_canvas_.HitTestLink(lx, ly).empty();
+                    SetCursor(LoadCursorW(nullptr, on_link ? IDC_HAND : IDC_IBEAM));
                     return TRUE;
                 }
                 SetCursor(LoadCursorW(nullptr, IDC_ARROW));
@@ -2861,6 +2874,21 @@ void MetroApp::OnMouseMove(float x, float y) {
     mouse_x_ = x;
     mouse_y_ = y;
 
+    if (html_selecting_) {
+        if (!html_dragged_ && (std::fabs(x - html_sel_down_x_) > 3.0f || std::fabs(y - html_sel_down_y_) > 3.0f)) {
+            html_dragged_ = true;
+        }
+        if (html_dragged_) {
+            float pad_x = IsPhoneMode() ? 12.0f : 16.0f;
+            float pad_y = IsPhoneMode() ? 10.0f : 14.0f;
+            float lx = x - (html_area_rect_.left + pad_x);
+            float ly = y - (html_area_rect_.top + pad_y) + reading_scroll_.pos;
+            html_canvas_.SelectRange(html_sel_anchor_x_, html_sel_anchor_y_, lx, ly);
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+        return;
+    }
+
     if (IsPhoneMode()) {
         HandlePhoneMouseMove(x, y);
         return;
@@ -2935,6 +2963,25 @@ void MetroApp::OnMouseMove(float x, float y) {
 void MetroApp::OnLButtonDown(float x, float y) {
     SetFocus(hwnd_);
 
+    if (!flyout_open_ && !compose_open_ && has_active_msg_ && html_canvas_.HasDocument()
+        && (!IsPhoneMode() || (phone_view_ == PhoneView::Reading && !phone_drawer_open_ && !phone_appbar_expanded_))
+        && PtIn(html_area_rect_, x, y)) {
+        float pad_x = IsPhoneMode() ? 12.0f : 16.0f;
+        float pad_y = IsPhoneMode() ? 10.0f : 14.0f;
+        html_selecting_ = true;
+        html_dragged_ = false;
+        html_sel_down_x_ = x;
+        html_sel_down_y_ = y;
+        html_sel_anchor_x_ = x - (html_area_rect_.left + pad_x);
+        html_sel_anchor_y_ = y - (html_area_rect_.top + pad_y) + reading_scroll_.pos;
+        if (html_canvas_.HasSelection()) {
+            html_canvas_.ClearSelection();
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+        SetCapture(hwnd_);
+        return;
+    }
+
     if (IsPhoneMode()) {
         HandlePhoneLButtonDown(x, y);
         return;
@@ -2978,6 +3025,25 @@ void MetroApp::OnLButtonDown(float x, float y) {
 }
 
 void MetroApp::OnLButtonUp(float x, float y) {
+    if (html_selecting_) {
+        bool was_dragged = html_dragged_;
+        html_selecting_ = false;
+        html_dragged_ = false;
+        ReleaseCapture();
+        if (!was_dragged && has_active_msg_ && PtIn(html_area_rect_, x, y)) {
+            float pad_x = IsPhoneMode() ? 12.0f : 16.0f;
+            float pad_y = IsPhoneMode() ? 10.0f : 14.0f;
+            float lx = x - (html_area_rect_.left + pad_x);
+            float ly = y - (html_area_rect_.top + pad_y) + reading_scroll_.pos;
+            std::string url = html_canvas_.HitTestLink(lx, ly);
+            if (!url.empty()) {
+                std::wstring wurl = Utf8ToW(url.c_str());
+                ShellExecuteW(nullptr, L"open", wurl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                ShowToast(L"Opened Link", wurl);
+            }
+        }
+        return;
+    }
     if (drag_nav_split_ || drag_list_split_) {
         drag_nav_split_ = false;
         drag_list_split_ = false;
@@ -3338,6 +3404,17 @@ void MetroApp::OnLButtonUp(float x, float y) {
 }
 
 void MetroApp::OnLButtonDblClk(float x, float y) {
+    if (!flyout_open_ && !compose_open_ && has_active_msg_ && html_canvas_.HasDocument()
+        && (!IsPhoneMode() || phone_view_ == PhoneView::Reading)
+        && PtIn(html_area_rect_, x, y)) {
+        float pad_x = IsPhoneMode() ? 12.0f : 16.0f;
+        float pad_y = IsPhoneMode() ? 10.0f : 14.0f;
+        float lx = x - (html_area_rect_.left + pad_x);
+        float ly = y - (html_area_rect_.top + pad_y) + reading_scroll_.pos;
+        html_canvas_.SelectWord(lx, ly);
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
     if (IsPhoneMode()) return;
     if (y >= kTopChromeH) {
         if (std::fabs(x - nav_width_) <= 6.0f) {
@@ -3357,7 +3434,29 @@ void MetroApp::OnLButtonDblClk(float x, float y) {
     }
 }
 
-void MetroApp::OnRButtonUp(float, float) {
+void MetroApp::OnRButtonUp(float rx, float ry) {
+    if (!flyout_open_ && !compose_open_ && has_active_msg_ && html_canvas_.HasDocument()
+        && (!IsPhoneMode() || phone_view_ == PhoneView::Reading)
+        && PtIn(html_area_rect_, rx, ry)) {
+        HMENU menu = CreatePopupMenu();
+        if (menu) {
+            AppendMenuW(menu, html_canvas_.HasSelection() ? MF_STRING : (MF_STRING | MF_GRAYED), 1, L"Copy\tCtrl+C");
+            AppendMenuW(menu, MF_STRING, 2, L"Select All\tCtrl+A");
+            POINT spt{ static_cast<LONG>(std::round(rx * dpi_scale_)), static_cast<LONG>(std::round(ry * dpi_scale_)) };
+            ClientToScreen(hwnd_, &spt);
+            int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, spt.x, spt.y, 0, hwnd_, nullptr);
+            DestroyMenu(menu);
+            if (cmd == 1 && html_canvas_.HasSelection()) {
+                if (BurnMail::WinCommon::CopyUtf8ToClipboard(hwnd_, html_canvas_.SelectedText())) {
+                    ShowToast(L"Copied", L"Selected text copied to clipboard");
+                }
+            } else if (cmd == 2) {
+                html_canvas_.SelectAll();
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+        }
+        return;
+    }
     if (flyout_open_) {
         SetFlyoutOpen(false);
     } else if (IsPhoneMode()) {
@@ -3408,6 +3507,17 @@ void MetroApp::OnKeyDown(WPARAM vk) {
         return;
     }
     if (vk == VK_F5) { SyncCurrentViewAsync(); return; }
+    if (ctrl && vk == 'C' && GetFocus() == hwnd_ && !flyout_open_ && !compose_open_ && html_canvas_.HasSelection()) {
+        if (BurnMail::WinCommon::CopyUtf8ToClipboard(hwnd_, html_canvas_.SelectedText())) {
+            ShowToast(L"Copied", L"Selected text copied to clipboard");
+        }
+        return;
+    }
+    if (ctrl && vk == 'A' && GetFocus() == hwnd_ && !flyout_open_ && !compose_open_ && has_active_msg_ && html_canvas_.HasDocument()) {
+        html_canvas_.SelectAll();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
     if (ctrl && vk == 'N') { OpenCompose(true); return; }
     if (ctrl && vk == 'F') {
         if (IsPhoneMode()) {
@@ -3565,7 +3675,8 @@ bool MetroApp::EnsureClientOpen(bool direct_proxy) {
     }
     bm_client_options_t opts{};
     opts.struct_size = sizeof(opts);
-    opts.db_path = "burnmail_metro.db";
+    std::string db_path = BurnMail::WinCommon::ResolveAppDataDbPath("burnmail_metro.db");
+    opts.db_path = db_path.c_str();
     opts.proxy.mode = direct_proxy ? BM_PROXY_DIRECT : BM_PROXY_SYSTEM;
     opts.on_token_refreshed = &MetroApp::OnTokenRefreshedStatic;
     opts.user_data = this;

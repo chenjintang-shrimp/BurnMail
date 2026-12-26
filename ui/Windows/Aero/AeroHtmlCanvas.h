@@ -47,6 +47,13 @@ public:
     );
 
     std::string HitTestLink(float local_x, float local_y) const;
+    bool SelectRange(float anchor_x, float anchor_y, float focus_x, float focus_y);
+    bool SelectWord(float x, float y);
+    bool SelectAll();
+    void ClearSelection();
+    bool HasSelection() const { return !sel_text_.empty(); }
+    const std::string& SelectedText() const { return sel_text_; }
+
     bool HasDocument() const { return doc_ != nullptr; }
     float ContentWidth() const { return content_w_; }
     float ContentHeight() const { return content_h_; }
@@ -85,6 +92,8 @@ private:
     float                                    layout_w_  = 0.0f;
     float                                    content_w_ = 0.0f;
     float                                    content_h_ = 0.0f;
+    std::string                              sel_text_;
+    std::vector<bm_rect_t>                   sel_rects_;
 };
 
 } // namespace BurnMail::Aero

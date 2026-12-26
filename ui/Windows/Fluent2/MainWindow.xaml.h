@@ -180,6 +180,13 @@ namespace winrt::BurnMailFluent2::implementation
         std::string                                      active_draft_id_;
         BurnMail::Fluent2::HtmlRendererD2D html_renderer_;
         BurnMail::Fluent2::HtmlRendererD2D compose_preview_renderer_;
+        bool html_selecting_ = false;
+        bool html_dragged_ = false;
+        float html_sel_down_x_ = 0.0f;
+        float html_sel_down_y_ = 0.0f;
+        std::string html_selected_text_;
+        void ApplyHtmlSelection(const BurnMail::Fluent2::HtmlRendererD2D::TextSelection& sel);
+        void ClearHtmlSelection();
         BurnMail::UiCommon::EditorLspController lsp_;
         std::atomic<uint64_t>                   lsp_seq_{ 0 };
         std::shared_ptr<std::atomic<bool>>      alive_ = std::make_shared<std::atomic<bool>>(true);

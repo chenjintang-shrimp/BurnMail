@@ -69,6 +69,9 @@ interface BurnMailBridge {
     fun htmlDocCreate(html: String, baseUrl: String?, imageSizes: Map<String, Pair<Float, Float>>): Long
     fun htmlDocLayoutAndPaint(docHandle: Long, viewportWidth: Float): HtmlPaintResult
     fun htmlDocHitTestLink(docHandle: Long, x: Float, y: Float): String?
+    fun htmlDocSelectRange(docHandle: Long, anchorX: Float, anchorY: Float, focusX: Float, focusY: Float): HtmlTextSelection
+    fun htmlDocSelectWord(docHandle: Long, x: Float, y: Float): HtmlTextSelection
+    fun htmlDocSelectAll(docHandle: Long): HtmlTextSelection
     fun htmlDocDestroy(docHandle: Long)
 
     fun httpFetchUrl(url: String, directProxy: Boolean, maxBytes: Int = 8 * 1024 * 1024): ByteArray?

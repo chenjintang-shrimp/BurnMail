@@ -231,6 +231,12 @@ private:
     int   pressed_cmd_id_= 0;
     int   hover_nav_idx_ = -1;
     int   hover_msg_idx_ = -1;
+    bool  html_selecting_ = false;
+    bool  html_dragged_   = false;
+    float html_sel_down_x_ = 0.0f;
+    float html_sel_down_y_ = 0.0f;
+    float html_sel_anchor_x_ = 0.0f;
+    float html_sel_anchor_y_ = 0.0f;
 
     // Modes & Core State
     bool overlay_open_       = false;

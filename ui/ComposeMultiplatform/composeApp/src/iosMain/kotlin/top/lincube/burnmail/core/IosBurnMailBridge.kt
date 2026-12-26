@@ -416,6 +416,58 @@ class IosBurnMailBridge : BurnMailBridge {
         return str
     }
 
+    private fun readAndFreeSelection(sel: CPointer<bm_text_selection_t>?): HtmlTextSelection {
+        if (sel == null) return HtmlTextSelection()
+        val text = sel.pointed.selected_text?.toKString() ?: ""
+        val rects = ArrayList<TextSelectionRect>()
+        val ptr = sel.pointed.rects
+        val cnt = sel.pointed.rect_count.toInt()
+        if (ptr != null) {
+            for (i in 0 until cnt) {
+                val r = ptr[i]
+                rects.add(TextSelectionRect(r.x, r.y, r.width, r.height))
+            }
+        }
+        bm_text_selection_free(sel)
+        return HtmlTextSelection(ok = true, text = text, rects = rects)
+    }
+
+    override fun htmlDocSelectRange(
+        docHandle: Long,
+        anchorX: Float,
+        anchorY: Float,
+        focusX: Float,
+        focusY: Float
+    ): HtmlTextSelection = memScoped {
+        if (docHandle == 0L) return HtmlTextSelection()
+        val doc: CPointer<bm_html_doc_t> = interpretCPointer(nativeNullPtr + docHandle) ?: return HtmlTextSelection()
+        val outSel = alloc<CPointerVar<bm_text_selection_t>>()
+        val outErr = alloc<CPointerVar<bm_error_t>>()
+        bm_html_doc_select_range(doc, anchorX, anchorY, focusX, focusY, outSel.ptr, outErr.ptr)
+        bm_error_free(outErr.value)
+        readAndFreeSelection(outSel.value)
+    }
+
+    override fun htmlDocSelectWord(docHandle: Long, x: Float, y: Float): HtmlTextSelection = memScoped {
+        if (docHandle == 0L) return HtmlTextSelection()
+        val doc: CPointer<bm_html_doc_t> = interpretCPointer(nativeNullPtr + docHandle) ?: return HtmlTextSelection()
+        val outSel = alloc<CPointerVar<bm_text_selection_t>>()
+        val outErr = alloc<CPointerVar<bm_error_t>>()
+        bm_html_doc_select_word(doc, x, y, outSel.ptr, outErr.ptr)
+        bm_error_free(outErr.value)
+        readAndFreeSelection(outSel.value)
+    }
+
+    override fun htmlDocSelectAll(docHandle: Long): HtmlTextSelection = memScoped {
+        if (docHandle == 0L) return HtmlTextSelection()
+        val doc: CPointer<bm_html_doc_t> = interpretCPointer(nativeNullPtr + docHandle) ?: return HtmlTextSelection()
+        val outSel = alloc<CPointerVar<bm_text_selection_t>>()
+        val outErr = alloc<CPointerVar<bm_error_t>>()
+        bm_html_doc_select_all(doc, outSel.ptr, outErr.ptr)
+        bm_error_free(outErr.value)
+        readAndFreeSelection(outSel.value)
+    }
+
     override fun htmlDocDestroy(docHandle: Long) {
         if (docHandle == 0L) return
         val doc: CPointer<bm_html_doc_t> = interpretCPointer(nativeNullPtr + docHandle) ?: return

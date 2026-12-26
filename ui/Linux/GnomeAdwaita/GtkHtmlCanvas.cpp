@@ -120,21 +120,43 @@ GtkHtmlCanvas::GtkHtmlCanvas() {
     drawing_area_ = gtk_drawing_area_new();
     gtk_widget_set_hexpand(drawing_area_, TRUE);
     gtk_widget_set_vexpand(drawing_area_, FALSE);
+    gtk_widget_set_focusable(drawing_area_, TRUE);
     gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(drawing_area_), 320);
     gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(drawing_area_), 120);
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(drawing_area_), &GtkHtmlCanvas::OnDraw, this, nullptr);
 
+    GtkGesture* drag = gtk_gesture_drag_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(drag), GDK_BUTTON_PRIMARY);
+    g_signal_connect(drag, "drag-begin", G_CALLBACK(&GtkHtmlCanvas::OnDragBegin), this);
+    g_signal_connect(drag, "drag-update", G_CALLBACK(&GtkHtmlCanvas::OnDragUpdate), this);
+    g_signal_connect(drag, "drag-end", G_CALLBACK(&GtkHtmlCanvas::OnDragEnd), this);
+    gtk_widget_add_controller(drawing_area_, GTK_EVENT_CONTROLLER(drag));
+
     GtkGesture* click = gtk_gesture_click_new();
-    g_signal_connect(click, "released", G_CALLBACK(&GtkHtmlCanvas::OnClickReleased), this);
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click), GDK_BUTTON_PRIMARY);
+    g_signal_connect(click, "pressed", G_CALLBACK(&GtkHtmlCanvas::OnClickPressed), this);
     gtk_widget_add_controller(drawing_area_, GTK_EVENT_CONTROLLER(click));
+
+    GtkGesture* rclick = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(rclick), GDK_BUTTON_SECONDARY);
+    g_signal_connect(rclick, "pressed", G_CALLBACK(&GtkHtmlCanvas::OnRightClickPressed), this);
+    gtk_widget_add_controller(drawing_area_, GTK_EVENT_CONTROLLER(rclick));
 
     GtkEventController* motion = gtk_event_controller_motion_new();
     g_signal_connect(motion, "motion", G_CALLBACK(&GtkHtmlCanvas::OnMotion), this);
     gtk_widget_add_controller(drawing_area_, motion);
+
+    GtkEventController* keys = gtk_event_controller_key_new();
+    g_signal_connect(keys, "key-pressed", G_CALLBACK(&GtkHtmlCanvas::OnKeyPressed), this);
+    gtk_widget_add_controller(drawing_area_, keys);
 }
 
 GtkHtmlCanvas::~GtkHtmlCanvas() {
     alive_->store(false, std::memory_order_release);
+    if (context_popover_) {
+        gtk_widget_unparent(context_popover_);
+        context_popover_ = nullptr;
+    }
     if (draw_list_) { bm_draw_list_free(draw_list_); draw_list_ = nullptr; }
     if (doc_)       { bm_html_doc_destroy(doc_);     doc_ = nullptr; }
     FreeImageCache();
@@ -167,9 +189,92 @@ void GtkHtmlCanvas::SetDarkBackground(bool dark) {
 void GtkHtmlCanvas::Clear() {
     if (draw_list_) { bm_draw_list_free(draw_list_); draw_list_ = nullptr; }
     if (doc_)       { bm_html_doc_destroy(doc_);     doc_ = nullptr; }
+    sel_text_.clear();
+    sel_rects_.clear();
+    dragging_ = false;
+    dragged_  = false;
     content_w_ = 300.0f;
     content_h_ = 120.0f;
     if (drawing_area_) gtk_widget_queue_draw(drawing_area_);
+}
+
+void GtkHtmlCanvas::ApplySelection(bm_text_selection_t* sel) {
+    sel_text_.clear();
+    sel_rects_.clear();
+    if (sel) {
+        if (sel->selected_text) sel_text_ = sel->selected_text;
+        if (sel->rects && sel->rect_count > 0) sel_rects_.assign(sel->rects, sel->rects + sel->rect_count);
+        bm_text_selection_free(sel);
+    }
+    if (drawing_area_) gtk_widget_queue_draw(drawing_area_);
+}
+
+void GtkHtmlCanvas::ClearSelection() {
+    if (sel_text_.empty() && sel_rects_.empty()) return;
+    sel_text_.clear();
+    sel_rects_.clear();
+    if (drawing_area_) gtk_widget_queue_draw(drawing_area_);
+}
+
+void GtkHtmlCanvas::CopySelection() {
+    if (sel_text_.empty() || !drawing_area_) return;
+    if (GdkClipboard* cb = gtk_widget_get_clipboard(drawing_area_)) {
+        gdk_clipboard_set_text(cb, sel_text_.c_str());
+    }
+}
+
+void GtkHtmlCanvas::SelectAll() {
+    if (!doc_) return;
+    bm_text_selection_t* sel = nullptr;
+    bm_error_t* err = nullptr;
+    bm_html_doc_select_all(doc_, &sel, &err);
+    bm_error_free(err);
+    ApplySelection(sel);
+}
+
+void GtkHtmlCanvas::ShowContextMenu(double x, double y) {
+    if (!drawing_area_ || !doc_) return;
+    if (context_popover_) {
+        gtk_widget_unparent(context_popover_);
+        context_popover_ = nullptr;
+    }
+    context_popover_ = gtk_popover_new();
+    gtk_widget_set_parent(context_popover_, drawing_area_);
+    gtk_popover_set_has_arrow(GTK_POPOVER(context_popover_), FALSE);
+
+    GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    gtk_widget_set_margin_start(box, 4);
+    gtk_widget_set_margin_end(box, 4);
+    gtk_widget_set_margin_top(box, 4);
+    gtk_widget_set_margin_bottom(box, 4);
+
+    GtkWidget* btn_copy = gtk_button_new_with_label("Copy");
+    gtk_widget_add_css_class(btn_copy, "flat");
+    gtk_widget_set_sensitive(btn_copy, !sel_text_.empty());
+    g_signal_connect(btn_copy, "clicked", G_CALLBACK(+[](GtkButton*, gpointer ud) {
+        auto* self = static_cast<GtkHtmlCanvas*>(ud);
+        if (self) {
+            self->CopySelection();
+            if (self->context_popover_) gtk_popover_popdown(GTK_POPOVER(self->context_popover_));
+        }
+    }), this);
+    gtk_box_append(GTK_BOX(box), btn_copy);
+
+    GtkWidget* btn_all = gtk_button_new_with_label("Select All");
+    gtk_widget_add_css_class(btn_all, "flat");
+    g_signal_connect(btn_all, "clicked", G_CALLBACK(+[](GtkButton*, gpointer ud) {
+        auto* self = static_cast<GtkHtmlCanvas*>(ud);
+        if (self) {
+            self->SelectAll();
+            if (self->context_popover_) gtk_popover_popdown(GTK_POPOVER(self->context_popover_));
+        }
+    }), this);
+    gtk_box_append(GTK_BOX(box), btn_all);
+
+    gtk_popover_set_child(GTK_POPOVER(context_popover_), box);
+    GdkRectangle pt{ static_cast<int>(std::round(x)), static_cast<int>(std::round(y)), 1, 1 };
+    gtk_popover_set_pointing_to(GTK_POPOVER(context_popover_), &pt);
+    gtk_popover_popup(GTK_POPOVER(context_popover_));
 }
 
 cairo_surface_t* GtkHtmlCanvas::ResolveImageSurface(const std::string& src, const std::string& baseurl) {
@@ -350,6 +455,8 @@ void GtkHtmlCanvas::Relayout(float viewport_width) {
     bm_error_t* err = nullptr;
     bm_html_doc_paint(doc_, 0.0f, 0.0f, &clip, &draw_list_, &err);
     bm_error_free(err);
+    sel_text_.clear();
+    sel_rects_.clear();
 
     gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(drawing_area_), static_cast<int>(std::ceil(content_w_)) + 32);
     gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(drawing_area_), static_cast<int>(std::ceil(content_h_)) + 28);
@@ -476,26 +583,111 @@ void GtkHtmlCanvas::OnDraw(GtkDrawingArea*, cairo_t* cr, int width, int height, 
         }
     }
     while (clip_depth-- > 0) cairo_restore(cr);
+
+    if (!self->sel_rects_.empty()) {
+        cairo_set_source_rgba(cr, 0.208, 0.518, 0.894, 0.30);
+        for (const auto& sr : self->sel_rects_) {
+            CairoRoundedRect(cr, sr.x, sr.y, sr.width, sr.height, 2.0);
+            cairo_fill(cr);
+        }
+    }
+
     cairo_restore(cr);
 }
 
 void GtkHtmlCanvas::OnMotion(GtkEventControllerMotion*, double x, double y, gpointer user_data) {
     auto* self = static_cast<GtkHtmlCanvas*>(user_data);
     if (!self || !self->doc_) return;
+    if (self->dragging_) {
+        gtk_widget_set_cursor_from_name(self->drawing_area_, "text");
+        return;
+    }
     char* url = bm_html_doc_hit_test_link(self->doc_, static_cast<float>(x - 16.0), static_cast<float>(y - 14.0));
-    gtk_widget_set_cursor_from_name(self->drawing_area_, url ? "pointer" : "default");
+    gtk_widget_set_cursor_from_name(self->drawing_area_, url ? "pointer" : "text");
     bm_string_free(url);
 }
 
-void GtkHtmlCanvas::OnClickReleased(GtkGestureClick*, int, double x, double y, gpointer user_data) {
+void GtkHtmlCanvas::OnDragBegin(GtkGestureDrag*, double start_x, double start_y, gpointer user_data) {
     auto* self = static_cast<GtkHtmlCanvas*>(user_data);
     if (!self || !self->doc_) return;
-    char* url = bm_html_doc_hit_test_link(self->doc_, static_cast<float>(x - 16.0), static_cast<float>(y - 14.0));
-    if (url) {
-        std::string s(url);
-        bm_string_free(url);
-        if (self->on_link_) self->on_link_(s);
+    gtk_widget_grab_focus(self->drawing_area_);
+    self->dragging_     = true;
+    self->dragged_      = false;
+    self->drag_start_x_ = static_cast<float>(start_x - 16.0);
+    self->drag_start_y_ = static_cast<float>(start_y - 14.0);
+    self->ClearSelection();
+}
+
+void GtkHtmlCanvas::OnDragUpdate(GtkGestureDrag*, double offset_x, double offset_y, gpointer user_data) {
+    auto* self = static_cast<GtkHtmlCanvas*>(user_data);
+    if (!self || !self->doc_ || !self->dragging_) return;
+    if (!self->dragged_ && (std::fabs(offset_x) > 3.0 || std::fabs(offset_y) > 3.0)) {
+        self->dragged_ = true;
     }
+    if (self->dragged_) {
+        bm_text_selection_t* sel = nullptr;
+        bm_error_t* err = nullptr;
+        bm_html_doc_select_range(
+            self->doc_,
+            self->drag_start_x_, self->drag_start_y_,
+            self->drag_start_x_ + static_cast<float>(offset_x),
+            self->drag_start_y_ + static_cast<float>(offset_y),
+            &sel, &err
+        );
+        bm_error_free(err);
+        self->ApplySelection(sel);
+    }
+}
+
+void GtkHtmlCanvas::OnDragEnd(GtkGestureDrag*, double offset_x, double offset_y, gpointer user_data) {
+    auto* self = static_cast<GtkHtmlCanvas*>(user_data);
+    if (!self || !self->doc_) return;
+    bool was_dragged = self->dragged_;
+    self->dragging_ = false;
+    self->dragged_  = false;
+    if (!was_dragged) {
+        float lx = self->drag_start_x_ + static_cast<float>(offset_x);
+        float ly = self->drag_start_y_ + static_cast<float>(offset_y);
+        char* url = bm_html_doc_hit_test_link(self->doc_, lx, ly);
+        if (url) {
+            std::string s(url);
+            bm_string_free(url);
+            if (self->on_link_) self->on_link_(s);
+        }
+    }
+}
+
+void GtkHtmlCanvas::OnClickPressed(GtkGestureClick*, int n_press, double x, double y, gpointer user_data) {
+    auto* self = static_cast<GtkHtmlCanvas*>(user_data);
+    if (!self || !self->doc_ || n_press < 2) return;
+    gtk_widget_grab_focus(self->drawing_area_);
+    bm_text_selection_t* sel = nullptr;
+    bm_error_t* err = nullptr;
+    bm_html_doc_select_word(self->doc_, static_cast<float>(x - 16.0), static_cast<float>(y - 14.0), &sel, &err);
+    bm_error_free(err);
+    self->ApplySelection(sel);
+}
+
+void GtkHtmlCanvas::OnRightClickPressed(GtkGestureClick*, int, double x, double y, gpointer user_data) {
+    auto* self = static_cast<GtkHtmlCanvas*>(user_data);
+    if (!self || !self->doc_) return;
+    gtk_widget_grab_focus(self->drawing_area_);
+    self->ShowContextMenu(x, y);
+}
+
+gboolean GtkHtmlCanvas::OnKeyPressed(GtkEventControllerKey*, guint keyval, guint, GdkModifierType state, gpointer user_data) {
+    auto* self = static_cast<GtkHtmlCanvas*>(user_data);
+    if (!self || !self->doc_) return FALSE;
+    bool ctrl = (state & GDK_CONTROL_MASK) != 0;
+    if (ctrl && (keyval == GDK_KEY_c || keyval == GDK_KEY_C)) {
+        self->CopySelection();
+        return TRUE;
+    }
+    if (ctrl && (keyval == GDK_KEY_a || keyval == GDK_KEY_A)) {
+        self->SelectAll();
+        return TRUE;
+    }
+    return FALSE;
 }
 
 } // namespace BurnMail::Gnome

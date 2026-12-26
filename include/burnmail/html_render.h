@@ -221,6 +221,52 @@ BURNMAIL_API char * BURNMAIL_CALL bm_html_doc_hit_test_link(
 			float          y
 		);
 
+	typedef struct bm_text_selection
+	{
+		char *     selected_text; /* Newly allocated UTF-8 selected text */
+		bm_rect_t *rects;         /* Highlight rectangles in document coordinates */
+		size_t     rect_count;
+	} bm_text_selection_t;
+
+	/**
+	 * Computes character-accurate text selection between two points in document
+	 * coordinates (anchor -> focus, supporting forward & backward multi-line drag).
+	 * Free the returned selection with bm_text_selection_free().
+	 */
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_html_doc_select_range(
+			bm_html_doc_t *       doc,
+			float                 anchor_x,
+			float                 anchor_y,
+			float                 focus_x,
+			float                 focus_y,
+			bm_text_selection_t **out_selection,
+			bm_error_t **         out_error
+		);
+
+	/**
+	 * Selects the word at (x, y) in document coordinates (for double-click / long-press).
+	 * Free the returned selection with bm_text_selection_free().
+	 */
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_html_doc_select_word(
+			bm_html_doc_t *       doc,
+			float                 x,
+			float                 y,
+			bm_text_selection_t **out_selection,
+			bm_error_t **         out_error
+		);
+
+	/**
+	 * Selects all text in the laid-out document (for Ctrl+A / Cmd+A).
+	 * Free the returned selection with bm_text_selection_free().
+	 */
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_html_doc_select_all(
+			bm_html_doc_t *       doc,
+			bm_text_selection_t **out_selection,
+			bm_error_t **         out_error
+		);
+
+BURNMAIL_API void BURNMAIL_CALL bm_text_selection_free(bm_text_selection_t *sel);
+
 BURNMAIL_API void BURNMAIL_CALL bm_html_doc_destroy(bm_html_doc_t *doc);
 
 	/**

@@ -122,61 +122,95 @@ namespace bm
 				acc = it->second;
 			}
 
-			// Automatically refresh OAuth2 access token if within 60s of expiry
+			// Automatically refresh OAuth2 access token if missing (e.g. imported via burnmail:// QR
+			// with refresh_token only) or within 60s of expiry
 			if (acc.auth_kind == BM_AUTH_OAUTH2_XOAUTH2
-				&& acc.oauth.has_value()
 				&& !acc.refresh_token.empty()
-				&& acc.token_expires_at_ms > 0
-				&& now_utc_ms() + 60000 >= acc.token_expires_at_ms)
+				&& (acc.access_token.empty()
+					|| (acc.token_expires_at_ms > 0 && now_utc_ms() + 60000 >= acc.token_expires_at_ms)))
 			{
-				OAuthConfigData oauth_cfg = *acc.oauth;
-				if (oauth_cfg.ca_bundle_path.empty())
+				OAuthConfigData oauth_cfg;
+				bool has_oauth_cfg = false;
+				if (acc.oauth.has_value())
 				{
-					oauth_cfg.ca_bundle_path = client->curl_opts.ca_bundle_path;
+					oauth_cfg     = *acc.oauth;
+					has_oauth_cfg = !oauth_cfg.client_id.empty();
 				}
-				if (oauth_cfg.proxy.mode == BM_PROXY_SYSTEM && client->curl_opts.proxy.
-					mode != BM_PROXY_SYSTEM)
+				if (!has_oauth_cfg)
 				{
-					oauth_cfg.proxy = client->curl_opts.proxy;
-				}
-
-				auto refreshed = oauth_refresh_token(
-					oauth_cfg,
-					acc.refresh_token,
-					cancel);
-				if (!refreshed)
-				{
-					return refreshed.error();
-				}
-
-				acc.access_token = refreshed.value().access_token;
-				if (!refreshed.value().refresh_token.empty())
-				{
-					acc.refresh_token = refreshed.value().refresh_token;
-				}
-				acc.token_expires_at_ms = refreshed.value().expires_at_ms;
-
-				{
-					std::lock_guard<std::mutex> lock(client->accounts_mutex);
-					auto it = client->accounts.find(acc.account_id);
-					if (it != client->accounts.end())
+					bm_oauth_provider_t prov = (acc.provider == BM_PROVIDER_GMAIL)
+						? BM_OAUTH_GMAIL
+						: BM_OAUTH_OUTLOOK;
+					char *cid = nullptr;
+					char *ten = nullptr;
+					if (bm_oauth_resolve_client_id(prov, &cid, &ten, nullptr) == BM_OK && cid && cid[0] != '\0')
 					{
-						it->second.access_token        = acc.access_token;
-						it->second.refresh_token       = acc.refresh_token;
-						it->second.token_expires_at_ms = acc.token_expires_at_ms;
+						bm_oauth_config_t raw{};
+						raw.struct_size = sizeof(raw);
+						raw.provider    = prov;
+						raw.client_id   = cid;
+						raw.tenant      = (ten && ten[0] != '\0') ? ten : "consumers";
+						auto parsed = OAuthConfigData::from_c(&raw);
+						if (parsed)
+						{
+							oauth_cfg     = std::move(parsed.value());
+							has_oauth_cfg = true;
+						}
 					}
+					bm_string_free(cid);
+					bm_string_free(ten);
 				}
 
-				if (client->on_token_refreshed)
+				if (has_oauth_cfg)
 				{
-					bm_oauth_tokens_t *c_tokens = to_c_oauth_tokens(refreshed.value());
-					if (c_tokens)
+					if (oauth_cfg.ca_bundle_path.empty())
 					{
-						client->on_token_refreshed(
-							acc.account_id.c_str(),
-							c_tokens,
-							client->user_data);
-						bm_oauth_tokens_free(c_tokens);
+						oauth_cfg.ca_bundle_path = client->curl_opts.ca_bundle_path;
+					}
+					if (oauth_cfg.proxy.mode == BM_PROXY_SYSTEM && client->curl_opts.proxy.
+						mode != BM_PROXY_SYSTEM)
+					{
+						oauth_cfg.proxy = client->curl_opts.proxy;
+					}
+
+					auto refreshed = oauth_refresh_token(
+						oauth_cfg,
+						acc.refresh_token,
+						cancel);
+					if (!refreshed)
+					{
+						return refreshed.error();
+					}
+
+					acc.access_token = refreshed.value().access_token;
+					if (!refreshed.value().refresh_token.empty())
+					{
+						acc.refresh_token = refreshed.value().refresh_token;
+					}
+					acc.token_expires_at_ms = refreshed.value().expires_at_ms;
+
+					{
+						std::lock_guard<std::mutex> lock(client->accounts_mutex);
+						auto it = client->accounts.find(acc.account_id);
+						if (it != client->accounts.end())
+						{
+							it->second.access_token        = acc.access_token;
+							it->second.refresh_token       = acc.refresh_token;
+							it->second.token_expires_at_ms = acc.token_expires_at_ms;
+						}
+					}
+
+					if (client->on_token_refreshed)
+					{
+						bm_oauth_tokens_t *c_tokens = to_c_oauth_tokens(refreshed.value());
+						if (c_tokens)
+						{
+							client->on_token_refreshed(
+								acc.account_id.c_str(),
+								c_tokens,
+								client->user_data);
+							bm_oauth_tokens_free(c_tokens);
+						}
 					}
 				}
 			}

@@ -854,6 +854,63 @@ JNIEXPORT jstring JNICALL Java_top_lincube_burnmail_core_BurnMailJni_nativeHtmlD
     return js;
 }
 
+static std::string SelectionToJson(bm_text_selection_t* sel) {
+    if (!sel) return "{\"ok\":true,\"text\":\"\",\"rects\":[]}";
+    JsonBuf jb;
+    jb.Raw("{\"ok\":true,\"text\":");
+    jb.Str(sel->selected_text ? sel->selected_text : "");
+    jb.Raw(",\"rects\":[");
+    for (size_t i = 0; i < sel->rect_count; ++i) {
+        if (i > 0) jb.Raw(",");
+        const auto& r = sel->rects[i];
+        jb.Raw("{");
+        jb.Key("x"); jb.Float(r.x); jb.Raw(",");
+        jb.Key("y"); jb.Float(r.y); jb.Raw(",");
+        jb.Key("w"); jb.Float(r.width); jb.Raw(",");
+        jb.Key("h"); jb.Float(r.height);
+        jb.Raw("}");
+    }
+    jb.Raw("]}");
+    bm_text_selection_free(sel);
+    return jb.s;
+}
+
+JNIEXPORT jstring JNICALL Java_top_lincube_burnmail_core_BurnMailJni_nativeHtmlDocSelectRange(
+    JNIEnv* env, jclass, jlong doc_handle, jfloat anchor_x, jfloat anchor_y, jfloat focus_x, jfloat focus_y
+) {
+    if (doc_handle == 0) return Utf8ToJStr(env, "{\"ok\":false,\"text\":\"\",\"rects\":[]}");
+    auto* wrap = reinterpret_cast<JniHtmlDoc*>(doc_handle);
+    bm_text_selection_t* sel = nullptr;
+    bm_error_t* err = nullptr;
+    bm_html_doc_select_range(wrap->doc, anchor_x, anchor_y, focus_x, focus_y, &sel, &err);
+    bm_error_free(err);
+    return Utf8ToJStr(env, SelectionToJson(sel));
+}
+
+JNIEXPORT jstring JNICALL Java_top_lincube_burnmail_core_BurnMailJni_nativeHtmlDocSelectWord(
+    JNIEnv* env, jclass, jlong doc_handle, jfloat x, jfloat y
+) {
+    if (doc_handle == 0) return Utf8ToJStr(env, "{\"ok\":false,\"text\":\"\",\"rects\":[]}");
+    auto* wrap = reinterpret_cast<JniHtmlDoc*>(doc_handle);
+    bm_text_selection_t* sel = nullptr;
+    bm_error_t* err = nullptr;
+    bm_html_doc_select_word(wrap->doc, x, y, &sel, &err);
+    bm_error_free(err);
+    return Utf8ToJStr(env, SelectionToJson(sel));
+}
+
+JNIEXPORT jstring JNICALL Java_top_lincube_burnmail_core_BurnMailJni_nativeHtmlDocSelectAll(
+    JNIEnv* env, jclass, jlong doc_handle
+) {
+    if (doc_handle == 0) return Utf8ToJStr(env, "{\"ok\":false,\"text\":\"\",\"rects\":[]}");
+    auto* wrap = reinterpret_cast<JniHtmlDoc*>(doc_handle);
+    bm_text_selection_t* sel = nullptr;
+    bm_error_t* err = nullptr;
+    bm_html_doc_select_all(wrap->doc, &sel, &err);
+    bm_error_free(err);
+    return Utf8ToJStr(env, SelectionToJson(sel));
+}
+
 JNIEXPORT void JNICALL Java_top_lincube_burnmail_core_BurnMailJni_nativeHtmlDocDestroy(
     JNIEnv*, jclass, jlong doc_handle
 ) {

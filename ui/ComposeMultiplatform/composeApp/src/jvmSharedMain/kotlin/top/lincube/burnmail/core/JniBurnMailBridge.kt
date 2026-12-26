@@ -223,6 +223,27 @@ class JniBurnMailBridge(private val nativeReady: Boolean) : BurnMailBridge {
     override fun htmlDocHitTestLink(docHandle: Long, x: Float, y: Float): String? =
         if (nativeReady && docHandle != 0L) BurnMailJni.nativeHtmlDocHitTestLink(docHandle, x, y) else null
 
+    override fun htmlDocSelectRange(
+        docHandle: Long,
+        anchorX: Float,
+        anchorY: Float,
+        focusX: Float,
+        focusY: Float
+    ): HtmlTextSelection {
+        if (!nativeReady || docHandle == 0L) return HtmlTextSelection()
+        return json.decodeFromString(BurnMailJni.nativeHtmlDocSelectRange(docHandle, anchorX, anchorY, focusX, focusY))
+    }
+
+    override fun htmlDocSelectWord(docHandle: Long, x: Float, y: Float): HtmlTextSelection {
+        if (!nativeReady || docHandle == 0L) return HtmlTextSelection()
+        return json.decodeFromString(BurnMailJni.nativeHtmlDocSelectWord(docHandle, x, y))
+    }
+
+    override fun htmlDocSelectAll(docHandle: Long): HtmlTextSelection {
+        if (!nativeReady || docHandle == 0L) return HtmlTextSelection()
+        return json.decodeFromString(BurnMailJni.nativeHtmlDocSelectAll(docHandle))
+    }
+
     override fun htmlDocDestroy(docHandle: Long) {
         if (nativeReady && docHandle != 0L) BurnMailJni.nativeHtmlDocDestroy(docHandle)
     }

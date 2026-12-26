@@ -194,6 +194,21 @@ data class HtmlPaintResult(
 )
 
 @Serializable
+data class TextSelectionRect(
+    val x: Float = 0f,
+    val y: Float = 0f,
+    val w: Float = 0f,
+    val h: Float = 0f
+)
+
+@Serializable
+data class HtmlTextSelection(
+    val ok: Boolean = true,
+    val text: String = "",
+    val rects: List<TextSelectionRect> = emptyList()
+)
+
+@Serializable
 data class OAuthStartResult(
     val handle: Long = 0L,
     val authUrl: String = "",

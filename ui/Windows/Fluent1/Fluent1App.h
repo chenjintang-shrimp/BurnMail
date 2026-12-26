@@ -248,6 +248,7 @@ private:
     winrt::Windows::UI::Xaml::Controls::Button      btn_inline_discard_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::ScrollViewer body_scroller_{ nullptr };
     winrt::Windows::UI::Xaml::Controls::Image       body_image_{ nullptr };
+    winrt::Windows::UI::Xaml::Controls::Canvas      body_selection_canvas_{ nullptr };
 
     // Compose view
     winrt::Windows::UI::Xaml::Controls::Grid        compose_grid_{ nullptr };
@@ -344,6 +345,13 @@ private:
     std::string                                      active_draft_id_;
     HtmlRendererD2D       html_renderer_;
     HtmlRendererD2D       preview_renderer_;
+    bool                  html_selecting_ = false;
+    bool                  html_dragged_   = false;
+    float                 html_sel_down_x_ = 0.0f;
+    float                 html_sel_down_y_ = 0.0f;
+    std::string           html_selected_text_;
+    void ApplyHtmlSelection(const HtmlRendererD2D::TextSelection& sel);
+    void ClearHtmlSelection();
 
     std::mutex                         ui_mutex_;
     std::vector<std::function<void()>> ui_tasks_;

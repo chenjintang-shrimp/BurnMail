@@ -1,6 +1,8 @@
 #include "pch.h"
 #include "MainWindow.xaml.h"
 #include "../Common/UiSwitcher.h"
+#include "../Common/WinAppPaths.h"
+#include "../Common/WinClipboardHelper.h"
 #include "../Common/WinMathPngRenderer.h"
 #include "../../Common/ConfigExportWin32Dialog.h"
 #if __has_include("MainWindow.g.cpp")
@@ -180,6 +182,77 @@ MainWindow::MainWindow()
         if (ctrl && e.Key() == Windows::System::VirtualKey::Space) {
             e.Handled(true);
             TriggerComposeCompletion();
+        }
+    });
+
+    // Free text selection + context menu + Ctrl+C / Ctrl+A on HTML reading surface
+    HtmlCanvasImage().PointerPressed([this](auto const&, Input::PointerRoutedEventArgs const& e) {
+        auto pt_obj = e.GetCurrentPoint(HtmlCanvasImage());
+        if (!pt_obj.Properties().IsLeftButtonPressed()) return;
+        auto pt = pt_obj.Position();
+        html_selecting_ = true;
+        html_dragged_ = false;
+        html_sel_down_x_ = static_cast<float>(pt.X);
+        html_sel_down_y_ = static_cast<float>(pt.Y);
+        ClearHtmlSelection();
+        HtmlCanvasImage().CapturePointer(e.Pointer());
+        e.Handled(true);
+    });
+    HtmlCanvasImage().PointerMoved([this](auto const&, Input::PointerRoutedEventArgs const& e) {
+        if (!html_selecting_) return;
+        auto pt = e.GetCurrentPoint(HtmlCanvasImage()).Position();
+        float fx = static_cast<float>(pt.X);
+        float fy = static_cast<float>(pt.Y);
+        if (!html_dragged_ && (std::fabs(fx - html_sel_down_x_) > 3.0f || std::fabs(fy - html_sel_down_y_) > 3.0f)) {
+            html_dragged_ = true;
+        }
+        if (html_dragged_) {
+            ApplyHtmlSelection(html_renderer_.SelectRange(html_sel_down_x_, html_sel_down_y_, fx, fy));
+        }
+    });
+    HtmlCanvasImage().PointerCaptureLost([this](auto const&, auto const&) {
+        html_selecting_ = false;
+        html_dragged_ = false;
+    });
+    HtmlCanvasImage().DoubleTapped([this](auto const&, Input::DoubleTappedRoutedEventArgs const& e) {
+        auto pt = e.GetPosition(HtmlCanvasImage());
+        ApplyHtmlSelection(html_renderer_.SelectWord(static_cast<float>(pt.X), static_cast<float>(pt.Y)));
+        e.Handled(true);
+    });
+    HtmlCanvasImage().RightTapped([this](auto const&, Input::RightTappedRoutedEventArgs const& e) {
+        MenuFlyout flyout;
+        MenuFlyoutItem copy_item;
+        copy_item.Text(L"Copy");
+        copy_item.IsEnabled(!html_selected_text_.empty());
+        copy_item.Click([this](auto const&, auto const&) {
+            if (!html_selected_text_.empty() && BurnMail::WinCommon::CopyUtf8ToClipboard(nullptr, html_selected_text_)) {
+                SetStatus(L"Copied selected text");
+            }
+        });
+        MenuFlyoutItem all_item;
+        all_item.Text(L"Select All");
+        all_item.Click([this](auto const&, auto const&) {
+            ApplyHtmlSelection(html_renderer_.SelectAll());
+        });
+        flyout.Items().Append(copy_item);
+        flyout.Items().Append(all_item);
+        flyout.ShowAt(HtmlCanvasImage(), e.GetPosition(HtmlCanvasImage()));
+        e.Handled(true);
+    });
+    RootGrid().KeyDown([this](auto const&, Input::KeyRoutedEventArgs const& e) {
+        auto ctrl_state = Microsoft::UI::Input::InputKeyboardSource::GetKeyStateForCurrentThread(Windows::System::VirtualKey::Control);
+        bool ctrl = (static_cast<uint32_t>(ctrl_state) & static_cast<uint32_t>(Windows::UI::Core::CoreVirtualKeyStates::Down)) != 0;
+        if (!ctrl || compose_mode_ || !has_active_msg_) return;
+        auto focused = Input::FocusManager::GetFocusedElement(RootGrid().XamlRoot());
+        if (focused && (focused.try_as<TextBox>() || focused.try_as<PasswordBox>())) return;
+        if (e.Key() == Windows::System::VirtualKey::C && !html_selected_text_.empty()) {
+            if (BurnMail::WinCommon::CopyUtf8ToClipboard(nullptr, html_selected_text_)) {
+                SetStatus(L"Copied selected text");
+            }
+            e.Handled(true);
+        } else if (e.Key() == Windows::System::VirtualKey::A) {
+            ApplyHtmlSelection(html_renderer_.SelectAll());
+            e.Handled(true);
         }
     });
 
@@ -367,7 +440,8 @@ bool MainWindow::EnsureClientOpen(bool direct_proxy)
     }
     bm_client_options_t opts{};
     opts.struct_size = sizeof(opts);
-    opts.db_path = "burnmail_fluent2.db";
+    std::string db_path = BurnMail::WinCommon::ResolveAppDataDbPath("burnmail_fluent2.db");
+    opts.db_path = db_path.c_str();
     opts.proxy.mode = direct_proxy ? BM_PROXY_DIRECT : BM_PROXY_SYSTEM;
     opts.on_token_refreshed = &MainWindow::OnTokenRefreshedStatic;
     opts.user_data = this;
@@ -935,8 +1009,18 @@ void MainWindow::OnAccountSetupClick(IInspectable const&, RoutedEventArgs const&
         } else if (should_exit) {
             dlg.Hide();
             really_quit_ = true;
+            alive_->store(false, std::memory_order_release);
+            idle_watch_.StopAll();
             tray_.Shutdown();
-            this->Close();
+            auto dq = DispatcherQueue();
+            dq.TryEnqueue([this]() {
+                this->Close();
+                Application::Current().Exit();
+            });
+            std::thread([]() {
+                std::this_thread::sleep_for(std::chrono::milliseconds(450));
+                TerminateProcess(GetCurrentProcess(), 0);
+            }).detach();
         } else {
             ShowToast(L"Preference Saved", BurnMail::Windows::UiEraDisplayName(era), InfoBarSeverity::Success);
             dlg.Hide();
@@ -1106,9 +1190,16 @@ void MainWindow::OpenAddAccountDialog()
 void MainWindow::OnSyncClick(IInspectable const&, RoutedEventArgs const&)
 {
     if (syncing_) return;
-    if (!client_ || accounts_.empty()) {
+    if (accounts_.empty()) {
         ShowToast(L"No Account", L"Add a mail account first.", InfoBarSeverity::Informational);
         return;
+    }
+    if (!client_) {
+        bool direct = accounts_.front().direct_proxy;
+        if (!EnsureClientOpen(direct)) {
+            return;
+        }
+        for (const auto& acc : accounts_) RegisterAccountInCore(acc);
     }
 
     syncing_ = true;
@@ -1656,6 +1747,9 @@ void MainWindow::RenderCurrentHtml()
             HtmlCanvasImage().Width(lw);
             HtmlCanvasImage().Height(lh);
             HtmlCanvasImage().Source(wb);
+            HtmlSelectionCanvas().Width(lw);
+            HtmlSelectionCanvas().Height(lh);
+            ClearHtmlSelection();
         }
     }
 }
@@ -1869,14 +1963,49 @@ void MainWindow::OnListSplitterDoubleTapped(IInspectable const&, Input::DoubleTa
     args.Handled(true);
 }
 
+void MainWindow::ApplyHtmlSelection(const BurnMail::Fluent2::HtmlRendererD2D::TextSelection& sel)
+{
+    html_selected_text_ = sel.text;
+    auto canvas = HtmlSelectionCanvas();
+    canvas.Children().Clear();
+    if (sel.rects.empty()) return;
+    SolidColorBrush brush(Windows::UI::Color{76, 0, 120, 212});
+    for (const auto& r : sel.rects) {
+        Shapes::Rectangle rect;
+        rect.Width(std::max(1.0f, r.width));
+        rect.Height(std::max(1.0f, r.height));
+        rect.RadiusX(2.0);
+        rect.RadiusY(2.0);
+        rect.Fill(brush);
+        rect.IsHitTestVisible(false);
+        Canvas::SetLeft(rect, r.x);
+        Canvas::SetTop(rect, r.y);
+        canvas.Children().Append(rect);
+    }
+}
+
+void MainWindow::ClearHtmlSelection()
+{
+    html_selected_text_.clear();
+    HtmlSelectionCanvas().Children().Clear();
+}
+
 void MainWindow::OnHtmlCanvasPointerReleased(IInspectable const&, Input::PointerRoutedEventArgs const& args)
 {
     auto pt = args.GetCurrentPoint(HtmlCanvasImage()).Position();
-    std::string url = html_renderer_.HitTestLink(static_cast<float>(pt.X), static_cast<float>(pt.Y));
-    if (!url.empty()) {
-        std::wstring wurl = Utf8ToW(url.c_str());
-        ShellExecuteW(nullptr, L"open", wurl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        SetStatus(L"Opened link");
+    bool was_dragged = html_dragged_;
+    if (html_selecting_) {
+        html_selecting_ = false;
+        html_dragged_ = false;
+        HtmlCanvasImage().ReleasePointerCapture(args.Pointer());
+    }
+    if (!was_dragged) {
+        std::string url = html_renderer_.HitTestLink(static_cast<float>(pt.X), static_cast<float>(pt.Y));
+        if (!url.empty()) {
+            std::wstring wurl = Utf8ToW(url.c_str());
+            ShellExecuteW(nullptr, L"open", wurl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            SetStatus(L"Opened link");
+        }
     }
 }
 

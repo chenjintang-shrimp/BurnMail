@@ -461,11 +461,20 @@
                                         BorderThickness="1"
                                         CornerRadius="8"
                                         Padding="18">
-                                    <Image x:Name="HtmlCanvasImage"
-                                           HorizontalAlignment="Left"
-                                           VerticalAlignment="Top"
-                                           Stretch="Fill"
-                                           PointerReleased="OnHtmlCanvasPointerReleased" />
+                                    <Grid x:Name="HtmlCanvasSurface"
+                                          HorizontalAlignment="Left"
+                                          VerticalAlignment="Top"
+                                          Background="Transparent">
+                                        <Image x:Name="HtmlCanvasImage"
+                                               HorizontalAlignment="Left"
+                                               VerticalAlignment="Top"
+                                               Stretch="Fill"
+                                               PointerReleased="OnHtmlCanvasPointerReleased" />
+                                        <Canvas x:Name="HtmlSelectionCanvas"
+                                                IsHitTestVisible="False"
+                                                HorizontalAlignment="Left"
+                                                VerticalAlignment="Top" />
+                                    </Grid>
                                 </Border>
                             </StackPanel>
                         </ScrollViewer>

@@ -1,8 +1,13 @@
 #include "QtHtmlWidget.h"
 
 #include <QByteArray>
+#include <QClipboard>
+#include <QContextMenuEvent>
 #include <QFont>
 #include <QFontMetricsF>
+#include <QGuiApplication>
+#include <QKeyEvent>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -30,6 +35,7 @@ QColor ToQColor(const bm_color_t& c) {
 
 QtHtmlWidget::QtHtmlWidget(QWidget* parent) : QWidget(parent) {
     setMouseTracking(true);
+    setFocusPolicy(Qt::ClickFocus);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     setMinimumHeight(120);
 }
@@ -58,9 +64,38 @@ void QtHtmlWidget::SetDarkBackground(bool dark) {
 void QtHtmlWidget::Clear() {
     if (draw_list_) { bm_draw_list_free(draw_list_); draw_list_ = nullptr; }
     if (doc_)       { bm_html_doc_destroy(doc_);     doc_ = nullptr; }
+    sel_text_.clear();
+    sel_rects_.clear();
+    selecting_ = false;
+    dragged_   = false;
     content_w_ = 300.0f;
     content_h_ = 120.0f;
     update();
+}
+
+void QtHtmlWidget::ApplySelection(bm_text_selection_t* sel) {
+    sel_text_.clear();
+    sel_rects_.clear();
+    if (sel) {
+        if (sel->selected_text) sel_text_ = sel->selected_text;
+        if (sel->rects && sel->rect_count > 0) sel_rects_.assign(sel->rects, sel->rects + sel->rect_count);
+        bm_text_selection_free(sel);
+    }
+    update();
+}
+
+void QtHtmlWidget::ClearSelection() {
+    if (sel_text_.empty() && sel_rects_.empty()) return;
+    sel_text_.clear();
+    sel_rects_.clear();
+    update();
+}
+
+void QtHtmlWidget::CopySelection() {
+    if (sel_text_.empty()) return;
+    if (QClipboard* cb = QGuiApplication::clipboard()) {
+        cb->setText(QString::fromUtf8(sel_text_.c_str(), static_cast<qsizetype>(sel_text_.size())));
+    }
 }
 
 const QImage* QtHtmlWidget::ResolveImage(const std::string& src, const std::string& baseurl) {
@@ -205,6 +240,8 @@ void QtHtmlWidget::Relayout(float viewport_width) {
     bm_error_t* err = nullptr;
     bm_html_doc_paint(doc_, 0.0f, 0.0f, &clip, &draw_list_, &err);
     bm_error_free(err);
+    sel_text_.clear();
+    sel_rects_.clear();
 
     setMinimumSize(static_cast<int>(std::ceil(content_w_)) + 28, static_cast<int>(std::ceil(content_h_)) + 24);
     resize(static_cast<int>(std::ceil(content_w_)) + 28, static_cast<int>(std::ceil(content_h_)) + 24);
@@ -299,25 +336,121 @@ void QtHtmlWidget::paintEvent(QPaintEvent*) {
         }
     }
     while (clip_depth-- > 0) p.restore();
+
+    if (!sel_rects_.empty()) {
+        QColor hi = palette().highlight().color();
+        hi.setAlpha(82);
+        p.setPen(Qt::NoPen);
+        p.setBrush(hi);
+        for (const auto& sr : sel_rects_) {
+            p.drawRoundedRect(QRectF(sr.x, sr.y, sr.width, sr.height), 2.0, 2.0);
+        }
+    }
+}
+
+void QtHtmlWidget::mousePressEvent(QMouseEvent* event) {
+    if (!doc_ || event->button() != Qt::LeftButton) {
+        QWidget::mousePressEvent(event);
+        return;
+    }
+    setFocus(Qt::MouseFocusReason);
+    selecting_    = true;
+    dragged_      = false;
+    sel_anchor_x_ = static_cast<float>(event->position().x() - 14.0);
+    sel_anchor_y_ = static_cast<float>(event->position().y() - 12.0);
+    ClearSelection();
+    event->accept();
 }
 
 void QtHtmlWidget::mouseMoveEvent(QMouseEvent* event) {
     if (!doc_) return;
-    char* url = bm_html_doc_hit_test_link(doc_, static_cast<float>(event->position().x() - 14.0),
-                                          static_cast<float>(event->position().y() - 12.0));
-    setCursor(url ? Qt::PointingHandCursor : Qt::ArrowCursor);
+    float lx = static_cast<float>(event->position().x() - 14.0);
+    float ly = static_cast<float>(event->position().y() - 12.0);
+    if (selecting_) {
+        if (!dragged_ && (std::fabs(lx - sel_anchor_x_) > 3.0f || std::fabs(ly - sel_anchor_y_) > 3.0f)) {
+            dragged_ = true;
+        }
+        if (dragged_) {
+            bm_text_selection_t* sel = nullptr;
+            bm_error_t* err = nullptr;
+            bm_html_doc_select_range(doc_, sel_anchor_x_, sel_anchor_y_, lx, ly, &sel, &err);
+            bm_error_free(err);
+            ApplySelection(sel);
+        }
+        event->accept();
+        return;
+    }
+    char* url = bm_html_doc_hit_test_link(doc_, lx, ly);
+    setCursor(url ? Qt::PointingHandCursor : Qt::IBeamCursor);
     bm_string_free(url);
 }
 
 void QtHtmlWidget::mouseReleaseEvent(QMouseEvent* event) {
     if (!doc_ || event->button() != Qt::LeftButton) return;
-    char* url = bm_html_doc_hit_test_link(doc_, static_cast<float>(event->position().x() - 14.0),
-                                          static_cast<float>(event->position().y() - 12.0));
-    if (url) {
-        QString qurl = QString::fromUtf8(url);
-        bm_string_free(url);
-        emit linkActivated(qurl);
+    bool was_dragged = dragged_;
+    selecting_ = false;
+    dragged_   = false;
+    if (!was_dragged) {
+        char* url = bm_html_doc_hit_test_link(doc_, static_cast<float>(event->position().x() - 14.0),
+                                              static_cast<float>(event->position().y() - 12.0));
+        if (url) {
+            QString qurl = QString::fromUtf8(url);
+            bm_string_free(url);
+            emit linkActivated(qurl);
+        }
     }
+}
+
+void QtHtmlWidget::mouseDoubleClickEvent(QMouseEvent* event) {
+    if (!doc_ || event->button() != Qt::LeftButton) return;
+    float lx = static_cast<float>(event->position().x() - 14.0);
+    float ly = static_cast<float>(event->position().y() - 12.0);
+    bm_text_selection_t* sel = nullptr;
+    bm_error_t* err = nullptr;
+    bm_html_doc_select_word(doc_, lx, ly, &sel, &err);
+    bm_error_free(err);
+    ApplySelection(sel);
+    event->accept();
+}
+
+void QtHtmlWidget::keyPressEvent(QKeyEvent* event) {
+    if (event->matches(QKeySequence::Copy)) {
+        CopySelection();
+        event->accept();
+        return;
+    }
+    if (event->matches(QKeySequence::SelectAll) && doc_) {
+        bm_text_selection_t* sel = nullptr;
+        bm_error_t* err = nullptr;
+        bm_html_doc_select_all(doc_, &sel, &err);
+        bm_error_free(err);
+        ApplySelection(sel);
+        event->accept();
+        return;
+    }
+    QWidget::keyPressEvent(event);
+}
+
+void QtHtmlWidget::contextMenuEvent(QContextMenuEvent* event) {
+    if (!doc_) return;
+    QMenu menu(this);
+    QAction* copy_act = menu.addAction(QStringLiteral("Copy"));
+    copy_act->setShortcut(QKeySequence::Copy);
+    copy_act->setEnabled(!sel_text_.empty());
+    connect(copy_act, &QAction::triggered, this, &QtHtmlWidget::CopySelection);
+
+    QAction* all_act = menu.addAction(QStringLiteral("Select All"));
+    all_act->setShortcut(QKeySequence::SelectAll);
+    connect(all_act, &QAction::triggered, this, [this]() {
+        if (!doc_) return;
+        bm_text_selection_t* sel = nullptr;
+        bm_error_t* err = nullptr;
+        bm_html_doc_select_all(doc_, &sel, &err);
+        bm_error_free(err);
+        ApplySelection(sel);
+    });
+
+    menu.exec(event->globalPos());
 }
 
 } // namespace BurnMail::QtBreeze

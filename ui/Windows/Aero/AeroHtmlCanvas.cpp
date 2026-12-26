@@ -99,6 +99,8 @@ void AeroHtmlCanvas::Clear() {
     if (doc_) { bm_html_doc_destroy(doc_); doc_ = nullptr; }
     for (auto& kv : fonts_) if (kv.second.format) kv.second.format->Release();
     fonts_.clear();
+    sel_text_.clear();
+    sel_rects_.clear();
     layout_w_ = content_w_ = content_h_ = 0.0f;
 }
 
@@ -230,6 +232,8 @@ void AeroHtmlCanvas::Layout(float viewport_width, bool force) {
     bm_error_t* err = nullptr;
     bm_html_doc_paint(doc_, 0.0f, 0.0f, nullptr, &draw_list_, &err);
     bm_error_free(err);
+    sel_text_.clear();
+    sel_rects_.clear();
 }
 
 void AeroHtmlCanvas::Draw(
@@ -337,6 +341,20 @@ void AeroHtmlCanvas::Draw(
         }
     }
     while (clip_depth > 0) { rt->PopAxisAlignedClip(); --clip_depth; }
+
+    if (!sel_rects_.empty()) {
+        brush->SetColor(D2D1::ColorF(0.14f, 0.50f, 0.92f, 0.28f * alpha));
+        for (const auto& sr : sel_rects_) {
+            if (sr.y + sr.height < vis_top || sr.y > vis_bot) continue;
+            float sx = origin_x + sr.x;
+            float sy = origin_y - scroll_y + sr.y;
+            rt->FillRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(sx, sy, sx + sr.width, sy + sr.height), 2.0f, 2.0f),
+                brush
+            );
+        }
+    }
+
     rt->PopAxisAlignedClip();
 }
 
@@ -347,6 +365,56 @@ std::string AeroHtmlCanvas::HitTestLink(float local_x, float local_y) const {
     std::string out(url);
     bm_string_free(url);
     return out;
+}
+
+bool AeroHtmlCanvas::SelectRange(float anchor_x, float anchor_y, float focus_x, float focus_y) {
+    sel_text_.clear();
+    sel_rects_.clear();
+    if (!doc_) return false;
+    bm_text_selection_t* sel = nullptr;
+    bm_error_t* err = nullptr;
+    if (bm_html_doc_select_range(doc_, anchor_x, anchor_y, focus_x, focus_y, &sel, &err) == BM_OK && sel) {
+        if (sel->selected_text) sel_text_ = sel->selected_text;
+        if (sel->rects && sel->rect_count > 0) sel_rects_.assign(sel->rects, sel->rects + sel->rect_count);
+        bm_text_selection_free(sel);
+    }
+    bm_error_free(err);
+    return !sel_text_.empty();
+}
+
+bool AeroHtmlCanvas::SelectWord(float x, float y) {
+    sel_text_.clear();
+    sel_rects_.clear();
+    if (!doc_) return false;
+    bm_text_selection_t* sel = nullptr;
+    bm_error_t* err = nullptr;
+    if (bm_html_doc_select_word(doc_, x, y, &sel, &err) == BM_OK && sel) {
+        if (sel->selected_text) sel_text_ = sel->selected_text;
+        if (sel->rects && sel->rect_count > 0) sel_rects_.assign(sel->rects, sel->rects + sel->rect_count);
+        bm_text_selection_free(sel);
+    }
+    bm_error_free(err);
+    return !sel_text_.empty();
+}
+
+bool AeroHtmlCanvas::SelectAll() {
+    sel_text_.clear();
+    sel_rects_.clear();
+    if (!doc_) return false;
+    bm_text_selection_t* sel = nullptr;
+    bm_error_t* err = nullptr;
+    if (bm_html_doc_select_all(doc_, &sel, &err) == BM_OK && sel) {
+        if (sel->selected_text) sel_text_ = sel->selected_text;
+        if (sel->rects && sel->rect_count > 0) sel_rects_.assign(sel->rects, sel->rects + sel->rect_count);
+        bm_text_selection_free(sel);
+    }
+    bm_error_free(err);
+    return !sel_text_.empty();
+}
+
+void AeroHtmlCanvas::ClearSelection() {
+    sel_text_.clear();
+    sel_rects_.clear();
 }
 
 } // namespace BurnMail::Aero

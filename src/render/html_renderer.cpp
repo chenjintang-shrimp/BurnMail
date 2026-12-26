@@ -734,10 +734,412 @@ private:
 } // namespace
 } // namespace bm
 
+struct bm_text_run_cache {
+    bm_rect_t   rect;
+    uintptr_t   font_handle = 0;
+    std::string text;
+};
+
+struct bm_visual_line_cache {
+    float top    = 0.0f;
+    float bottom = 0.0f;
+    float mid_y  = 0.0f;
+    std::vector<size_t> runs;
+};
+
 struct bm_html_doc {
     std::unique_ptr<bm::DrawListContainer> container;
     litehtml::document::ptr document;
+    bool text_cache_dirty = true;
+    std::vector<bm_text_run_cache> text_runs;
+    std::vector<bm_visual_line_cache> lines;
 };
+
+namespace bm {
+namespace {
+
+uint32_t decode_utf8_at(const std::string& s, size_t idx, size_t& out_len) {
+    if (idx >= s.size()) { out_len = 0; return 0; }
+    unsigned char b0 = static_cast<unsigned char>(s[idx]);
+    if (b0 < 0x80u) { out_len = 1; return b0; }
+    if ((b0 & 0xE0u) == 0xC0u && idx + 1 < s.size()) {
+        out_len = 2;
+        return ((b0 & 0x1Fu) << 6) | (static_cast<unsigned char>(s[idx + 1]) & 0x3Fu);
+    }
+    if ((b0 & 0xF0u) == 0xE0u && idx + 2 < s.size()) {
+        out_len = 3;
+        return ((b0 & 0x0Fu) << 12)
+             | ((static_cast<unsigned char>(s[idx + 1]) & 0x3Fu) << 6)
+             | (static_cast<unsigned char>(s[idx + 2]) & 0x3Fu);
+    }
+    if ((b0 & 0xF8u) == 0xF0u && idx + 3 < s.size()) {
+        out_len = 4;
+        return ((b0 & 0x07u) << 18)
+             | ((static_cast<unsigned char>(s[idx + 1]) & 0x3Fu) << 12)
+             | ((static_cast<unsigned char>(s[idx + 2]) & 0x3Fu) << 6)
+             | (static_cast<unsigned char>(s[idx + 3]) & 0x3Fu);
+    }
+    out_len = 1;
+    return b0;
+}
+
+std::vector<size_t> utf8_boundaries(const std::string& s) {
+    std::vector<size_t> b;
+    b.reserve(s.size() + 1);
+    size_t i = 0;
+    while (i < s.size()) {
+        b.push_back(i);
+        size_t len = 0;
+        decode_utf8_at(s, i, len);
+        i += (len > 0 ? len : 1);
+    }
+    b.push_back(s.size());
+    return b;
+}
+
+bool is_cjk_cp(uint32_t cp) {
+    return (cp >= 0x3000u && cp <= 0x30FFu) ||
+           (cp >= 0x3400u && cp <= 0x4DBFu) ||
+           (cp >= 0x4E00u && cp <= 0x9FFFu) ||
+           (cp >= 0xF900u && cp <= 0xFAFFu) ||
+           (cp >= 0xFF00u && cp <= 0xFFEFu);
+}
+
+bool is_cjk_ideograph_or_kana(uint32_t cp) {
+    return (cp >= 0x3040u && cp <= 0x30FFu) || // Hiragana & Katakana
+           (cp >= 0x3400u && cp <= 0x4DBFu) || // CJK Unified Ideographs Ext A
+           (cp >= 0x4E00u && cp <= 0x9FFFu) || // CJK Unified Ideographs
+           (cp >= 0xAC00u && cp <= 0xD7AFu) || // Hangul Syllables
+           (cp >= 0xF900u && cp <= 0xFAFFu);   // CJK Compatibility Ideographs
+}
+
+bool is_word_cp(uint32_t cp) {
+    if (cp < 0x80u) {
+        return std::isalnum(static_cast<unsigned char>(cp)) != 0 || cp == '_' || cp == '-';
+    }
+    if (cp >= 0x3000u && cp <= 0x303Fu) return false; // CJK punctuation
+    if (cp >= 0xFF00u && cp <= 0xFFEFu) return false; // Fullwidth punctuation
+    if (cp >= 0x2000u && cp <= 0x206Fu) return false; // General punctuation
+    return is_cjk_ideograph_or_kana(cp) || cp >= 0x00C0u;
+}
+
+void rebuild_text_lines_from_runs(bm_html_doc* doc) {
+    doc->lines.clear();
+    if (doc->text_runs.empty()) return;
+
+    std::vector<size_t> order(doc->text_runs.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+        const auto& ra = doc->text_runs[a].rect;
+        const auto& rb = doc->text_runs[b].rect;
+        float ma = ra.y + ra.height * 0.5f;
+        float mb = rb.y + rb.height * 0.5f;
+        if (std::fabs(ma - mb) > 1.0f) return ma < mb;
+        return ra.x < rb.x;
+    });
+
+    for (size_t idx : order) {
+        const auto& r = doc->text_runs[idx].rect;
+        if (r.width <= 0.0f || r.height <= 0.0f) continue;
+        float top = r.y;
+        float bot = r.y + r.height;
+        float mid = r.y + r.height * 0.5f;
+
+        bool placed = false;
+        for (auto& ln : doc->lines) {
+            float overlap = std::min(bot, ln.bottom) - std::max(top, ln.top);
+            float min_h = std::max(1.0f, std::min(r.height, ln.bottom - ln.top));
+            if (overlap >= 0.45f * min_h || std::fabs(mid - ln.mid_y) <= 0.40f * min_h) {
+                ln.runs.push_back(idx);
+                ln.top = std::min(ln.top, top);
+                ln.bottom = std::max(ln.bottom, bot);
+                ln.mid_y = (ln.top + ln.bottom) * 0.5f;
+                placed = true;
+                break;
+            }
+        }
+        if (!placed) {
+            bm_visual_line_cache ln;
+            ln.top = top;
+            ln.bottom = bot;
+            ln.mid_y = mid;
+            ln.runs.push_back(idx);
+            doc->lines.push_back(std::move(ln));
+        }
+    }
+
+    std::stable_sort(doc->lines.begin(), doc->lines.end(), [](const auto& a, const auto& b) {
+        return a.top < b.top;
+    });
+    for (auto& ln : doc->lines) {
+        std::stable_sort(ln.runs.begin(), ln.runs.end(), [&](size_t a, size_t b) {
+            return doc->text_runs[a].rect.x < doc->text_runs[b].rect.x;
+        });
+    }
+}
+
+void ensure_text_cache(bm_html_doc* doc) {
+    if (!doc || !doc->document || !doc->text_cache_dirty) return;
+    doc->text_runs.clear();
+    doc->lines.clear();
+
+    litehtml::position clip;
+    clip.x = 0.0f;
+    clip.y = 0.0f;
+    clip.width = to_px(doc->document->width()) > 0.0f ? to_px(doc->document->width()) : 10000.0f;
+    clip.height = to_px(doc->document->height()) > 0.0f ? to_px(doc->document->height()) : 10000.0f;
+
+    std::vector<bm_draw_cmd_t> recorded;
+    doc->container->begin_paint(&recorded);
+    doc->document->draw(0, 0.0f, 0.0f, &clip);
+    doc->container->end_paint();
+
+    for (auto& c : recorded) {
+        if (c.kind == BM_DRAW_TEXT && c.text && c.text[0] != '\0') {
+            bm_text_run_cache run;
+            run.rect = c.rect;
+            run.font_handle = c.font_handle;
+            run.text = c.text;
+            doc->text_runs.push_back(std::move(run));
+        }
+        delete[] c.text;
+        delete[] c.src;
+        delete[] c.baseurl;
+    }
+
+    rebuild_text_lines_from_runs(doc);
+    doc->text_cache_dirty = false;
+}
+
+float measure_run_prefix_x(bm_html_doc* doc, const bm_text_run_cache& run, size_t byte_offset) {
+    if (byte_offset == 0 || run.text.empty()) return run.rect.x;
+    if (byte_offset >= run.text.size()) return run.rect.x + run.rect.width;
+
+    std::string prefix = run.text.substr(0, byte_offset);
+    float full_w = static_cast<float>(doc->container->text_width(run.text.c_str(), static_cast<litehtml::uint_ptr>(run.font_handle)));
+    float pref_w = static_cast<float>(doc->container->text_width(prefix.c_str(), static_cast<litehtml::uint_ptr>(run.font_handle)));
+    if (full_w > 0.5f) {
+        float ratio = std::clamp(pref_w / full_w, 0.0f, 1.0f);
+        return run.rect.x + ratio * run.rect.width;
+    }
+    return run.rect.x + (static_cast<float>(byte_offset) / static_cast<float>(run.text.size())) * run.rect.width;
+}
+
+size_t hit_test_run_byte(bm_html_doc* doc, const bm_text_run_cache& run, float x) {
+    if (x <= run.rect.x || run.text.empty()) return 0;
+    if (x >= run.rect.x + run.rect.width) return run.text.size();
+
+    auto bounds = utf8_boundaries(run.text);
+    if (bounds.size() <= 2) {
+        float mid = run.rect.x + run.rect.width * 0.5f;
+        return x < mid ? 0 : run.text.size();
+    }
+
+    // Binary search nearest glyph boundary using exact prefix measurements
+    size_t lo = 0;
+    size_t hi = bounds.size() - 1;
+    while (lo + 1 < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        float mx = measure_run_prefix_x(doc, run, bounds[mid]);
+        if (mx < x) lo = mid;
+        else hi = mid;
+    }
+    float x_lo = measure_run_prefix_x(doc, run, bounds[lo]);
+    float x_hi = measure_run_prefix_x(doc, run, bounds[hi]);
+    return (x - x_lo <= x_hi - x) ? bounds[lo] : bounds[hi];
+}
+
+struct DocTextPos {
+    size_t line_idx = 0;
+    size_t run_pos  = 0; // Index inside doc->lines[line_idx].runs
+    size_t byte_off = 0;
+
+    bool operator<(const DocTextPos& o) const {
+        if (line_idx != o.line_idx) return line_idx < o.line_idx;
+        if (run_pos != o.run_pos) return run_pos < o.run_pos;
+        return byte_off < o.byte_off;
+    }
+    bool operator==(const DocTextPos& o) const {
+        return line_idx == o.line_idx && run_pos == o.run_pos && byte_off == o.byte_off;
+    }
+};
+
+DocTextPos hit_test_doc_pos(bm_html_doc* doc, float x, float y) {
+    DocTextPos pos{};
+    if (doc->lines.empty()) return pos;
+
+    if (y < doc->lines.front().top) {
+        return DocTextPos{0, 0, 0};
+    }
+    if (y > doc->lines.back().bottom) {
+        size_t last_ln = doc->lines.size() - 1;
+        size_t last_rp = doc->lines[last_ln].runs.size() - 1;
+        const auto& r = doc->text_runs[doc->lines[last_ln].runs[last_rp]];
+        return DocTextPos{last_ln, last_rp, r.text.size()};
+    }
+
+    size_t best_ln = 0;
+    float best_dist = 1e9f;
+    for (size_t i = 0; i < doc->lines.size(); ++i) {
+        const auto& ln = doc->lines[i];
+        float d = 0.0f;
+        if (y < ln.top) d = ln.top - y;
+        else if (y > ln.bottom) d = y - ln.bottom;
+        if (d < best_dist || (d == 0.0f && std::fabs(y - ln.mid_y) < std::fabs(y - doc->lines[best_ln].mid_y))) {
+            best_dist = d;
+            best_ln = i;
+        }
+    }
+
+    const auto& ln = doc->lines[best_ln];
+    pos.line_idx = best_ln;
+    for (size_t rp = 0; rp < ln.runs.size(); ++rp) {
+        const auto& run = doc->text_runs[ln.runs[rp]];
+        if (x < run.rect.x) {
+            if (rp == 0) {
+                pos.run_pos = 0;
+                pos.byte_off = 0;
+                return pos;
+            }
+            const auto& prev = doc->text_runs[ln.runs[rp - 1]];
+            float mid_gap = (prev.rect.x + prev.rect.width + run.rect.x) * 0.5f;
+            if (x <= mid_gap) {
+                pos.run_pos = rp - 1;
+                pos.byte_off = prev.text.size();
+            } else {
+                pos.run_pos = rp;
+                pos.byte_off = 0;
+            }
+            return pos;
+        }
+        if (x <= run.rect.x + run.rect.width) {
+            pos.run_pos = rp;
+            pos.byte_off = hit_test_run_byte(doc, run, x);
+            return pos;
+        }
+    }
+
+    size_t last_rp = ln.runs.size() - 1;
+    pos.run_pos = last_rp;
+    pos.byte_off = doc->text_runs[ln.runs[last_rp]].text.size();
+    return pos;
+}
+
+bm_status_t build_selection_between(
+    bm_html_doc* doc,
+    DocTextPos start,
+    DocTextPos end,
+    bm_text_selection_t** out_selection,
+    bm_error_t** out_error
+) {
+    if (end < start) std::swap(start, end);
+
+    auto* sel = new (std::nothrow) bm_text_selection_t{};
+    if (!sel) {
+        return set_out_error(out_error, Error::make(BM_ERR_OUT_OF_MEMORY, "Out of memory"));
+    }
+
+    if (doc->lines.empty() || start == end) {
+        sel->selected_text = dup_cstr("");
+        *out_selection = sel;
+        return BM_OK;
+    }
+
+    std::string out_text;
+    std::vector<bm_rect_t> rects;
+
+    float prev_line_bottom = -1e9f;
+    bool has_prev_line = false;
+
+    for (size_t li = start.line_idx; li <= end.line_idx; ++li) {
+        const auto& ln = doc->lines[li];
+        size_t rp_first = (li == start.line_idx) ? start.run_pos : 0;
+        size_t rp_last  = (li == end.line_idx) ? end.run_pos : (ln.runs.size() - 1);
+
+        bool line_has_content = false;
+        float line_sel_left = 0.0f;
+        float line_sel_right = 0.0f;
+        float prev_run_right = -1e9f;
+        bool prev_run_ended_space = false;
+        uint32_t prev_run_last_cp = 0;
+
+        for (size_t rp = rp_first; rp <= rp_last; ++rp) {
+            const auto& run = doc->text_runs[ln.runs[rp]];
+            size_t b0 = (li == start.line_idx && rp == start.run_pos) ? start.byte_off : 0;
+            size_t b1 = (li == end.line_idx && rp == end.run_pos) ? end.byte_off : run.text.size();
+            if (b0 >= b1 || b0 >= run.text.size()) continue;
+            b1 = std::min(b1, run.text.size());
+
+            std::string slice = run.text.substr(b0, b1 - b0);
+            float x0 = measure_run_prefix_x(doc, run, b0);
+            float x1 = measure_run_prefix_x(doc, run, b1);
+            if (x1 <= x0) x1 = x0 + 1.0f;
+
+            if (!line_has_content) {
+                if (has_prev_line && !out_text.empty()) {
+                    float vgap = ln.top - prev_line_bottom;
+                    float lh = std::max(8.0f, ln.bottom - ln.top);
+                    out_text += (vgap >= lh * 0.55f) ? "\n\n" : "\n";
+                }
+                line_has_content = true;
+                line_sel_left = x0;
+                line_sel_right = x1;
+            } else {
+                float hgap = x0 - prev_run_right;
+                float lh = std::max(8.0f, ln.bottom - ln.top);
+                size_t first_len = 0;
+                uint32_t first_cp = decode_utf8_at(slice, 0, first_len);
+                bool starts_space = (first_cp == ' ' || first_cp == '\t');
+                if (!prev_run_ended_space && !starts_space) {
+                    if (hgap >= lh * 1.8f) {
+                        out_text.push_back('\t');
+                    } else if (hgap >= lh * 0.18f && !(is_cjk_cp(prev_run_last_cp) && is_cjk_cp(first_cp))) {
+                        out_text.push_back(' ');
+                    }
+                }
+                if (x0 - line_sel_right <= lh * 1.1f) {
+                    line_sel_right = std::max(line_sel_right, x1);
+                } else {
+                    rects.push_back(bm_rect_t{line_sel_left, ln.top, line_sel_right - line_sel_left, ln.bottom - ln.top});
+                    line_sel_left = x0;
+                    line_sel_right = x1;
+                }
+            }
+
+            out_text += slice;
+            prev_run_right = x1;
+            prev_run_ended_space = (!slice.empty() && (slice.back() == ' ' || slice.back() == '\t'));
+            auto sb = utf8_boundaries(slice);
+            if (sb.size() >= 2) {
+                size_t dummy = 0;
+                prev_run_last_cp = decode_utf8_at(slice, sb[sb.size() - 2], dummy);
+            }
+        }
+
+        if (line_has_content) {
+            rects.push_back(bm_rect_t{line_sel_left, ln.top, line_sel_right - line_sel_left, ln.bottom - ln.top});
+            prev_line_bottom = ln.bottom;
+            has_prev_line = true;
+        }
+    }
+
+    sel->selected_text = dup_cstr(out_text);
+    sel->rect_count = rects.size();
+    if (!rects.empty()) {
+        sel->rects = new (std::nothrow) bm_rect_t[rects.size()];
+        if (!sel->rects) {
+            delete[] sel->selected_text;
+            delete sel;
+            return set_out_error(out_error, Error::make(BM_ERR_OUT_OF_MEMORY, "Out of memory"));
+        }
+        std::memcpy(sel->rects, rects.data(), rects.size() * sizeof(bm_rect_t));
+    }
+    *out_selection = sel;
+    return BM_OK;
+}
+
+} // namespace
+} // namespace bm
 
 extern "C" {
 
@@ -795,6 +1197,9 @@ BURNMAIL_API bm_status_t BURNMAIL_CALL bm_html_doc_layout(
     }
     doc->container->set_viewport_width(viewport_width);
     doc->document->render(viewport_width);
+    doc->text_cache_dirty = true;
+    doc->text_runs.clear();
+    doc->lines.clear();
     if (out_content_width) *out_content_width = bm::to_px(doc->document->width());
     if (out_content_height) *out_content_height = bm::to_px(doc->document->height());
     return BM_OK;
@@ -831,6 +1236,23 @@ BURNMAIL_API bm_status_t BURNMAIL_CALL bm_html_doc_paint(
     doc->container->begin_paint(&recorded);
     doc->document->draw(0, x, y, &clip);
     doc->container->end_paint();
+
+    // Opportunistically populate the text selection cache on unclipped full-document paints
+    if (!clip_rect && x == 0.0f && y == 0.0f && doc->text_cache_dirty) {
+        doc->text_runs.clear();
+        doc->lines.clear();
+        for (const auto& c : recorded) {
+            if (c.kind == BM_DRAW_TEXT && c.text && c.text[0] != '\0') {
+                bm_text_run_cache run;
+                run.rect = c.rect;
+                run.font_handle = c.font_handle;
+                run.text = c.text;
+                doc->text_runs.push_back(std::move(run));
+            }
+        }
+        bm::rebuild_text_lines_from_runs(doc);
+        doc->text_cache_dirty = false;
+    }
 
     auto* list = new (std::nothrow) bm_draw_list_t{};
     if (!list) {
@@ -892,6 +1314,175 @@ BURNMAIL_API char* BURNMAIL_CALL bm_html_doc_hit_test_link(
 #endif
     const std::string& url = doc->container->clicked_url();
     return url.empty() ? nullptr : bm::dup_cstr(url);
+}
+
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_html_doc_select_range(
+    bm_html_doc_t* doc,
+    float anchor_x,
+    float anchor_y,
+    float focus_x,
+    float focus_y,
+    bm_text_selection_t** out_selection,
+    bm_error_t** out_error
+) {
+    bm::clear_out_error(out_error);
+    if (!doc || !doc->document || !out_selection) {
+        return bm::set_out_error(out_error, bm::Error::make(BM_ERR_INVALID_ARG, "Invalid arguments"));
+    }
+    *out_selection = nullptr;
+    bm::ensure_text_cache(doc);
+    auto a = bm::hit_test_doc_pos(doc, anchor_x, anchor_y);
+    auto b = bm::hit_test_doc_pos(doc, focus_x, focus_y);
+    return bm::build_selection_between(doc, a, b, out_selection, out_error);
+}
+
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_html_doc_select_word(
+    bm_html_doc_t* doc,
+    float x,
+    float y,
+    bm_text_selection_t** out_selection,
+    bm_error_t** out_error
+) {
+    bm::clear_out_error(out_error);
+    if (!doc || !doc->document || !out_selection) {
+        return bm::set_out_error(out_error, bm::Error::make(BM_ERR_INVALID_ARG, "Invalid arguments"));
+    }
+    *out_selection = nullptr;
+    bm::ensure_text_cache(doc);
+
+    if (doc->lines.empty()) {
+        return bm::build_selection_between(doc, {}, {}, out_selection, out_error);
+    }
+
+    auto pos = bm::hit_test_doc_pos(doc, x, y);
+    const auto& ln = doc->lines[pos.line_idx];
+    const auto& run = doc->text_runs[ln.runs[pos.run_pos]];
+    auto bounds = bm::utf8_boundaries(run.text);
+    if (bounds.size() < 2) {
+        return bm::build_selection_between(doc, pos, pos, out_selection, out_error);
+    }
+
+    // Find codepoint index corresponding to byte_off
+    size_t cp_idx = 0;
+    for (size_t i = 0; i + 1 < bounds.size(); ++i) {
+        if (pos.byte_off >= bounds[i] && pos.byte_off < bounds[i + 1]) {
+            cp_idx = i;
+            break;
+        }
+        if (pos.byte_off >= bounds.back()) {
+            cp_idx = bounds.size() - 2;
+        }
+    }
+
+    size_t dummy = 0;
+    uint32_t center_cp = bm::decode_utf8_at(run.text, bounds[cp_idx], dummy);
+    bool target_word = bm::is_word_cp(center_cp);
+    bool target_cjk  = bm::is_cjk_ideograph_or_kana(center_cp);
+
+    auto cp_matches = [&](uint32_t cp) -> bool {
+        if (target_word) {
+            if (!bm::is_word_cp(cp)) return false;
+            return bm::is_cjk_ideograph_or_kana(cp) == target_cjk;
+        }
+        return cp == center_cp;
+    };
+
+    auto same_class = [&](size_t idx) -> bool {
+        size_t d = 0;
+        return cp_matches(bm::decode_utf8_at(run.text, bounds[idx], d));
+    };
+
+    size_t lo = cp_idx;
+    while (lo > 0 && same_class(lo - 1)) --lo;
+    size_t hi = cp_idx + 1;
+    while (hi + 1 < bounds.size() && same_class(hi)) ++hi;
+
+    bm::DocTextPos start{pos.line_idx, pos.run_pos, bounds[lo]};
+    bm::DocTextPos end{pos.line_idx, pos.run_pos, bounds[hi]};
+
+    // Also expand across immediately adjacent same-line runs (litehtml splits CJK characters
+    // and styled inline spans into separate draw_text runs)
+    float lh = std::max(8.0f, ln.bottom - ln.top);
+    float max_gap = lh * 0.25f;
+
+    if (target_word && start.byte_off == 0) {
+        while (start.run_pos > 0) {
+            const auto& cur_r  = doc->text_runs[ln.runs[start.run_pos]];
+            const auto& prev_r = doc->text_runs[ln.runs[start.run_pos - 1]];
+            if (cur_r.rect.x - (prev_r.rect.x + prev_r.rect.width) > max_gap) break;
+            auto pb = bm::utf8_boundaries(prev_r.text);
+            if (pb.size() < 2) break;
+            size_t d = 0;
+            if (!cp_matches(bm::decode_utf8_at(prev_r.text, pb[pb.size() - 2], d))) break;
+            size_t p_lo = pb.size() - 2;
+            while (p_lo > 0) {
+                size_t d2 = 0;
+                if (!cp_matches(bm::decode_utf8_at(prev_r.text, pb[p_lo - 1], d2))) break;
+                --p_lo;
+            }
+            start.run_pos -= 1;
+            start.byte_off = pb[p_lo];
+            if (p_lo > 0) break;
+        }
+    }
+
+    if (target_word && end.byte_off == doc->text_runs[ln.runs[end.run_pos]].text.size()) {
+        while (end.run_pos + 1 < ln.runs.size()) {
+            const auto& cur_r  = doc->text_runs[ln.runs[end.run_pos]];
+            const auto& next_r = doc->text_runs[ln.runs[end.run_pos + 1]];
+            if (next_r.rect.x - (cur_r.rect.x + cur_r.rect.width) > max_gap) break;
+            auto nb = bm::utf8_boundaries(next_r.text);
+            if (nb.size() < 2) break;
+            size_t d = 0;
+            if (!cp_matches(bm::decode_utf8_at(next_r.text, nb[0], d))) break;
+            size_t n_hi = 1;
+            while (n_hi + 1 < nb.size()) {
+                size_t d2 = 0;
+                if (!cp_matches(bm::decode_utf8_at(next_r.text, nb[n_hi], d2))) break;
+                ++n_hi;
+            }
+            end.run_pos += 1;
+            end.byte_off = nb[n_hi];
+            if (n_hi + 1 < nb.size()) break;
+        }
+    }
+
+    return bm::build_selection_between(doc, start, end, out_selection, out_error);
+}
+
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_html_doc_select_all(
+    bm_html_doc_t* doc,
+    bm_text_selection_t** out_selection,
+    bm_error_t** out_error
+) {
+    bm::clear_out_error(out_error);
+    if (!doc || !doc->document || !out_selection) {
+        return bm::set_out_error(out_error, bm::Error::make(BM_ERR_INVALID_ARG, "Invalid arguments"));
+    }
+    *out_selection = nullptr;
+    bm::ensure_text_cache(doc);
+
+    if (doc->lines.empty()) {
+        return bm::build_selection_between(doc, {}, {}, out_selection, out_error);
+    }
+
+    size_t last_ln = doc->lines.size() - 1;
+    size_t last_rp = doc->lines[last_ln].runs.size() - 1;
+    size_t last_byte = doc->text_runs[doc->lines[last_ln].runs[last_rp]].text.size();
+    return bm::build_selection_between(
+        doc,
+        bm::DocTextPos{0, 0, 0},
+        bm::DocTextPos{last_ln, last_rp, last_byte},
+        out_selection,
+        out_error
+    );
+}
+
+BURNMAIL_API void BURNMAIL_CALL bm_text_selection_free(bm_text_selection_t* selection) {
+    if (!selection) return;
+    delete[] selection->selected_text;
+    delete[] selection->rects;
+    delete selection;
 }
 
 BURNMAIL_API void BURNMAIL_CALL bm_html_doc_destroy(bm_html_doc_t* doc) {

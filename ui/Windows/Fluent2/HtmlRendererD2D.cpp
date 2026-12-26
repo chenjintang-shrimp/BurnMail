@@ -440,4 +440,46 @@ std::string HtmlRendererD2D::HitTestLink(float logical_x, float logical_y) {
     return result;
 }
 
+HtmlRendererD2D::TextSelection HtmlRendererD2D::SelectRange(float anchor_x, float anchor_y, float focus_x, float focus_y) {
+    TextSelection out;
+    if (!doc_) return out;
+    bm_text_selection_t* sel = nullptr;
+    bm_error_t* err = nullptr;
+    if (bm_html_doc_select_range(doc_, anchor_x, anchor_y, focus_x, focus_y, &sel, &err) == BM_OK && sel) {
+        if (sel->selected_text) out.text = sel->selected_text;
+        if (sel->rects && sel->rect_count > 0) out.rects.assign(sel->rects, sel->rects + sel->rect_count);
+        bm_text_selection_free(sel);
+    }
+    bm_error_free(err);
+    return out;
+}
+
+HtmlRendererD2D::TextSelection HtmlRendererD2D::SelectWord(float logical_x, float logical_y) {
+    TextSelection out;
+    if (!doc_) return out;
+    bm_text_selection_t* sel = nullptr;
+    bm_error_t* err = nullptr;
+    if (bm_html_doc_select_word(doc_, logical_x, logical_y, &sel, &err) == BM_OK && sel) {
+        if (sel->selected_text) out.text = sel->selected_text;
+        if (sel->rects && sel->rect_count > 0) out.rects.assign(sel->rects, sel->rects + sel->rect_count);
+        bm_text_selection_free(sel);
+    }
+    bm_error_free(err);
+    return out;
+}
+
+HtmlRendererD2D::TextSelection HtmlRendererD2D::SelectAll() {
+    TextSelection out;
+    if (!doc_) return out;
+    bm_text_selection_t* sel = nullptr;
+    bm_error_t* err = nullptr;
+    if (bm_html_doc_select_all(doc_, &sel, &err) == BM_OK && sel) {
+        if (sel->selected_text) out.text = sel->selected_text;
+        if (sel->rects && sel->rect_count > 0) out.rects.assign(sel->rects, sel->rects + sel->rect_count);
+        bm_text_selection_free(sel);
+    }
+    bm_error_free(err);
+    return out;
+}
+
 } // namespace BurnMail::Fluent2

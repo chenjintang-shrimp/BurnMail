@@ -750,12 +750,48 @@ public struct ConfigSyncImportView: View {
         }
 
         do {
-            let json = try core.decodeOfflineTransfer(frames: collectedFrames, pin: pinInput)
+            // Support direct unencrypted v1 single URI (`burnmail://import?v=1&d=<base64url>`),
+            // raw JSON payload, and v2 encrypted/unencrypted multi-part frames seamlessly.
+            let json: String
+            if collectedFrames.count == 1, let single = collectedFrames.first {
+                if single.hasPrefix("{") {
+                    json = single
+                } else if let v1Json = Self.decodeLegacyV1ImportUri(single) {
+                    json = v1Json
+                } else {
+                    json = try core.decodeOfflineTransfer(frames: collectedFrames, pin: pinInput)
+                }
+            } else {
+                json = try core.decodeOfflineTransfer(frames: collectedFrames, pin: pinInput)
+            }
             let count = try app.applyImportedPayloadJson(json)
             statusMessage = "Imported \(count) account(s)!"
             dismiss()
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    private static func decodeLegacyV1ImportUri(_ uri: String) -> String? {
+        guard let comps = URLComponents(string: uri),
+              comps.scheme?.lowercased() == "burnmail",
+              let items = comps.queryItems,
+              let d = items.first(where: { $0.name == "d" || $0.name == "data" })?.value,
+              !d.isEmpty else {
+            return nil
+        }
+        // Only treat as v1 Base64URL JSON when not a v2 chunked frame (`k=` / `i=` / `n=` absent or `v=1`)
+        let isV2 = items.contains(where: { $0.name == "v" && $0.value == "2" }) || items.contains(where: { $0.name == "n" })
+        if isV2 { return nil }
+
+        var b64 = d.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        let rem = b64.count % 4
+        if rem != 0 { b64 += String(repeating: "=", count: 4 - rem) }
+        guard let data = Data(base64Encoded: b64),
+              let str = String(data: data, encoding: .utf8),
+              str.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{") else {
+            return nil
+        }
+        return str
     }
 }

@@ -116,6 +116,15 @@ object BurnMailJni {
 
     @JvmStatic external fun nativeHtmlDocLayoutAndPaint(docHandle: Long, viewportWidth: Float): String
     @JvmStatic external fun nativeHtmlDocHitTestLink(docHandle: Long, x: Float, y: Float): String?
+    @JvmStatic external fun nativeHtmlDocSelectRange(
+        docHandle: Long,
+        anchorX: Float,
+        anchorY: Float,
+        focusX: Float,
+        focusY: Float
+    ): String
+    @JvmStatic external fun nativeHtmlDocSelectWord(docHandle: Long, x: Float, y: Float): String
+    @JvmStatic external fun nativeHtmlDocSelectAll(docHandle: Long): String
     @JvmStatic external fun nativeHtmlDocDestroy(docHandle: Long)
 
     @JvmStatic external fun nativeHttpFetchUrl(url: String, directProxy: Boolean, maxBytes: Int): ByteArray?

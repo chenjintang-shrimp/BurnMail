@@ -347,6 +347,17 @@ CREATE TABLE IF NOT EXISTS local_draft_attachments (
 		auto begin = exec_sql("BEGIN IMMEDIATE;");
 		if (!begin) return begin.error();
 
+		// Ensure parent account row exists so folder foreign key never fails
+		{
+			Stmt        astmt;
+			const char *asql = "INSERT OR IGNORE INTO accounts(account_id, email) VALUES(?1, ?1);";
+			if (sqlite3_prepare_v2(db_, asql, -1, astmt.put(), nullptr) == SQLITE_OK)
+			{
+				bind_text(astmt.get(), 1, account_id);
+				sqlite3_step(astmt.get());
+			}
+		}
+
 		Stmt        stmt;
 		const char *sql =
 				"INSERT INTO folders(account_id, folder_id, display_name, delimiter, role, total_count, unread_count, uid_validity) "
@@ -491,6 +502,17 @@ CREATE TABLE IF NOT EXISTS local_draft_attachments (
 		std::lock_guard<std::mutex> lock(mutex_);
 		if (!db_) return Error::make(BM_ERR_STORAGE, "Storage is not open");
 
+		// Ensure parent account row exists so folder foreign key never fails
+		{
+			Stmt        astmt;
+			const char *asql = "INSERT OR IGNORE INTO accounts(account_id, email) VALUES(?1, ?1);";
+			if (sqlite3_prepare_v2(db_, asql, -1, astmt.put(), nullptr) == SQLITE_OK)
+			{
+				bind_text(astmt.get(), 1, account_id);
+				sqlite3_step(astmt.get());
+			}
+		}
+
 		Stmt        stmt;
 		const char *sql =
 				"INSERT INTO folders(account_id, folder_id, display_name, uid_validity, last_synced_uid) "
@@ -521,7 +543,16 @@ CREATE TABLE IF NOT EXISTS local_draft_attachments (
 		std::lock_guard<std::mutex> lock(mutex_);
 		if (!db_) return Error::make(BM_ERR_STORAGE, "Storage is not open");
 
-		// Ensure folder row exists for foreign key integrity
+		// Ensure parent account and folder rows exist for foreign key integrity
+		{
+			Stmt        astmt;
+			const char *asql = "INSERT OR IGNORE INTO accounts(account_id, email) VALUES(?1, ?1);";
+			if (sqlite3_prepare_v2(db_, asql, -1, astmt.put(), nullptr) == SQLITE_OK)
+			{
+				bind_text(astmt.get(), 1, account_id);
+				sqlite3_step(astmt.get());
+			}
+		}
 		{
 			Stmt        fstmt;
 			const char *fsql =

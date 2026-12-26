@@ -618,6 +618,20 @@ public struct BurnMailRootView: View {
             #endif
 
             ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    app.syncAllAccounts()
+                } label: {
+                    if app.isSyncing {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                }
+                .disabled(app.isSyncing)
+                .help("Sync Now (⌘R)")
+                .keyboardShortcut("r", modifiers: .command)
+
                 Menu {
                     Picker("Filter", selection: $app.filter) {
                         ForEach(MessageFilter.allCases) { item in
@@ -625,11 +639,6 @@ public struct BurnMailRootView: View {
                         }
                     }
                     Divider()
-                    Button {
-                        app.syncAllAccounts()
-                    } label: {
-                        Label("Sync Now", systemImage: "arrow.clockwise")
-                    }
                     Button {
                         app.activeSheet = .configSyncExport
                     } label: {
@@ -645,6 +654,7 @@ public struct BurnMailRootView: View {
                 } label: {
                     Image(systemName: app.filter == .all ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
                 }
+                .help("Filter & More")
 
                 Button {
                     app.activeSheet = .compose(draft: nil, replyTo: nil)

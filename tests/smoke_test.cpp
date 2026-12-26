@@ -1123,6 +1123,72 @@ int main(int argc, char **argv)
 		}
 	}
 
+	// 17. HTML document free text selection (select_all, forward/backward range, word selection, UTF-8/CJK)
+	{
+		bm_html_doc_t *doc = nullptr;
+		bm_error_t    *err = nullptr;
+		const char *html =
+			"<html><body style='margin:0;padding:8px;font-size:16px;line-height:24px;'>"
+			"<p>Hello BurnMail world!</p>"
+			"<p>你好世界，欢迎使用 BurnMail 客户端。</p>"
+			"</body></html>";
+		CHECK(bm_html_doc_create(html, "https://example.com/", nullptr, &doc, &err) == BM_OK);
+		CHECK(doc != nullptr);
+
+		float cw = 0.0f, ch = 0.0f;
+		CHECK(bm_html_doc_layout(doc, 480.0f, &cw, &ch) == BM_OK);
+		CHECK(ch > 24.0f);
+
+		// Select All across both paragraphs
+		bm_text_selection_t *all_sel = nullptr;
+		CHECK(bm_html_doc_select_all(doc, &all_sel, &err) == BM_OK);
+		CHECK(all_sel != nullptr && all_sel->selected_text != nullptr);
+		std::string all_text(all_sel->selected_text);
+		CHECK(all_text.find("Hello") != std::string::npos);
+		CHECK(all_text.find("BurnMail") != std::string::npos);
+		CHECK(all_text.find("你好世界") != std::string::npos);
+		CHECK(all_text.find("客户端") != std::string::npos);
+		CHECK(all_sel->rect_count >= 2);
+
+		// Forward vs backward drag selection must yield identical text & highlight rects
+		bm_rect_t r0 = all_sel->rects[0];
+		bm_rect_t r1 = all_sel->rects[all_sel->rect_count - 1];
+		float x_start = r0.x + 2.0f;
+		float y_start = r0.y + r0.height * 0.5f;
+		float x_end   = r1.x + r1.width - 2.0f;
+		float y_end   = r1.y + r1.height * 0.5f;
+
+		bm_text_selection_t *fwd_sel = nullptr;
+		bm_text_selection_t *rev_sel = nullptr;
+		CHECK(bm_html_doc_select_range(doc, x_start, y_start, x_end, y_end, &fwd_sel, &err) == BM_OK);
+		CHECK(bm_html_doc_select_range(doc, x_end, y_end, x_start, y_start, &rev_sel, &err) == BM_OK);
+		CHECK(fwd_sel != nullptr && rev_sel != nullptr);
+		CHECK(std::strcmp(fwd_sel->selected_text, rev_sel->selected_text) == 0);
+		CHECK(fwd_sel->rect_count == rev_sel->rect_count);
+		CHECK(fwd_sel->rect_count >= 2);
+		CHECK(std::string(fwd_sel->selected_text).find("BurnMail") != std::string::npos);
+
+		// Word selection on first line ("Hello")
+		bm_text_selection_t *word_sel = nullptr;
+		CHECK(bm_html_doc_select_word(doc, r0.x + 10.0f, y_start, &word_sel, &err) == BM_OK);
+		CHECK(word_sel != nullptr && word_sel->selected_text != nullptr);
+		CHECK(std::string(word_sel->selected_text) == "Hello");
+		CHECK(word_sel->rect_count == 1);
+
+		// Word selection on Chinese phrase stops cleanly before CJK comma
+		bm_text_selection_t *cjk_word = nullptr;
+		CHECK(bm_html_doc_select_word(doc, r1.x + 12.0f, y_end, &cjk_word, &err) == BM_OK);
+		CHECK(cjk_word != nullptr && cjk_word->selected_text != nullptr);
+		CHECK(std::string(cjk_word->selected_text) == "你好世界");
+
+		bm_text_selection_free(cjk_word);
+		bm_text_selection_free(word_sel);
+		bm_text_selection_free(rev_sel);
+		bm_text_selection_free(fwd_sel);
+		bm_text_selection_free(all_sel);
+		bm_html_doc_destroy(doc);
+	}
+
 	bm_global_cleanup();
 	std::printf("BurnMail C ABI smoke test passed!\n");
 	return 0;

@@ -276,6 +276,12 @@ private:
     int   hover_cmd_id_    = 0;
     int   pressed_kind_    = 0;  // 1=nav, 2=msg, 3=appbar, 4=cmd
     int   pressed_idx_     = -1;
+    bool  html_selecting_  = false;
+    bool  html_dragged_    = false;
+    float html_sel_down_x_ = 0.0f;
+    float html_sel_down_y_ = 0.0f;
+    float html_sel_anchor_x_ = 0.0f;
+    float html_sel_anchor_y_ = 0.0f;
 
     // Overlay States
     bool appbar_open_       = false;

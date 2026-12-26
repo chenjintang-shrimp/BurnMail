@@ -19,6 +19,11 @@ ui/ComposeMultiplatform/local.properties
 ui/ComposeMultiplatform/composeApp/native-libs/
 ui/ComposeMultiplatform/composeApp/src/androidMain/jniLibs/
 
+# Apple Xcode build outputs
+ui/Apple/build/
+ui/Apple/BurnMailApple.xcodeproj/
+ui/Apple/Libraries/
+
 # IDE / editor
 .vscode/
 .idea/

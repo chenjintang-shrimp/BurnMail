@@ -421,60 +421,50 @@ public final class BurnMailAppState: ObservableObject {
     // MARK: - Config Sync Export / Import (`burnmail://`)
 
     public func buildExportPayloadJson() -> String {
-        struct ExportAccount: Codable {
-            var account_id: String
-            var email: String
-            var display_name: String
-            var provider: String
-            var auth_kind: String
-            var imap_host: String
-            var imap_port: Int
-            var smtp_host: String
-            var smtp_port: Int
-            var username: String
-            var password: String
-            var access_token: String
-            var refresh_token: String
-            var oauth_client_id: String
-            var oauth_tenant: String
+        // Use the cross-platform compact BurnMail schema (byte-compatible with Windows, Linux & Android)
+        var accArr: [[String: Any]] = []
+        for a in accounts {
+            var item: [String: Any] = [
+                "id": a.id,
+                "em": a.email
+            ]
+            if !a.displayName.isEmpty { item["dn"] = a.displayName }
+            let prCode: Int = {
+                switch a.provider {
+                case .imapSmtp: return 0
+                case .gmail: return 1
+                case .outlook: return 2
+                }
+            }()
+            if prCode != 0 { item["pr"] = prCode }
+            let akCode: Int = (a.authKind == .oauth2) ? 1 : 0
+            if akCode != 0 { item["ak"] = akCode }
+            if !a.password.isEmpty { item["pw"] = a.password }
+            if !a.refreshToken.isEmpty {
+                item["rt"] = a.refreshToken
+            } else if !a.accessToken.isEmpty {
+                item["at"] = a.accessToken
+                if a.tokenExpiresAtMs > 0 { item["te"] = a.tokenExpiresAtMs }
+            }
+            if !a.oauthClientId.isEmpty { item["ci"] = a.oauthClientId }
+            if !a.oauthTenant.isEmpty && a.oauthTenant != "consumers" { item["tn"] = a.oauthTenant }
+            if !a.imapHost.isEmpty { item["ih"] = a.imapHost }
+            if a.imapPort > 0 && a.imapPort != 993 { item["ip"] = a.imapPort }
+            if !a.smtpHost.isEmpty { item["sh"] = a.smtpHost }
+            if a.smtpPort > 0 && a.smtpPort != 465 { item["sp"] = a.smtpPort }
+            accArr.append(item)
         }
-        struct ExportPayload: Codable {
-            var version: Int
-            var app: String
-            var auto_refresh_minutes: Int
-            var era: String
-            var accounts: [ExportAccount]
-        }
-        let accs = accounts.map {
-            ExportAccount(
-                account_id: $0.id,
-                email: $0.email,
-                display_name: $0.displayName,
-                provider: $0.provider.rawValue,
-                auth_kind: $0.authKind.rawValue,
-                imap_host: $0.imapHost,
-                imap_port: $0.imapPort,
-                smtp_host: $0.smtpHost,
-                smtp_port: $0.smtpPort,
-                username: $0.username,
-                password: $0.password,
-                access_token: $0.accessToken,
-                refresh_token: $0.refreshToken,
-                oauth_client_id: $0.oauthClientId,
-                oauth_tenant: $0.oauthTenant
-            )
-        }
-        let payload = ExportPayload(
-            version: 2,
-            app: "BurnMail.Apple",
-            auto_refresh_minutes: settings.autoRefreshMinutes,
-            era: settings.era.rawValue,
-            accounts: accs
-        )
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.sortedKeys]
-        guard let data = try? enc.encode(payload), let str = String(data: data, encoding: .utf8) else {
-            return "{\"version\":2,\"accounts\":[]}"
+        let root: [String: Any] = [
+            "v": 1,
+            "c": true,
+            "s": [
+                "ar": settings.autoRefreshMinutes
+            ],
+            "a": accArr
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: root, options: [.sortedKeys]),
+              let str = String(data: data, encoding: .utf8) else {
+            return "{\"v\":1,\"c\":true,\"a\":[]}"
         }
         return str
     }
@@ -484,35 +474,158 @@ public final class BurnMailAppState: ObservableObject {
               let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw BurnMailCoreError.nativeError(code: -1, message: "Invalid JSON payload")
         }
+
+        // Settings: support both compact ("s": {"ar": ...}) and long ("auto_refresh_minutes") keys
         if let mins = obj["auto_refresh_minutes"] as? Int {
             updateSettings { $0.autoRefreshMinutes = mins }
+        } else if let sObj = obj["s"] as? [String: Any], let mins = sObj["ar"] as? Int {
+            updateSettings { $0.autoRefreshMinutes = mins }
         }
-        var importedCount = 0
-        if let arr = obj["accounts"] as? [[String: Any]] {
-            for item in arr {
-                guard let email = item["email"] as? String, !email.isEmpty else { continue }
-                let acc = MailAccount(
-                    id: (item["account_id"] as? String) ?? UUID().uuidString,
-                    email: email,
-                    displayName: (item["display_name"] as? String) ?? "",
-                    provider: MailProviderKind(rawValue: (item["provider"] as? String) ?? "") ?? .imapSmtp,
-                    authKind: MailAuthKind(rawValue: (item["auth_kind"] as? String) ?? "") ?? .password,
-                    imapHost: (item["imap_host"] as? String) ?? "",
-                    imapPort: (item["imap_port"] as? Int) ?? 993,
-                    smtpHost: (item["smtp_host"] as? String) ?? "",
-                    smtpPort: (item["smtp_port"] as? Int) ?? 465,
-                    username: (item["username"] as? String) ?? email,
-                    oauthTenant: (item["oauth_tenant"] as? String) ?? "consumers",
-                    oauthClientId: (item["oauth_client_id"] as? String) ?? "",
-                    password: (item["password"] as? String) ?? "",
-                    accessToken: (item["access_token"] as? String) ?? "",
-                    refreshToken: (item["refresh_token"] as? String) ?? ""
-                )
-                addOrUpdateAccount(acc, testAndSync: !isDemoMode)
-                importedCount += 1
+
+        // Accounts: support both compact ("a") and long ("accounts") arrays
+        let rawList: [[String: Any]] = (obj["a"] as? [[String: Any]])
+            ?? (obj["accounts"] as? [[String: Any]])
+            ?? []
+
+        func strVal(_ d: [String: Any], _ keys: String...) -> String {
+            for k in keys {
+                if let v = d[k] as? String, !v.isEmpty { return v }
             }
+            return ""
         }
-        showStatus("Imported \(importedCount) account\(importedCount == 1 ? "" : "s") securely")
+        func intVal(_ d: [String: Any], default def: Int, _ keys: String...) -> Int {
+            for k in keys {
+                if let v = d[k] as? Int { return v }
+                if let n = d[k] as? NSNumber { return n.intValue }
+            }
+            return def
+        }
+        func int64Val(_ d: [String: Any], default def: Int64, _ keys: String...) -> Int64 {
+            for k in keys {
+                if let v = d[k] as? Int64 { return v }
+                if let n = d[k] as? NSNumber { return n.int64Value }
+            }
+            return def
+        }
+
+        var parsedAccounts: [MailAccount] = []
+        for item in rawList {
+            let email = strVal(item, "em", "email")
+            guard !email.isEmpty else { continue }
+
+            let provider: MailProviderKind = {
+                if let pInt = item["pr"] as? Int ?? (item["pr"] as? NSNumber)?.intValue {
+                    switch pInt {
+                    case 1: return .gmail
+                    case 2: return .outlook
+                    default: return .imapSmtp
+                    }
+                }
+                if let pStr = item["provider"] as? String, let parsed = MailProviderKind(rawValue: pStr) {
+                    return parsed
+                }
+                let lower = email.lowercased()
+                if lower.hasSuffix("@outlook.com") || lower.hasSuffix("@hotmail.com") || lower.hasSuffix("@live.com") {
+                    return .outlook
+                }
+                if lower.hasSuffix("@gmail.com") || lower.hasSuffix("@googlemail.com") {
+                    return .gmail
+                }
+                return .imapSmtp
+            }()
+
+            let authKind: MailAuthKind = {
+                if let aInt = item["ak"] as? Int ?? (item["ak"] as? NSNumber)?.intValue {
+                    return (aInt == 1) ? .oauth2 : .password
+                }
+                if let aStr = item["auth_kind"] as? String, let parsed = MailAuthKind(rawValue: aStr) {
+                    return parsed
+                }
+                if !strVal(item, "rt", "refresh_token", "at", "access_token").isEmpty {
+                    return .oauth2
+                }
+                return .password
+            }()
+
+            var imapHost = strVal(item, "ih", "imap_host")
+            var imapPort = intVal(item, default: 993, "ip", "imap_port")
+            var smtpHost = strVal(item, "sh", "smtp_host")
+            var smtpPort = intVal(item, default: 465, "sp", "smtp_port")
+
+            if imapHost.isEmpty {
+                switch provider {
+                case .outlook: imapHost = "outlook.office365.com"; imapPort = 993
+                case .gmail:   imapHost = "imap.gmail.com"; imapPort = 993
+                case .imapSmtp: break
+                }
+            }
+            if smtpHost.isEmpty {
+                switch provider {
+                case .outlook: smtpHost = "smtp.office365.com"; smtpPort = 587
+                case .gmail:   smtpHost = "smtp.gmail.com"; smtpPort = 465
+                case .imapSmtp: smtpHost = imapHost
+                }
+            }
+
+            let accId = strVal(item, "id", "account_id")
+            let acc = MailAccount(
+                id: accId.isEmpty ? email : accId,
+                email: email,
+                displayName: strVal(item, "dn", "display_name"),
+                provider: provider,
+                authKind: authKind,
+                imapHost: imapHost,
+                imapPort: imapPort,
+                imapSecurity: (imapPort == 143) ? .startTls : .implicitTls,
+                smtpHost: smtpHost,
+                smtpPort: smtpPort,
+                smtpSecurity: (smtpPort == 587) ? .startTls : .implicitTls,
+                username: strVal(item, "username").isEmpty ? email : strVal(item, "username"),
+                oauthTenant: strVal(item, "tn", "oauth_tenant").isEmpty ? "consumers" : strVal(item, "tn", "oauth_tenant"),
+                oauthClientId: strVal(item, "ci", "oauth_client_id"),
+                tokenExpiresAtMs: int64Val(item, default: 0, "te", "token_expires_at_ms"),
+                password: strVal(item, "pw", "password"),
+                accessToken: strVal(item, "at", "access_token"),
+                refreshToken: strVal(item, "rt", "refresh_token")
+            )
+            parsedAccounts.append(acc)
+        }
+
+        if !parsedAccounts.isEmpty && isDemoMode {
+            isDemoMode = false
+            accounts.removeAll()
+            foldersByAccount.removeAll()
+            messages.removeAll()
+            selectedMessage = nil
+            selectedDetail = nil
+            KeychainAccountStore.shared.saveAccounts([])
+        }
+
+        var hasAnyCredentials = false
+        for var acc in parsedAccounts {
+            if let existing = accounts.first(where: { $0.id == acc.id || $0.email.lowercased() == acc.email.lowercased() }) {
+                if acc.password.isEmpty && !existing.password.isEmpty { acc.password = existing.password }
+                if acc.refreshToken.isEmpty && !existing.refreshToken.isEmpty { acc.refreshToken = existing.refreshToken }
+                if acc.accessToken.isEmpty && !existing.accessToken.isEmpty { acc.accessToken = existing.accessToken }
+            }
+            if !acc.password.isEmpty || !acc.refreshToken.isEmpty || !acc.accessToken.isEmpty {
+                hasAnyCredentials = true
+            }
+            addOrUpdateAccount(acc, testAndSync: false)
+        }
+
+        let importedCount = parsedAccounts.count
+        if !parsedAccounts.isEmpty {
+            if hasAnyCredentials {
+                syncAllAccounts()
+                showStatus("Imported \(importedCount) account\(importedCount == 1 ? "" : "s") securely")
+            } else {
+                errorBanner = "Imported \(importedCount) account(s) without passwords/tokens — tick \"Include passwords / OAuth tokens\" when exporting, or sign in under Settings."
+                showStatus("Imported \(importedCount) account(s) (sign-in required)")
+            }
+        } else {
+            showStatus("Imported 0 accounts")
+        }
         return importedCount
     }
 

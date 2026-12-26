@@ -1,5 +1,7 @@
 #include "AeroApp.h"
 #include "../../Common/ConfigExportWin32Dialog.h"
+#include "../Common/WinAppPaths.h"
+#include "../Common/WinClipboardHelper.h"
 #include "../Common/WinMathPngRenderer.h"
 
 #include <dwmapi.h>
@@ -662,6 +664,13 @@ LRESULT AeroApp::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
                     SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
                     return TRUE;
                 }
+                if (!overlay_open_ && !compose_open_ && has_active_msg_ && html_canvas_.HasDocument() && PtIn(html_area_rect_, mouse_x_, mouse_y_)) {
+                    float lx = mouse_x_ - (html_area_rect_.left + 14.0f);
+                    float ly = mouse_y_ - (html_area_rect_.top + 12.0f) + reading_scroll_.pos;
+                    bool on_link = !html_selecting_ && !html_canvas_.HitTestLink(lx, ly).empty();
+                    SetCursor(LoadCursorW(nullptr, on_link ? IDC_HAND : IDC_IBEAM));
+                    return TRUE;
+                }
                 SetCursor(LoadCursorW(nullptr, IDC_ARROW));
                 return TRUE;
             }
@@ -739,6 +748,32 @@ LRESULT AeroApp::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_LBUTTONDBLCLK:
             OnLButtonDblClk(static_cast<float>(GET_X_LPARAM(lp)) / dpi_scale_, static_cast<float>(GET_Y_LPARAM(lp)) / dpi_scale_);
             return 0;
+        case WM_RBUTTONUP:
+        {
+            float rx = static_cast<float>(GET_X_LPARAM(lp)) / dpi_scale_;
+            float ry = static_cast<float>(GET_Y_LPARAM(lp)) / dpi_scale_;
+            if (!overlay_open_ && !compose_open_ && has_active_msg_ && html_canvas_.HasDocument() && PtIn(html_area_rect_, rx, ry)) {
+                HMENU menu = CreatePopupMenu();
+                if (menu) {
+                    AppendMenuW(menu, html_canvas_.HasSelection() ? MF_STRING : (MF_STRING | MF_GRAYED), 1, L"Copy\tCtrl+C");
+                    AppendMenuW(menu, MF_STRING, 2, L"Select All\tCtrl+A");
+                    POINT spt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+                    ClientToScreen(hwnd_, &spt);
+                    int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, spt.x, spt.y, 0, hwnd_, nullptr);
+                    DestroyMenu(menu);
+                    if (cmd == 1 && html_canvas_.HasSelection()) {
+                        if (BurnMail::WinCommon::CopyUtf8ToClipboard(hwnd_, html_canvas_.SelectedText())) {
+                            ShowToast(L"Copied", L"Selected text copied to clipboard");
+                        }
+                    } else if (cmd == 2) {
+                        html_canvas_.SelectAll();
+                        InvalidateRect(hwnd_, nullptr, FALSE);
+                    }
+                }
+                return 0;
+            }
+            break;
+        }
         case WM_MOUSEWHEEL:
         {
             POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
@@ -1803,6 +1838,18 @@ void AeroApp::OnMouseMove(float x, float y) {
         InvalidateRect(hwnd_, nullptr, FALSE);
         return;
     }
+    if (html_selecting_) {
+        if (!html_dragged_ && (std::fabs(x - html_sel_down_x_) > 3.0f || std::fabs(y - html_sel_down_y_) > 3.0f)) {
+            html_dragged_ = true;
+        }
+        if (html_dragged_) {
+            float lx = x - (html_area_rect_.left + 14.0f);
+            float ly = y - (html_area_rect_.top + 12.0f) + reading_scroll_.pos;
+            html_canvas_.SelectRange(html_sel_anchor_x_, html_sel_anchor_y_, lx, ly);
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+        return;
+    }
 
     int new_cap = -1;
     for (int i = 0; i < 3; ++i) if (PtIn(cap_rects_[i], x, y)) { new_cap = i; break; }
@@ -1858,6 +1905,20 @@ void AeroApp::OnLButtonDown(float x, float y) {
         if (std::fabs(x - (fx + nav_width_ + list_width_)) <= 5.0f) {
             drag_list_split_ = true; drag_start_x_ = x; drag_start_w_ = list_width_; SetCapture(hwnd_); return;
         }
+        if (!compose_open_ && has_active_msg_ && html_canvas_.HasDocument() && PtIn(html_area_rect_, x, y)) {
+            html_selecting_ = true;
+            html_dragged_ = false;
+            html_sel_down_x_ = x;
+            html_sel_down_y_ = y;
+            html_sel_anchor_x_ = x - (html_area_rect_.left + 14.0f);
+            html_sel_anchor_y_ = y - (html_area_rect_.top + 12.0f) + reading_scroll_.pos;
+            if (html_canvas_.HasSelection()) {
+                html_canvas_.ClearSelection();
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+            SetCapture(hwnd_);
+            return;
+        }
     }
     if (hover_cmd_id_ != 0) {
         pressed_cmd_id_ = hover_cmd_id_;
@@ -1866,6 +1927,23 @@ void AeroApp::OnLButtonDown(float x, float y) {
 }
 
 void AeroApp::OnLButtonUp(float x, float y) {
+    if (html_selecting_) {
+        bool was_dragged = html_dragged_;
+        html_selecting_ = false;
+        html_dragged_ = false;
+        ReleaseCapture();
+        if (!was_dragged && has_active_msg_ && PtIn(html_area_rect_, x, y)) {
+            float lx = x - (html_area_rect_.left + 14.0f);
+            float ly = y - (html_area_rect_.top + 12.0f) + reading_scroll_.pos;
+            std::string url = html_canvas_.HitTestLink(lx, ly);
+            if (!url.empty()) {
+                std::wstring wurl = Utf8ToW(url.c_str());
+                ShellExecuteW(nullptr, L"open", wurl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                ShowToast(L"Opened Link", wurl);
+            }
+        }
+        return;
+    }
     if (drag_nav_split_ || drag_list_split_) {
         drag_nav_split_ = drag_list_split_ = false;
         ReleaseCapture();
@@ -2163,6 +2241,13 @@ void AeroApp::OnLButtonDblClk(float x, float y) {
     float fx = FrameInset();
     float top_h = TopTotalH();
     float bot = client_h_ - fx - kStatusBarH;
+    if (!overlay_open_ && !compose_open_ && has_active_msg_ && html_canvas_.HasDocument() && PtIn(html_area_rect_, x, y)) {
+        float lx = x - (html_area_rect_.left + 14.0f);
+        float ly = y - (html_area_rect_.top + 12.0f) + reading_scroll_.pos;
+        html_canvas_.SelectWord(lx, ly);
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
     if (y >= top_h && y < bot) {
         if (std::fabs(x - (fx + nav_width_)) <= 6.0f) {
             nav_width_ = 236.0f; LayoutNativeControls(); SaveSettingsToRegistry(); InvalidateRect(hwnd_, nullptr, FALSE);
@@ -2190,6 +2275,17 @@ void AeroApp::OnKeyDown(WPARAM vk) {
         return;
     }
     if (vk == VK_F5) { SyncCurrentViewAsync(); return; }
+    if (ctrl && vk == 'C' && GetFocus() == hwnd_ && !overlay_open_ && !compose_open_ && html_canvas_.HasSelection()) {
+        if (BurnMail::WinCommon::CopyUtf8ToClipboard(hwnd_, html_canvas_.SelectedText())) {
+            ShowToast(L"Copied", L"Selected text copied to clipboard");
+        }
+        return;
+    }
+    if (ctrl && vk == 'A' && GetFocus() == hwnd_ && !overlay_open_ && !compose_open_ && has_active_msg_ && html_canvas_.HasDocument()) {
+        html_canvas_.SelectAll();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
     if (ctrl && vk == 'N') { OpenCompose(true); return; }
     if (ctrl && vk == 'F') { if (edit_search_) SetFocus(edit_search_); return; }
     if (ctrl && vk == 'R') { if (has_active_msg_) OpenInlineReply(true); return; }
@@ -2324,7 +2420,8 @@ bool AeroApp::EnsureClientOpen(bool direct_proxy) {
     if (client_) { bm_client_destroy(client_); client_ = nullptr; }
     bm_client_options_t opts{};
     opts.struct_size = sizeof(opts);
-    opts.db_path = "burnmail_aero.db";
+    std::string db_path = BurnMail::WinCommon::ResolveAppDataDbPath("burnmail_aero.db");
+    opts.db_path = db_path.c_str();
     opts.proxy.mode = direct_proxy ? BM_PROXY_DIRECT : BM_PROXY_SYSTEM;
     opts.on_token_refreshed = &AeroApp::OnTokenRefreshedStatic;
     opts.user_data = this;

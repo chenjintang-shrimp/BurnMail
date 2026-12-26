@@ -135,6 +135,19 @@ public final class BurnMailCoreBridge {
         lock.lock(); defer { lock.unlock() }
         guard let client else { throw BurnMailCoreError.notInitialized }
 
+        var resolvedClientId = account.oauthClientId
+        var resolvedTenant = account.oauthTenant
+        if account.authKind == .oauth2 && resolvedClientId.isEmpty {
+            var cCid: UnsafeMutablePointer<CChar>?
+            var cTen: UnsafeMutablePointer<CChar>?
+            let prov = account.provider == .gmail ? BM_OAUTH_GMAIL : BM_OAUTH_OUTLOOK
+            if bm_oauth_resolve_client_id(prov, &cCid, &cTen, nil) == BM_OK {
+                if let cCid { resolvedClientId = String(cString: cCid); bm_string_free(cCid) }
+                if let cTen, resolvedTenant.isEmpty { resolvedTenant = String(cString: cTen) }
+                if let cTen { bm_string_free(cTen) }
+            }
+        }
+
         var outErr: UnsafeMutablePointer<bm_error_t>?
         let status: bm_status_t = account.id.withCString { cId in
             account.email.withCString { cEmail in
@@ -145,13 +158,13 @@ public final class BurnMailCoreBridge {
                                 account.password.withCString { cPass in
                                     account.accessToken.withCString { cAccess in
                                         account.refreshToken.withCString { cRefresh in
-                                            account.oauthClientId.withCString { cClientId in
-                                                account.oauthTenant.withCString { cTenant in
+                                            resolvedClientId.withCString { cClientId in
+                                                resolvedTenant.withCString { cTenant in
                                                     var oauthCfg = bm_oauth_config_t()
                                                     oauthCfg.struct_size = UInt32(MemoryLayout<bm_oauth_config_t>.size)
                                                     oauthCfg.provider = account.provider == .gmail ? BM_OAUTH_GMAIL : BM_OAUTH_OUTLOOK
-                                                    oauthCfg.client_id = account.oauthClientId.isEmpty ? nil : cClientId
-                                                    oauthCfg.tenant = account.oauthTenant.isEmpty ? nil : cTenant
+                                                    oauthCfg.client_id = resolvedClientId.isEmpty ? nil : cClientId
+                                                    oauthCfg.tenant = resolvedTenant.isEmpty ? nil : cTenant
 
                                                     var cfg = bm_account_config_t()
                                                     cfg.struct_size = UInt32(MemoryLayout<bm_account_config_t>.size)
@@ -172,7 +185,7 @@ public final class BurnMailCoreBridge {
                                                     cfg.refresh_token = account.refreshToken.isEmpty ? nil : cRefresh
                                                     cfg.token_expires_at_ms = account.tokenExpiresAtMs
 
-                                                    if account.authKind == .oauth2 && !account.oauthClientId.isEmpty {
+                                                    if account.authKind == .oauth2 && !resolvedClientId.isEmpty {
                                                         return withUnsafePointer(to: &oauthCfg) { oauthPtr in
                                                             cfg.oauth = oauthPtr
                                                             return bm_account_upsert(client, &cfg, &outErr)
