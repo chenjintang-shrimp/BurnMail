@@ -466,6 +466,7 @@ constexpr wchar_t kMainXamlPart2b[] = LR"XAML(
       <Grid Grid.Row="0" BorderThickness="0,0,0,1" BorderBrush="#1F808080" Padding="14,0">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="6">
           <Button x:Name="BtnCompSend" Content="Send" Height="32" Padding="18,0" Foreground="White" BorderThickness="0" CornerRadius="0"/>
+          <Button x:Name="BtnCompSaveDraft" Content="Save Draft" Height="32" Padding="14,0" Background="Transparent" BorderThickness="1" CornerRadius="0"/>
           <Button x:Name="BtnCompDiscard" Content="Discard" Height="32" Padding="14,0" Background="Transparent" BorderThickness="1" CornerRadius="0"/>
           <Button x:Name="BtnCompAttach" Content="Attach" Height="32" Padding="14,0" Background="Transparent" BorderThickness="1" CornerRadius="0"/>
           <Button x:Name="BtnCompMd" Content="Markdown: On" Height="32" Padding="12,0" Background="Transparent" BorderThickness="1" CornerRadius="0"/>
@@ -941,6 +942,7 @@ bool Fluent1App::BuildXamlTree() {
 
     compose_grid_         = find(L"ComposeGrid").as<Grid>();
     btn_comp_send_        = find(L"BtnCompSend").as<Button>();
+    btn_comp_save_draft_  = find(L"BtnCompSaveDraft").as<Button>();
     btn_comp_discard_     = find(L"BtnCompDiscard").as<Button>();
     btn_comp_attach_      = find(L"BtnCompAttach").as<Button>();
     btn_comp_md_          = find(L"BtnCompMd").as<Button>();
@@ -988,7 +990,7 @@ bool Fluent1App::BuildXamlTree() {
                                  btn_min_, btn_max_, btn_list_sync_,
                                  btn_filter_all_, btn_filter_unread_, btn_filter_flagged_,
                                  btn_act_reply_, btn_act_read_, btn_act_flag_, btn_act_sync_,
-                                 btn_inline_discard_, btn_comp_discard_, btn_comp_attach_, btn_comp_md_,
+                                 btn_inline_discard_, btn_comp_save_draft_, btn_comp_discard_, btn_comp_attach_, btn_comp_md_,
                                  btn_comp_write_, btn_comp_preview_, btn_settings_close_ }) {
             if (b) b.Style(reveal);
         }
@@ -1261,6 +1263,12 @@ void Fluent1App::WireEvents() {
     msg_list_view_.SelectionChanged([this](auto const&, auto const&) {
         if (updating_ui_) return;
         int idx = msg_list_view_.SelectedIndex();
+        if (!active_nav_.is_unified && active_nav_.folder_id == "__LOCAL_DRAFTS__") {
+            if (idx >= 0 && static_cast<size_t>(idx) < local_drafts_.size()) {
+                OpenLocalDraftInCompose(local_drafts_[static_cast<size_t>(idx)].draft_id);
+            }
+            return;
+        }
         if (idx >= 0 && static_cast<size_t>(idx) < messages_.size()) {
             if (compose_open_) OpenCompose(false);
             OpenInlineReply(false);
@@ -1297,7 +1305,16 @@ void Fluent1App::WireEvents() {
 
     // Compose view buttons
     tb_comp_body_.TextChanged([this](auto const&, auto const&) { ScheduleComposeLspSync(); });
-    btn_comp_discard_.Click([this](auto const&, auto const&) { OpenCompose(false); });
+    btn_comp_save_draft_.Click([this](auto const&, auto const&) { SaveCurrentDraft(); });
+    btn_comp_discard_.Click([this](auto const&, auto const&) {
+        if (!active_draft_id_.empty() && client_) {
+            BurnMail::UiCommon::DeleteLocalDraft(client_, active_draft_id_);
+            active_draft_id_.clear();
+            RebuildNavList();
+            if (!active_nav_.is_unified && active_nav_.folder_id == "__LOCAL_DRAFTS__") RefreshMessageList();
+        }
+        OpenCompose(false);
+    });
     btn_comp_attach_.Click([this](auto const&, auto const&) { PickComposeAttachments(); });
     btn_comp_md_.Click([this](auto const&, auto const&) {
         compose_markdown_ = !compose_markdown_;
@@ -2002,7 +2019,13 @@ void Fluent1App::RebuildNavList() {
     }
     SyncIdleWatchers();
 
+    local_drafts_ = BurnMail::UiCommon::ListLocalDrafts(client_);
+    std::wstring dlbl = local_drafts_.empty()
+        ? L"Local Drafts"
+        : (L"Local Drafts (" + std::to_wstring(local_drafts_.size()) + L")");
+
     nav_items_.push_back({ true, false, "", "INBOX", "All Inboxes", L"All Inboxes", BM_FOLDER_ALL });
+    nav_items_.push_back({ false, false, "", "__LOCAL_DRAFTS__", "Local Drafts", dlbl, BM_FOLDER_DRAFTS });
     for (const auto& acc : accounts_) {
         nav_items_.push_back({ false, true, acc.account_id, "", acc.email, Utf8ToW(acc.email.c_str()), BM_FOLDER_CUSTOM });
         auto it = folders_by_account_.find(acc.account_id);
@@ -2127,7 +2150,22 @@ void Fluent1App::RefreshMessageList() {
     updating_ui_ = true;
     msg_list_view_.Items().Clear();
 
-    if (client_ && !accounts_.empty()) {
+    if (!active_nav_.is_unified && active_nav_.folder_id == "__LOCAL_DRAFTS__") {
+        local_drafts_ = BurnMail::UiCommon::ListLocalDrafts(client_);
+        for (const auto& d : local_drafts_) {
+            MsgEntry e;
+            e.account_id = d.account_id;
+            e.folder_id  = "__LOCAL_DRAFTS__";
+            e.uid        = d.draft_id;
+            e.from_email = d.format;
+            e.from_name  = d.to.empty() ? "(No recipient)" : ("To: " + d.to);
+            e.subject    = d.subject.empty() ? "(No Subject)" : d.subject;
+            e.snippet    = d.body;
+            e.date_ms    = d.updated_ms;
+            e.flags      = BM_FLAG_SEEN | BM_FLAG_DRAFT;
+            messages_.push_back(std::move(e));
+        }
+    } else if (client_ && !accounts_.empty()) {
         std::string q = WToUtf8(tb_search_.Text().c_str());
         bm_message_summary_list_t* list = nullptr;
         bm_error_t* err = nullptr;
@@ -2555,6 +2593,7 @@ void Fluent1App::OpenCompose(bool open) {
     compose_preview_ = false;
     compose_grid_.Visibility(open ? Visibility::Visible : Visibility::Collapsed);
     if (open) {
+        active_draft_id_.clear();
         OpenInlineReply(false);
         tb_comp_to_.Text(L"");
         tb_comp_subj_.Text(L"");
@@ -2565,6 +2604,59 @@ void Fluent1App::OpenCompose(bool open) {
         root_grid_.FindName(L"PreviewBorder").as<Border>().Visibility(Visibility::Collapsed);
         tb_comp_to_.Focus(FocusState::Programmatic);
     }
+}
+
+void Fluent1App::SaveCurrentDraft() {
+    if (!client_) return;
+    BurnMail::UiCommon::LocalDraft d;
+    d.draft_id = active_draft_id_;
+    if (!accounts_.empty()) {
+        int fi = std::max(0, cb_comp_from_.SelectedIndex());
+        d.account_id = accounts_[static_cast<size_t>(fi % static_cast<int>(accounts_.size()))].account_id;
+    }
+    d.to          = WToUtf8(tb_comp_to_.Text().c_str());
+    d.subject     = WToUtf8(tb_comp_subj_.Text().c_str());
+    d.body        = WToUtf8(tb_comp_body_.Text().c_str());
+    d.format      = compose_markdown_ ? "markdown" : "plain";
+    d.attachments = compose_attachments_;
+    if (d.to.empty() && d.subject.empty() && d.body.empty() && d.attachments.empty()) {
+        ShowToast(L"Empty Draft", L"Write something before saving.");
+        return;
+    }
+    std::string err;
+    std::string id = BurnMail::UiCommon::SaveLocalDraft(client_, d, &err);
+    if (!id.empty()) {
+        active_draft_id_ = id;
+        RebuildNavList();
+        if (!active_nav_.is_unified && active_nav_.folder_id == "__LOCAL_DRAFTS__") RefreshMessageList();
+        ShowToast(L"Draft Saved", L"Saved offline in local SQLite.");
+    } else {
+        ShowToast(L"Save Failed", Utf8ToW(err.c_str()));
+    }
+}
+
+void Fluent1App::OpenLocalDraftInCompose(const std::string& draft_id) {
+    if (!client_) return;
+    BurnMail::UiCommon::LocalDraft d;
+    if (!BurnMail::UiCommon::LoadLocalDraft(client_, draft_id, d)) {
+        ShowToast(L"Draft Missing", L"Could not load draft.");
+        return;
+    }
+    active_draft_id_ = d.draft_id;
+    compose_open_    = true;
+    compose_preview_ = false;
+    compose_grid_.Visibility(Visibility::Visible);
+    OpenInlineReply(false);
+    tb_comp_to_.Text(Utf8ToW(d.to.c_str()));
+    tb_comp_subj_.Text(Utf8ToW(d.subject.c_str()));
+    tb_comp_body_.Text(Utf8ToW(d.body.c_str()));
+    compose_markdown_ = (d.format != "plain");
+    btn_comp_md_.Content(box_value(compose_markdown_ ? L"Markdown: On" : L"Markdown: Off"));
+    compose_attachments_ = std::move(d.attachments);
+    RebuildComposeAttachmentsUi();
+    tb_comp_body_.Visibility(Visibility::Visible);
+    root_grid_.FindName(L"PreviewBorder").as<Border>().Visibility(Visibility::Collapsed);
+    tb_comp_body_.Focus(FocusState::Programmatic);
 }
 
 void Fluent1App::OpenInlineReply(bool open) {
@@ -2774,6 +2866,12 @@ void Fluent1App::SendMailAsync(
                 status_sub_tb_.Text(L"Sent");
                 if (is_inline) OpenInlineReply(false);
                 else {
+                    if (!active_draft_id_.empty() && client_) {
+                        BurnMail::UiCommon::DeleteLocalDraft(client_, active_draft_id_);
+                        active_draft_id_.clear();
+                        RebuildNavList();
+                        if (!active_nav_.is_unified && active_nav_.folder_id == "__LOCAL_DRAFTS__") RefreshMessageList();
+                    }
                     compose_attachments_.clear();
                     RebuildComposeAttachmentsUi();
                     OpenCompose(false);

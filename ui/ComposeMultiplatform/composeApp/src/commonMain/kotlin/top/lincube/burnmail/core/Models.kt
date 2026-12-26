@@ -133,6 +133,31 @@ data class InlineAssetDto(
     val base64: String = ""
 )
 
+@Serializable
+data class LocalDraftSummary(
+    val draftId: String = "",
+    val accountId: String = "",
+    val to: String = "",
+    val subject: String = "",
+    val body: String = "",
+    val format: String = "markdown",
+    val inReplyTo: String = "",
+    val updatedMs: Long = 0L,
+    val attachmentCount: Int = 0
+)
+
+data class LocalDraftDetail(
+    val draftId: String = "",
+    val accountId: String = "",
+    val to: String = "",
+    val subject: String = "",
+    val body: String = "",
+    val format: String = "markdown",
+    val inReplyTo: String = "",
+    val updatedMs: Long = 0L,
+    val attachments: List<DraftAttachment> = emptyList()
+)
+
 data class CompiledCompose(
     val html: String,
     val plainText: String,

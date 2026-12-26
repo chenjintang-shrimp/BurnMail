@@ -546,4 +546,134 @@ class IosBurnMailBridge : BurnMailBridge {
         if (wh != null) bm_folder_watch_stop(wh)
         watchRefs.remove(watchHandle)?.dispose()
     }
+
+    override fun localDraftSave(draft: LocalDraftDetail): Result<String> = memScoped {
+        val cli = client ?: return Result.failure(IllegalStateException("Client not open"))
+        val cd = alloc<bm_local_draft_t>()
+        if (draft.draftId.isNotEmpty()) cd.draft_id = draft.draftId.cstr.ptr
+        if (draft.accountId.isNotEmpty()) cd.account_id = draft.accountId.cstr.ptr
+        cd.to = draft.to.cstr.ptr
+        cd.subject = draft.subject.cstr.ptr
+        cd.body = draft.body.cstr.ptr
+        cd.format = draft.format.ifEmpty { "markdown" }.cstr.ptr
+        cd.in_reply_to = draft.inReplyTo.cstr.ptr
+        if (draft.attachments.isNotEmpty()) {
+            val arr = allocArray<bm_local_draft_attachment_t>(draft.attachments.size)
+            draft.attachments.forEachIndexed { idx, a ->
+                arr[idx].filename = a.filename.cstr.ptr
+                arr[idx].mime_type = a.mimeType.cstr.ptr
+                arr[idx].data_len = a.bytes.size.convert()
+                if (a.bytes.isNotEmpty()) {
+                    val buf = allocArray<UByteVar>(a.bytes.size)
+                    a.bytes.forEachIndexed { bi, bv -> buf[bi] = bv.toUByte() }
+                    arr[idx].data = buf
+                }
+            }
+            cd.attachments = arr
+            cd.attachment_count = draft.attachments.size.convert()
+        }
+        val outId = alloc<CPointerVar<ByteVar>>()
+        val outErr = alloc<CPointerVar<bm_error_t>>()
+        val st = bm_local_draft_save(cli, cd.ptr, outId.ptr, outErr.ptr)
+        val em = outErr.value?.pointed?.message?.toKString() ?: "Failed to save draft"
+        bm_error_free(outErr.value)
+        if (st != BM_OK) return Result.failure(RuntimeException(em))
+        val id = outId.value?.toKString() ?: ""
+        bm_string_free(outId.value)
+        Result.success(id)
+    }
+
+    override fun localDraftList(accountId: String): Result<List<LocalDraftSummary>> = memScoped {
+        val cli = client ?: return Result.success(emptyList())
+        val outList = alloc<CPointerVar<bm_local_draft_list_t>>()
+        val outErr = alloc<CPointerVar<bm_error_t>>()
+        val st = bm_local_draft_list(cli, accountId.ifEmpty { null }, outList.ptr, outErr.ptr)
+        val em = outErr.value?.pointed?.message?.toKString() ?: "Failed to list drafts"
+        bm_error_free(outErr.value)
+        val list = outList.value
+        if (st != BM_OK || list == null) {
+            if (list != null) bm_local_draft_list_free(list)
+            return Result.failure(RuntimeException(em))
+        }
+        val out = ArrayList<LocalDraftSummary>()
+        val items = list.pointed.items
+        val n = list.pointed.count.toInt()
+        if (items != null) {
+            for (i in 0 until n) {
+                val d = items[i]
+                out.add(
+                    LocalDraftSummary(
+                        draftId = d.draft_id?.toKString() ?: "",
+                        accountId = d.account_id?.toKString() ?: "",
+                        to = d.to?.toKString() ?: "",
+                        subject = d.subject?.toKString() ?: "",
+                        body = d.body?.toKString() ?: "",
+                        format = d.format?.toKString() ?: "markdown",
+                        inReplyTo = d.in_reply_to?.toKString() ?: "",
+                        updatedMs = d.updated_ms,
+                        attachmentCount = d.attachment_count.toInt()
+                    )
+                )
+            }
+        }
+        bm_local_draft_list_free(list)
+        Result.success(out)
+    }
+
+    override fun localDraftGet(draftId: String): Result<LocalDraftDetail> = memScoped {
+        val cli = client ?: return Result.failure(IllegalStateException("Client not open"))
+        val outDraft = alloc<CPointerVar<bm_local_draft_t>>()
+        val outErr = alloc<CPointerVar<bm_error_t>>()
+        val st = bm_local_draft_get(cli, draftId, outDraft.ptr, outErr.ptr)
+        val em = outErr.value?.pointed?.message?.toKString() ?: "Draft not found"
+        bm_error_free(outErr.value)
+        val d = outDraft.value
+        if (st != BM_OK || d == null) {
+            if (d != null) bm_local_draft_free(d)
+            return Result.failure(RuntimeException(em))
+        }
+        val atts = ArrayList<DraftAttachment>()
+        val arr = d.pointed.attachments
+        val cnt = d.pointed.attachment_count.toInt()
+        if (arr != null) {
+            for (i in 0 until cnt) {
+                val a = arr[i]
+                val len = a.data_len.toInt()
+                val bytes = ByteArray(len)
+                val ptr = a.data
+                if (ptr != null && len > 0) {
+                    for (bi in 0 until len) bytes[bi] = ptr[bi].toByte()
+                }
+                atts.add(
+                    DraftAttachment(
+                        a.filename?.toKString() ?: "attachment.bin",
+                        a.mime_type?.toKString() ?: "application/octet-stream",
+                        bytes
+                    )
+                )
+            }
+        }
+        val res = LocalDraftDetail(
+            draftId = d.pointed.draft_id?.toKString() ?: "",
+            accountId = d.pointed.account_id?.toKString() ?: "",
+            to = d.pointed.to?.toKString() ?: "",
+            subject = d.pointed.subject?.toKString() ?: "",
+            body = d.pointed.body?.toKString() ?: "",
+            format = d.pointed.format?.toKString() ?: "markdown",
+            inReplyTo = d.pointed.in_reply_to?.toKString() ?: "",
+            updatedMs = d.pointed.updated_ms,
+            attachments = atts
+        )
+        bm_local_draft_free(d)
+        Result.success(res)
+    }
+
+    override fun localDraftDelete(draftId: String): Result<Unit> = memScoped {
+        val cli = client ?: return Result.failure(IllegalStateException("Client not open"))
+        val outErr = alloc<CPointerVar<bm_error_t>>()
+        val st = bm_local_draft_delete(cli, draftId, outErr.ptr)
+        val em = outErr.value?.pointed?.message?.toKString() ?: "Failed to delete draft"
+        bm_error_free(outErr.value)
+        if (st == BM_OK) Result.success(Unit) else Result.failure(RuntimeException(em))
+    }
 }

@@ -62,4 +62,9 @@ interface BurnMailBridge {
 
     fun watchFolderStart(accountId: String, folderId: String): Long
     fun watchFolderStop(watchHandle: Long)
+
+    fun localDraftSave(draft: LocalDraftDetail): Result<String>
+    fun localDraftList(accountId: String = ""): Result<List<LocalDraftSummary>>
+    fun localDraftGet(draftId: String): Result<LocalDraftDetail>
+    fun localDraftDelete(draftId: String): Result<Unit>
 }

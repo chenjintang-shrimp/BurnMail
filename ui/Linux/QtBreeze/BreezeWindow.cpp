@@ -430,7 +430,14 @@ void BreezeWindow::BuildUi() {
     msg_list_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     msg_list_->setItemDelegate(new BreezeMessageDelegate(&dark_mode_, &accent_idx_, msg_list_));
     connect(msg_list_, &QListWidget::currentRowChanged, this, [this](int row) {
-        if (updating_ui_ || row < 0 || static_cast<size_t>(row) >= messages_.size()) return;
+        if (updating_ui_ || row < 0) return;
+        if (active_nav_.folder_id == "__LOCAL_DRAFTS__") {
+            if (static_cast<size_t>(row) < local_drafts_.size()) {
+                OpenLocalDraftInCompose(local_drafts_[static_cast<size_t>(row)].draft_id);
+            }
+            return;
+        }
+        if (static_cast<size_t>(row) >= messages_.size()) return;
         if (compose_open_) OpenCompose(false);
         OpenInlineReply(false);
         LoadAndShowMessage(messages_[static_cast<size_t>(row)]);
@@ -583,6 +590,8 @@ void BreezeWindow::BuildUi() {
     comp_bar->setSpacing(6);
     btn_comp_send_    = new QPushButton(QStringLiteral("Send"), comp_page);
     btn_comp_send_->setProperty("breezePrimary", true);
+    auto* btn_comp_save_draft = new QPushButton(QStringLiteral("Save Draft"), comp_page);
+    btn_comp_save_draft->setProperty("breezeFlat", false);
     auto* btn_comp_disc = new QPushButton(QStringLiteral("Discard"), comp_page);
     btn_comp_disc->setProperty("breezeFlat", false);
     btn_comp_attach_  = new QPushButton(QStringLiteral("Attach"), comp_page);
@@ -594,7 +603,16 @@ void BreezeWindow::BuildUi() {
     btn_comp_preview_ = new QPushButton(QStringLiteral("Preview"), comp_page);
     btn_comp_preview_->setProperty("breezeFlat", false);
 
-    connect(btn_comp_disc,   &QPushButton::clicked, this, [this]() { OpenCompose(false); });
+    connect(btn_comp_save_draft, &QPushButton::clicked, this, [this]() { SaveCurrentDraft(); });
+    connect(btn_comp_disc,   &QPushButton::clicked, this, [this]() {
+        if (!active_draft_id_.empty() && client_) {
+            BurnMail::UiCommon::DeleteLocalDraft(client_, active_draft_id_);
+            active_draft_id_.clear();
+            RebuildNavTree();
+            if (active_nav_.folder_id == "__LOCAL_DRAFTS__") RefreshMessageList();
+        }
+        OpenCompose(false);
+    });
     connect(btn_comp_attach_, &QPushButton::clicked, this, [this]() { PickComposeAttachments(); });
     connect(btn_comp_md_, &QPushButton::clicked, this, [this]() {
         compose_markdown_ = !compose_markdown_;
@@ -629,6 +647,7 @@ void BreezeWindow::BuildUi() {
     });
 
     comp_bar->addWidget(btn_comp_send_);
+    comp_bar->addWidget(btn_comp_save_draft);
     comp_bar->addWidget(btn_comp_disc);
     comp_bar->addWidget(btn_comp_attach_);
     comp_bar->addSpacing(8);
@@ -1094,6 +1113,19 @@ void BreezeWindow::RebuildNavTree() {
     QTreeWidgetItem* to_select = nullptr;
 
     SyncIdleWatchers();
+    local_drafts_ = BurnMail::UiCommon::ListLocalDrafts(client_);
+    {
+        QString d_lbl = local_drafts_.empty()
+            ? QStringLiteral("Local Drafts")
+            : QStringLiteral("Local Drafts (%1)").arg(local_drafts_.size());
+        auto* local_d = new QTreeWidgetItem(nav_tree_, {d_lbl});
+        local_d->setIcon(0, MakeBreezeSvgIcon(BreezeSvg::Compose, c.text, 16));
+        local_d->setData(0, Qt::UserRole + 10, false);
+        local_d->setData(0, Qt::UserRole + 11, false);
+        local_d->setData(0, Qt::UserRole + 12, QString());
+        local_d->setData(0, Qt::UserRole + 13, QStringLiteral("__LOCAL_DRAFTS__"));
+        if (!active_nav_.is_unified && active_nav_.folder_id == "__LOCAL_DRAFTS__") to_select = local_d;
+    }
     if (!accounts_.empty()) {
         auto* unified = new QTreeWidgetItem(nav_tree_, {QStringLiteral("All Inboxes")});
         unified->setIcon(0, MakeBreezeSvgIcon(BreezeSvg::AllMail, c.accent, 16));
@@ -1172,6 +1204,31 @@ void BreezeWindow::RefreshMessageList() {
     messages_.clear();
     updating_ui_ = true;
     msg_list_->clear();
+
+    if (active_nav_.folder_id == "__LOCAL_DRAFTS__") {
+        local_drafts_ = BurnMail::UiCommon::ListLocalDrafts(client_);
+        for (const auto& d : local_drafts_) {
+            auto* it = new QListWidgetItem(msg_list_);
+            it->setData(kRoleSender, d.to.empty() ? QStringLiteral("(No recipient)") : QStringLiteral("To: %1").arg(QString::fromUtf8(d.to.c_str())));
+            it->setData(kRoleSubject, d.subject.empty() ? QStringLiteral("(No Subject)") : QString::fromUtf8(d.subject.c_str()));
+            QString snip = QString::fromUtf8(d.body.c_str()).replace('\n', ' ').left(100);
+            it->setData(kRoleSnippet, snip);
+            it->setData(kRoleDate, FormatDateShort(d.updated_ms));
+            it->setData(kRoleUnread, false);
+            it->setData(kRoleFlagged, false);
+            QString badge = QStringLiteral("OFFLINE · %1").arg(QString::fromStdString(d.format).toUpper());
+            if (d.attachment_count > 0) badge += QStringLiteral(" · %1 att").arg(d.attachment_count);
+            it->setData(kRoleBadge, badge);
+        }
+        bool empty = local_drafts_.empty();
+        msg_list_->setVisible(!empty);
+        lbl_empty_list_->setText(QStringLiteral("No offline drafts saved"));
+        lbl_empty_list_->setVisible(empty);
+        updating_ui_ = false;
+        UpdateStatusBar();
+        return;
+    }
+    lbl_empty_list_->setText(QStringLiteral("No messages in this folder"));
 
     if (client_ && !accounts_.empty()) {
         std::string q = le_search_->text().toStdString();
@@ -1396,6 +1453,7 @@ void BreezeWindow::OpenCompose(bool open) {
     compose_open_    = open;
     compose_preview_ = false;
     if (open) {
+        active_draft_id_.clear();
         OpenInlineReply(false);
         le_comp_to_->clear();
         le_comp_subj_->clear();
@@ -1408,6 +1466,58 @@ void BreezeWindow::OpenCompose(bool open) {
     } else {
         right_stack_->setCurrentIndex(has_active_msg_ ? 1 : 0);
     }
+}
+
+void BreezeWindow::SaveCurrentDraft() {
+    if (!client_) return;
+    BurnMail::UiCommon::LocalDraft d;
+    d.draft_id    = active_draft_id_;
+    if (!accounts_.empty()) {
+        int fi = std::max(0, cb_comp_from_->currentIndex());
+        d.account_id = accounts_[static_cast<size_t>(fi % static_cast<int>(accounts_.size()))].account_id;
+    }
+    d.to          = le_comp_to_->text().toStdString();
+    d.subject     = le_comp_subj_->text().toStdString();
+    d.body        = te_comp_body_->toPlainText().toStdString();
+    d.format      = compose_markdown_ ? "markdown" : "plain";
+    d.attachments = compose_attachments_;
+    if (d.to.empty() && d.subject.empty() && d.body.empty() && d.attachments.empty()) {
+        ShowToast(QStringLiteral("Empty Draft"), QStringLiteral("Write something before saving."));
+        return;
+    }
+    std::string err;
+    std::string id = BurnMail::UiCommon::SaveLocalDraft(client_, d, &err);
+    if (!id.empty()) {
+        active_draft_id_ = id;
+        RebuildNavTree();
+        if (active_nav_.folder_id == "__LOCAL_DRAFTS__") RefreshMessageList();
+        ShowToast(QStringLiteral("Draft Saved Offline"), QStringLiteral("Stored locally in SQLite."));
+    } else {
+        ShowToast(QStringLiteral("Save Failed"), QString::fromUtf8(err.c_str()));
+    }
+}
+
+void BreezeWindow::OpenLocalDraftInCompose(const std::string& draft_id) {
+    if (!client_) return;
+    BurnMail::UiCommon::LocalDraft d;
+    if (!BurnMail::UiCommon::LoadLocalDraft(client_, draft_id, d)) {
+        ShowToast(QStringLiteral("Draft Missing"), QStringLiteral("Could not load offline draft."));
+        return;
+    }
+    active_draft_id_ = d.draft_id;
+    compose_open_    = true;
+    compose_preview_ = false;
+    OpenInlineReply(false);
+    le_comp_to_->setText(QString::fromUtf8(d.to.c_str()));
+    le_comp_subj_->setText(QString::fromUtf8(d.subject.c_str()));
+    te_comp_body_->setPlainText(QString::fromUtf8(d.body.c_str()));
+    compose_markdown_ = (d.format != "plain");
+    btn_comp_md_->setText(compose_markdown_ ? QStringLiteral("Markdown: On") : QStringLiteral("Markdown: Off"));
+    compose_attachments_ = std::move(d.attachments);
+    RebuildComposeAttachmentsUi();
+    comp_body_stack_->setCurrentIndex(0);
+    right_stack_->setCurrentIndex(2);
+    te_comp_body_->setFocus();
 }
 
 void BreezeWindow::RebuildReadAttachmentsUi() {
@@ -1759,6 +1869,12 @@ void BreezeWindow::SendMailAsync(
                 status_text_ = QStringLiteral("Sent");
                 if (is_inline) OpenInlineReply(false);
                 else {
+                    if (!active_draft_id_.empty() && client_) {
+                        BurnMail::UiCommon::DeleteLocalDraft(client_, active_draft_id_);
+                        active_draft_id_.clear();
+                        RebuildNavTree();
+                        if (active_nav_.folder_id == "__LOCAL_DRAFTS__") RefreshMessageList();
+                    }
                     compose_attachments_.clear();
                     RebuildComposeAttachmentsUi();
                     OpenCompose(false);

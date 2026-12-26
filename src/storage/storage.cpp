@@ -3,6 +3,8 @@
 #include <nlohmann/json.hpp>
 #include <sqlite3.h>
 
+#include <atomic>
+#include <chrono>
 #include <utility>
 
 namespace bm
@@ -178,6 +180,33 @@ CREATE TABLE IF NOT EXISTS messages (
 
 CREATE INDEX IF NOT EXISTS idx_messages_folder_date
     ON messages(account_id, folder_id, date_ms DESC);
+
+CREATE TABLE IF NOT EXISTS local_drafts (
+    draft_id       TEXT PRIMARY KEY,
+    account_id     TEXT NOT NULL DEFAULT '',
+    to_raw         TEXT NOT NULL DEFAULT '',
+    cc_raw         TEXT NOT NULL DEFAULT '',
+    bcc_raw        TEXT NOT NULL DEFAULT '',
+    subject        TEXT NOT NULL DEFAULT '',
+    body_text      TEXT NOT NULL DEFAULT '',
+    format         TEXT NOT NULL DEFAULT 'markdown',
+    in_reply_to    TEXT NOT NULL DEFAULT '',
+    references_hdr TEXT NOT NULL DEFAULT '',
+    updated_ms     INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_local_drafts_updated
+    ON local_drafts(updated_ms DESC);
+
+CREATE TABLE IF NOT EXISTS local_draft_attachments (
+    draft_id  TEXT NOT NULL,
+    idx       INTEGER NOT NULL,
+    filename  TEXT NOT NULL,
+    mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+    data      BLOB NOT NULL,
+    PRIMARY KEY (draft_id, idx),
+    FOREIGN KEY (draft_id) REFERENCES local_drafts(draft_id) ON DELETE CASCADE
+);
 )SQL";
 	} // namespace
 
@@ -863,6 +892,282 @@ CREATE INDEX IF NOT EXISTS idx_messages_folder_date
 			{
 				return last_sqlite_error("step delete_messages");
 			}
+		}
+		return {};
+	}
+
+	Result<std::string> Storage::save_local_draft(const LocalDraftRecord &draft)
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		if (!db_) return Error::make(BM_ERR_STORAGE, "Storage is not open");
+
+		static std::atomic<uint64_t> draft_seq{0};
+		int64_t now_ms = draft.updated_ms > 0
+			? draft.updated_ms
+			: std::chrono::duration_cast<std::chrono::milliseconds>(
+				std::chrono::system_clock::now().time_since_epoch()).count();
+
+		std::string id = draft.draft_id;
+		if (id.empty())
+		{
+			id = "draft-" + std::to_string(now_ms) + "-" + std::to_string(++draft_seq);
+		}
+		std::string fmt = draft.format.empty() ? "markdown" : draft.format;
+
+		auto tx = exec_sql("BEGIN IMMEDIATE TRANSACTION;");
+		if (!tx) return tx.error();
+
+		auto rollback = [this]() { (void) exec_sql("ROLLBACK;"); };
+
+		{
+			Stmt stmt;
+			const char *sql =
+				"INSERT INTO local_drafts("
+				"draft_id, account_id, to_raw, cc_raw, bcc_raw, subject, "
+				"body_text, format, in_reply_to, references_hdr, updated_ms"
+				") VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) "
+				"ON CONFLICT(draft_id) DO UPDATE SET "
+				"account_id=excluded.account_id, "
+				"to_raw=excluded.to_raw, "
+				"cc_raw=excluded.cc_raw, "
+				"bcc_raw=excluded.bcc_raw, "
+				"subject=excluded.subject, "
+				"body_text=excluded.body_text, "
+				"format=excluded.format, "
+				"in_reply_to=excluded.in_reply_to, "
+				"references_hdr=excluded.references_hdr, "
+				"updated_ms=excluded.updated_ms;";
+			if (sqlite3_prepare_v2(db_, sql, -1, stmt.put(), nullptr) != SQLITE_OK)
+			{
+				Error e = last_sqlite_error("prepare save_local_draft");
+				rollback();
+				return e;
+			}
+			bind_text(stmt.get(), 1, id);
+			bind_text(stmt.get(), 2, draft.account_id);
+			bind_text(stmt.get(), 3, draft.to_raw);
+			bind_text(stmt.get(), 4, draft.cc_raw);
+			bind_text(stmt.get(), 5, draft.bcc_raw);
+			bind_text(stmt.get(), 6, draft.subject);
+			bind_text(stmt.get(), 7, draft.body_text);
+			bind_text(stmt.get(), 8, fmt);
+			bind_text(stmt.get(), 9, draft.in_reply_to);
+			bind_text(stmt.get(), 10, draft.references_hdr);
+			sqlite3_bind_int64(stmt.get(), 11, static_cast<sqlite3_int64>(now_ms));
+			if (sqlite3_step(stmt.get()) != SQLITE_DONE)
+			{
+				Error e = last_sqlite_error("step save_local_draft");
+				rollback();
+				return e;
+			}
+		}
+
+		{
+			Stmt del_stmt;
+			if (sqlite3_prepare_v2(db_, "DELETE FROM local_draft_attachments WHERE draft_id = ?1;", -1, del_stmt.put(), nullptr) != SQLITE_OK)
+			{
+				Error e = last_sqlite_error("prepare clear draft attachments");
+				rollback();
+				return e;
+			}
+			bind_text(del_stmt.get(), 1, id);
+			if (sqlite3_step(del_stmt.get()) != SQLITE_DONE)
+			{
+				Error e = last_sqlite_error("step clear draft attachments");
+				rollback();
+				return e;
+			}
+		}
+
+		if (!draft.attachments.empty())
+		{
+			Stmt ins_stmt;
+			const char *sql =
+				"INSERT INTO local_draft_attachments(draft_id, idx, filename, mime_type, data) "
+				"VALUES(?1,?2,?3,?4,?5);";
+			if (sqlite3_prepare_v2(db_, sql, -1, ins_stmt.put(), nullptr) != SQLITE_OK)
+			{
+				Error e = last_sqlite_error("prepare insert draft attachment");
+				rollback();
+				return e;
+			}
+			for (size_t i = 0; i < draft.attachments.size(); ++i)
+			{
+				const auto &att = draft.attachments[i];
+				sqlite3_reset(ins_stmt.get());
+				sqlite3_clear_bindings(ins_stmt.get());
+				bind_text(ins_stmt.get(), 1, id);
+				sqlite3_bind_int64(ins_stmt.get(), 2, static_cast<sqlite3_int64>(i));
+				bind_text(ins_stmt.get(), 3, att.filename);
+				bind_text(ins_stmt.get(), 4, att.mime_type.empty() ? "application/octet-stream" : att.mime_type);
+				if (att.data.empty())
+				{
+					sqlite3_bind_zeroblob(ins_stmt.get(), 5, 0);
+				}
+				else
+				{
+					sqlite3_bind_blob(ins_stmt.get(), 5, att.data.data(), static_cast<int>(att.data.size()), SQLITE_TRANSIENT);
+				}
+				if (sqlite3_step(ins_stmt.get()) != SQLITE_DONE)
+				{
+					Error e = last_sqlite_error("step insert draft attachment");
+					rollback();
+					return e;
+				}
+			}
+		}
+
+		auto cm = exec_sql("COMMIT;");
+		if (!cm)
+		{
+			rollback();
+			return cm.error();
+		}
+		return id;
+	}
+
+	Result<std::vector<LocalDraftRecord> > Storage::list_local_drafts(std::string_view account_id)
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		if (!db_) return Error::make(BM_ERR_STORAGE, "Storage is not open");
+
+		Stmt stmt;
+		const char *sql = account_id.empty()
+			? "SELECT d.draft_id, d.account_id, d.to_raw, d.cc_raw, d.bcc_raw, d.subject, "
+			  "d.body_text, d.format, d.in_reply_to, d.references_hdr, d.updated_ms, "
+			  "(SELECT COUNT(*) FROM local_draft_attachments a WHERE a.draft_id = d.draft_id) "
+			  "FROM local_drafts d ORDER BY d.updated_ms DESC;"
+			: "SELECT d.draft_id, d.account_id, d.to_raw, d.cc_raw, d.bcc_raw, d.subject, "
+			  "d.body_text, d.format, d.in_reply_to, d.references_hdr, d.updated_ms, "
+			  "(SELECT COUNT(*) FROM local_draft_attachments a WHERE a.draft_id = d.draft_id) "
+			  "FROM local_drafts d WHERE d.account_id = ?1 ORDER BY d.updated_ms DESC;";
+
+		if (sqlite3_prepare_v2(db_, sql, -1, stmt.put(), nullptr) != SQLITE_OK)
+		{
+			return last_sqlite_error("prepare list_local_drafts");
+		}
+		if (!account_id.empty())
+		{
+			bind_text(stmt.get(), 1, account_id);
+		}
+
+		std::vector<LocalDraftRecord> out;
+		int rc = SQLITE_OK;
+		while ((rc = sqlite3_step(stmt.get())) == SQLITE_ROW)
+		{
+			LocalDraftRecord rec;
+			rec.draft_id         = col_text(stmt.get(), 0);
+			rec.account_id       = col_text(stmt.get(), 1);
+			rec.to_raw           = col_text(stmt.get(), 2);
+			rec.cc_raw           = col_text(stmt.get(), 3);
+			rec.bcc_raw          = col_text(stmt.get(), 4);
+			rec.subject          = col_text(stmt.get(), 5);
+			rec.body_text        = col_text(stmt.get(), 6);
+			rec.format           = col_text(stmt.get(), 7);
+			rec.in_reply_to      = col_text(stmt.get(), 8);
+			rec.references_hdr   = col_text(stmt.get(), 9);
+			rec.updated_ms       = static_cast<int64_t>(sqlite3_column_int64(stmt.get(), 10));
+			rec.attachment_count = static_cast<size_t>(sqlite3_column_int64(stmt.get(), 11));
+			out.push_back(std::move(rec));
+		}
+		if (rc != SQLITE_DONE)
+		{
+			return last_sqlite_error("step list_local_drafts");
+		}
+		return out;
+	}
+
+	Result<std::optional<LocalDraftRecord> > Storage::get_local_draft(std::string_view draft_id)
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		if (!db_) return Error::make(BM_ERR_STORAGE, "Storage is not open");
+
+		LocalDraftRecord rec;
+		bool found = false;
+		{
+			Stmt stmt;
+			const char *sql =
+				"SELECT draft_id, account_id, to_raw, cc_raw, bcc_raw, subject, "
+				"body_text, format, in_reply_to, references_hdr, updated_ms "
+				"FROM local_drafts WHERE draft_id = ?1 LIMIT 1;";
+			if (sqlite3_prepare_v2(db_, sql, -1, stmt.put(), nullptr) != SQLITE_OK)
+			{
+				return last_sqlite_error("prepare get_local_draft");
+			}
+			bind_text(stmt.get(), 1, draft_id);
+			int rc = sqlite3_step(stmt.get());
+			if (rc == SQLITE_ROW)
+			{
+				found              = true;
+				rec.draft_id       = col_text(stmt.get(), 0);
+				rec.account_id     = col_text(stmt.get(), 1);
+				rec.to_raw         = col_text(stmt.get(), 2);
+				rec.cc_raw         = col_text(stmt.get(), 3);
+				rec.bcc_raw        = col_text(stmt.get(), 4);
+				rec.subject        = col_text(stmt.get(), 5);
+				rec.body_text      = col_text(stmt.get(), 6);
+				rec.format         = col_text(stmt.get(), 7);
+				rec.in_reply_to    = col_text(stmt.get(), 8);
+				rec.references_hdr = col_text(stmt.get(), 9);
+				rec.updated_ms     = static_cast<int64_t>(sqlite3_column_int64(stmt.get(), 10));
+			}
+			else if (rc != SQLITE_DONE)
+			{
+				return last_sqlite_error("step get_local_draft");
+			}
+		}
+
+		if (!found) return std::optional<LocalDraftRecord>{};
+
+		{
+			Stmt att_stmt;
+			const char *sql =
+				"SELECT filename, mime_type, data FROM local_draft_attachments "
+				"WHERE draft_id = ?1 ORDER BY idx ASC;";
+			if (sqlite3_prepare_v2(db_, sql, -1, att_stmt.put(), nullptr) != SQLITE_OK)
+			{
+				return last_sqlite_error("prepare get_local_draft attachments");
+			}
+			bind_text(att_stmt.get(), 1, draft_id);
+			int rc = SQLITE_OK;
+			while ((rc = sqlite3_step(att_stmt.get())) == SQLITE_ROW)
+			{
+				LocalDraftAttachmentRecord att;
+				att.filename  = col_text(att_stmt.get(), 0);
+				att.mime_type = col_text(att_stmt.get(), 1);
+				const void *blob = sqlite3_column_blob(att_stmt.get(), 2);
+				int nbytes = sqlite3_column_bytes(att_stmt.get(), 2);
+				if (blob && nbytes > 0)
+				{
+					const auto *p = static_cast<const uint8_t *>(blob);
+					att.data.assign(p, p + nbytes);
+				}
+				rec.attachments.push_back(std::move(att));
+			}
+			if (rc != SQLITE_DONE)
+			{
+				return last_sqlite_error("step get_local_draft attachments");
+			}
+			rec.attachment_count = rec.attachments.size();
+		}
+
+		return std::optional<LocalDraftRecord>{std::move(rec)};
+	}
+
+	Result<void> Storage::delete_local_draft(std::string_view draft_id)
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		if (!db_) return Error::make(BM_ERR_STORAGE, "Storage is not open");
+
+		Stmt stmt;
+		if (sqlite3_prepare_v2(db_, "DELETE FROM local_drafts WHERE draft_id = ?1;", -1, stmt.put(), nullptr) != SQLITE_OK)
+		{
+			return last_sqlite_error("prepare delete_local_draft");
+		}
+		bind_text(stmt.get(), 1, draft_id);
+		if (sqlite3_step(stmt.get()) != SQLITE_DONE)
+		{
+			return last_sqlite_error("step delete_local_draft");
 		}
 		return {};
 	}

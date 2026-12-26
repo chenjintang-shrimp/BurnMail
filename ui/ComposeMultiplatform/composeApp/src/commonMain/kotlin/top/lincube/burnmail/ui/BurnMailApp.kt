@@ -592,6 +592,43 @@ private fun FolderSidebar(
                 }
             }
 
+            item {
+                val draftsSelected = state.activeNav.isLocalDrafts
+                if (style == MaterialDesignStyle.M2Classic) {
+                    M2DrawerItem(
+                        label = "Local Drafts",
+                        icon = Icons.Default.Drafts,
+                        selected = draftsSelected,
+                        badgeCount = state.localDrafts.size,
+                        onClick = {
+                            state.selectNav(NavSelection(isUnified = false, isLocalDrafts = true, folderId = "__LOCAL_DRAFTS__", label = "Local Drafts"))
+                            onCloseDrawer?.invoke()
+                        }
+                    )
+                } else {
+                    NavigationDrawerItem(
+                        label = {
+                            Text(
+                                "Local Drafts",
+                                fontWeight = if (draftsSelected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        icon = { Icon(Icons.Default.Drafts, contentDescription = null) },
+                        badge = if (state.localDrafts.isNotEmpty()) {
+                            { Text(state.localDrafts.size.toString(), fontWeight = FontWeight.SemiBold) }
+                        } else null,
+                        selected = draftsSelected,
+                        shape = if (style == MaterialDesignStyle.M3Expressive) CircleShape else RoundedCornerShape(28.dp),
+                        onClick = {
+                            state.selectNav(NavSelection(isUnified = false, isLocalDrafts = true, folderId = "__LOCAL_DRAFTS__", label = "Local Drafts"))
+                            onCloseDrawer?.invoke()
+                        }
+                    )
+                }
+            }
+
             for (acc in state.accounts) {
                 item {
                     if (style == MaterialDesignStyle.M2Classic) {
@@ -827,6 +864,94 @@ private fun MessageListPane(
                     FilterChip(selected = state.filter == MailFilter.Flagged, onClick = { state.filter = MailFilter.Flagged }, label = { Text("Flagged") })
                 }
             }
+        }
+
+        // Offline Local Drafts List Mode
+        if (state.activeNav.isLocalDrafts) {
+            val drafts = state.localDrafts.filter { d ->
+                val q = state.searchQuery.trim().lowercase()
+                q.isEmpty() || d.subject.lowercase().contains(q) ||
+                    d.to.lowercase().contains(q) || d.body.lowercase().contains(q)
+            }
+            if (drafts.isEmpty()) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(24.dp)
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(Icons.Default.Drafts, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(44.dp))
+                        Spacer(Modifier.height(10.dp))
+                        Text("No offline drafts saved", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(12.dp))
+                        FilledTonalButton(onClick = { state.openCompose() }) { Text("New Draft") }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(drafts, key = { it.draftId }) { draft ->
+                        val cardShape = if (style == MaterialDesignStyle.M2Classic) RoundedCornerShape(4.dp) else RoundedCornerShape(16.dp)
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = cardShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(cardShape)
+                                .clickable { state.openLocalDraft(draft.draftId) }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            draft.subject.ifBlank { "(No Subject)" },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            PlatformServices.formatEpochShort(draft.updatedMs),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Text(
+                                        buildString {
+                                            append(if (draft.to.isBlank()) "No recipient" else "To: ${draft.to}")
+                                            append(" · ${draft.format.uppercase()}")
+                                            if (draft.attachmentCount > 0) append(" · ${draft.attachmentCount} att")
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (draft.body.isNotBlank()) {
+                                        Text(
+                                            draft.body.replace('\n', ' ').take(90),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                IconButton(onClick = { state.deleteLocalDraft(draft.draftId) }) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Delete Draft")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return@Column
         }
 
         // Message List Content
@@ -1676,18 +1801,31 @@ private fun ComposePane(
                         }
                         Text("Compose", style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         if (narrowCompose) {
+                            IconButton(onClick = { state.saveCurrentDraft() }, enabled = !state.savingDraft) {
+                                Icon(Icons.Default.Save, contentDescription = "Save Draft")
+                            }
                             IconButton(onClick = { state.pickComposeAttachments() }) {
                                 Icon(Icons.Default.AttachFile, contentDescription = "Attach")
                             }
-                            IconButton(onClick = { state.closeCompose() }) {
+                            IconButton(onClick = {
+                                if (state.activeDraftId.isNotEmpty()) state.deleteLocalDraft(state.activeDraftId)
+                                state.closeCompose()
+                            }) {
                                 Icon(Icons.Default.DeleteOutline, contentDescription = "Discard")
                             }
                         } else {
                             M2OutlinedButton(
+                                text = if (state.savingDraft) "Saving..." else "Save Draft",
+                                onClick = { state.saveCurrentDraft() }
+                            )
+                            M2OutlinedButton(
                                 text = if (state.composeAttachments.isEmpty()) "Attach" else "Attach (${state.composeAttachments.size})",
                                 onClick = { state.pickComposeAttachments() }
                             )
-                            M2OutlinedButton(text = "Discard", onClick = { state.closeCompose() })
+                            M2OutlinedButton(text = "Discard", onClick = {
+                                if (state.activeDraftId.isNotEmpty()) state.deleteLocalDraft(state.activeDraftId)
+                                state.closeCompose()
+                            })
                         }
                         M2ContainedButton(
                             text = if (state.sending) "Sending..." else "Send",
@@ -1718,13 +1856,24 @@ private fun ComposePane(
                     },
                     actions = {
                         if (narrowCompose) {
+                            IconButton(onClick = { state.saveCurrentDraft() }, enabled = !state.savingDraft) {
+                                Icon(Icons.Default.Save, contentDescription = "Save Draft")
+                            }
                             IconButton(onClick = { state.pickComposeAttachments() }) {
                                 Icon(Icons.Default.AttachFile, contentDescription = "Attach")
                             }
-                            IconButton(onClick = { state.closeCompose() }) {
+                            IconButton(onClick = {
+                                if (state.activeDraftId.isNotEmpty()) state.deleteLocalDraft(state.activeDraftId)
+                                state.closeCompose()
+                            }) {
                                 Icon(Icons.Default.DeleteOutline, contentDescription = "Discard")
                             }
                         } else {
+                            TextButton(onClick = { state.saveCurrentDraft() }, enabled = !state.savingDraft) {
+                                Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (state.savingDraft) "Saving..." else "Save Draft")
+                            }
                             TextButton(onClick = { state.pickComposeAttachments() }) {
                                 Icon(Icons.Default.AttachFile, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
@@ -1733,7 +1882,10 @@ private fun ComposePane(
                                     else "Attach (${state.composeAttachments.size})"
                                 )
                             }
-                            TextButton(onClick = { state.closeCompose() }) { Text("Discard") }
+                            TextButton(onClick = {
+                                if (state.activeDraftId.isNotEmpty()) state.deleteLocalDraft(state.activeDraftId)
+                                state.closeCompose()
+                            }) { Text("Discard") }
                         }
                         Spacer(Modifier.width(4.dp))
                         Button(

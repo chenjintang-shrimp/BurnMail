@@ -66,6 +66,30 @@ namespace bm
 		bool                              body_fetched = false;
 	};
 
+	struct LocalDraftAttachmentRecord
+	{
+		std::string          filename;
+		std::string          mime_type;
+		std::vector<uint8_t> data;
+	};
+
+	struct LocalDraftRecord
+	{
+		std::string                             draft_id;
+		std::string                             account_id;
+		std::string                             to_raw;
+		std::string                             cc_raw;
+		std::string                             bcc_raw;
+		std::string                             subject;
+		std::string                             body_text;
+		std::string                             format = "markdown";
+		std::string                             in_reply_to;
+		std::string                             references_hdr;
+		int64_t                                 updated_ms       = 0;
+		size_t                                  attachment_count = 0;
+		std::vector<LocalDraftAttachmentRecord> attachments;
+	};
+
 	class Storage
 	{
 	public:
@@ -147,6 +171,15 @@ namespace bm
 				std::string_view                folder_id,
 				const std::vector<std::string> &uids
 			);
+
+		/* Offline local drafts (SQLite-persisted, independent of remote sync) */
+		Result<std::string> save_local_draft(const LocalDraftRecord &draft);
+
+		Result<std::vector<LocalDraftRecord> > list_local_drafts(std::string_view account_id);
+
+		Result<std::optional<LocalDraftRecord> > get_local_draft(std::string_view draft_id);
+
+		Result<void> delete_local_draft(std::string_view draft_id);
 
 	private:
 		Result<void> exec_sql(const char *sql);

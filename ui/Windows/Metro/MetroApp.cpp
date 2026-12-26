@@ -1379,14 +1379,15 @@ void MetroApp::DrawReadingOrComposePane(const MetroPalette& pal, float rx, float
 
         // Sharp Metro Compose Action Bar (cleanly capitalized, centered text, zero overlap!)
         float bar_y = kTopChromeH + 12.0f;
-        float bx = rx + 28.0f + dx;
+        float bx = rx + 20.0f + dx;
 
-        compose_send_rect_    = D2D1::RectF(bx, bar_y, bx + 80.0f,  bar_y + 34.0f); bx += 88.0f;
-        compose_discard_rect_ = D2D1::RectF(bx, bar_y, bx + 80.0f,  bar_y + 34.0f); bx += 88.0f;
-        compose_attach_rect_  = D2D1::RectF(bx, bar_y, bx + 92.0f,  bar_y + 34.0f); bx += 100.0f;
-        compose_md_rect_      = D2D1::RectF(bx, bar_y, bx + 120.0f, bar_y + 34.0f); bx += 130.0f;
-        compose_write_rect_   = D2D1::RectF(bx, bar_y, bx + 54.0f,  bar_y + 34.0f); bx += 62.0f;
-        compose_preview_rect_ = D2D1::RectF(bx, bar_y, bx + 70.0f,  bar_y + 34.0f);
+        compose_send_rect_       = D2D1::RectF(bx, bar_y, bx + 68.0f,  bar_y + 34.0f); bx += 74.0f;
+        compose_save_draft_rect_ = D2D1::RectF(bx, bar_y, bx + 88.0f,  bar_y + 34.0f); bx += 94.0f;
+        compose_discard_rect_    = D2D1::RectF(bx, bar_y, bx + 70.0f,  bar_y + 34.0f); bx += 76.0f;
+        compose_attach_rect_     = D2D1::RectF(bx, bar_y, bx + 86.0f,  bar_y + 34.0f); bx += 92.0f;
+        compose_md_rect_         = D2D1::RectF(bx, bar_y, bx + 112.0f, bar_y + 34.0f); bx += 118.0f;
+        compose_write_rect_      = D2D1::RectF(bx, bar_y, bx + 50.0f,  bar_y + 34.0f); bx += 56.0f;
+        compose_preview_rect_    = D2D1::RectF(bx, bar_y, bx + 66.0f,  bar_y + 34.0f);
 
         auto draw_flat_btn = [&](const D2D1_RECT_F& r, const wchar_t* text, bool accent_fill, bool active) {
             bool hov = PtIn(r, mouse_x_, mouse_y_);
@@ -1410,6 +1411,7 @@ void MetroApp::DrawReadingOrComposePane(const MetroPalette& pal, float rx, float
             ? L"Attach"
             : (L"Attach (" + std::to_wstring(compose_attachments_.size()) + L")");
         draw_flat_btn(compose_send_rect_, sending_ ? L"Sending..." : L"Send", true, false);
+        draw_flat_btn(compose_save_draft_rect_, L"Save Draft", false, !active_draft_id_.empty());
         draw_flat_btn(compose_discard_rect_, L"Discard", false, false);
         draw_flat_btn(compose_attach_rect_, att_lbl.c_str(), false, !compose_attachments_.empty());
         draw_flat_btn(compose_md_rect_, compose_markdown_ ? L"Markdown: On" : L"Markdown: Off", false, compose_markdown_);
@@ -3199,6 +3201,12 @@ void MetroApp::OnLButtonUp(float x, float y) {
     // Message row click
     if (x >= nav_width_ && x <= nav_width_ + list_width_ && y >= kTopChromeH + 132.0f) {
         int idx = static_cast<int>((y - (kTopChromeH + 132.0f) + list_scroll_.pos) / kMsgRowH);
+        if (!active_nav_.is_unified && active_nav_.folder_id == "__LOCAL_DRAFTS__") {
+            if (idx >= 0 && static_cast<size_t>(idx) < local_drafts_.size()) {
+                OpenLocalDraftInCompose(local_drafts_[static_cast<size_t>(idx)].draft_id);
+            }
+            return;
+        }
         if (idx >= 0 && static_cast<size_t>(idx) < messages_.size()) {
             if (compose_open_) OpenCompose(false);
             OpenInlineReply(false);
@@ -3209,7 +3217,17 @@ void MetroApp::OnLButtonUp(float x, float y) {
 
     // Compose mode buttons
     if (compose_open_) {
-        if (PtIn(compose_discard_rect_, x, y)) { OpenCompose(false); return; }
+        if (PtIn(compose_save_draft_rect_, x, y)) { SaveCurrentDraft(); return; }
+        if (PtIn(compose_discard_rect_, x, y)) {
+            if (!active_draft_id_.empty() && client_) {
+                BurnMail::UiCommon::DeleteLocalDraft(client_, active_draft_id_);
+                active_draft_id_.clear();
+                RebuildNavItems();
+                if (!active_nav_.is_unified && active_nav_.folder_id == "__LOCAL_DRAFTS__") RefreshMessageList();
+            }
+            OpenCompose(false);
+            return;
+        }
         if (PtIn(compose_attach_rect_, x, y)) { PickComposeAttachments(); return; }
         for (size_t i = 0; i < compose_att_rects_.size() && i < compose_attachments_.size(); ++i) {
             if (PtIn(compose_att_rects_[i], x, y)) {
@@ -3565,10 +3583,19 @@ std::string MetroApp::EmailForAccountId(const std::string& id) const {
 
 void MetroApp::RebuildNavItems() {
     nav_items_.clear();
-    if (accounts_.empty()) { SyncIdleWatchers(); return; }
+    local_drafts_ = BurnMail::UiCommon::ListLocalDrafts(client_);
+    std::wstring dlbl = local_drafts_.empty()
+        ? L"Local Drafts"
+        : (L"Local Drafts (" + std::to_wstring(local_drafts_.size()) + L")");
+    if (accounts_.empty()) {
+        SyncIdleWatchers();
+        nav_items_.push_back({ false, false, "", "__LOCAL_DRAFTS__", "Local Drafts", dlbl, 0, {} });
+        return;
+    }
     SyncIdleWatchers();
 
     nav_items_.push_back({ true, false, "", "INBOX", "All Inboxes", L"All Inboxes", 0, {} });
+    nav_items_.push_back({ false, false, "", "__LOCAL_DRAFTS__", "Local Drafts", dlbl, 0, {} });
 
     for (const auto& acc : accounts_) {
         nav_items_.push_back({ false, true, acc.account_id, "", acc.email, Utf8ToW(acc.email.c_str()), 0, {} });
@@ -3613,6 +3640,23 @@ void MetroApp::RefreshAccountFoldersAsync(const std::string& account_id, bool re
 
 void MetroApp::RefreshMessageList() {
     messages_.clear();
+    if (!active_nav_.is_unified && active_nav_.folder_id == "__LOCAL_DRAFTS__") {
+        local_drafts_ = BurnMail::UiCommon::ListLocalDrafts(client_);
+        for (const auto& d : local_drafts_) {
+            MsgEntry e;
+            e.account_id = d.account_id;
+            e.folder_id  = "__LOCAL_DRAFTS__";
+            e.uid        = d.draft_id;
+            e.from_email = d.format;
+            e.from_name  = d.to.empty() ? "(No recipient)" : ("To: " + d.to);
+            e.subject    = d.subject.empty() ? "(No Subject)" : d.subject;
+            e.snippet    = d.body;
+            e.date_ms    = d.updated_ms;
+            e.flags      = BM_FLAG_SEEN | BM_FLAG_DRAFT;
+            messages_.push_back(std::move(e));
+        }
+        return;
+    }
     if (!client_ || accounts_.empty()) return;
 
     std::string q = GetEditUtf8(edit_search_);
@@ -3814,6 +3858,7 @@ void MetroApp::OpenCompose(bool open) {
     compose_open_ = open;
     compose_preview_ = false;
     if (open) {
+        active_draft_id_.clear();
         OpenInlineReply(false);
         SetEditUtf8(edit_compose_to_, "");
         SetEditUtf8(edit_compose_subj_, "");
@@ -3830,6 +3875,62 @@ void MetroApp::OpenCompose(bool open) {
     }
     LayoutNativeControls();
     if (open && edit_compose_to_) SetFocus(edit_compose_to_);
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MetroApp::SaveCurrentDraft() {
+    if (!client_) return;
+    BurnMail::UiCommon::LocalDraft d;
+    d.draft_id = active_draft_id_;
+    if (!accounts_.empty()) {
+        d.account_id = accounts_[static_cast<size_t>(compose_from_idx_ % static_cast<int>(accounts_.size()))].account_id;
+    }
+    d.to          = GetEditUtf8(edit_compose_to_);
+    d.subject     = GetEditUtf8(edit_compose_subj_);
+    d.body        = GetEditUtf8(edit_compose_body_);
+    d.format      = compose_markdown_ ? "markdown" : "plain";
+    d.attachments = compose_attachments_;
+    if (d.to.empty() && d.subject.empty() && d.body.empty() && d.attachments.empty()) {
+        ShowToast(L"Empty Draft", L"Write something before saving.");
+        return;
+    }
+    std::string err;
+    std::string id = BurnMail::UiCommon::SaveLocalDraft(client_, d, &err);
+    if (!id.empty()) {
+        active_draft_id_ = id;
+        RebuildNavItems();
+        if (!active_nav_.is_unified && active_nav_.folder_id == "__LOCAL_DRAFTS__") RefreshMessageList();
+        ShowToast(L"Draft Saved", L"Saved offline in local SQLite.");
+    } else {
+        ShowToast(L"Save Failed", Utf8ToW(err.c_str()));
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MetroApp::OpenLocalDraftInCompose(const std::string& draft_id) {
+    if (!client_) return;
+    BurnMail::UiCommon::LocalDraft d;
+    if (!BurnMail::UiCommon::LoadLocalDraft(client_, draft_id, d)) {
+        ShowToast(L"Draft Missing", L"Could not load draft.");
+        return;
+    }
+    active_draft_id_ = d.draft_id;
+    compose_open_    = true;
+    compose_preview_ = false;
+    OpenInlineReply(false);
+    SetEditUtf8(edit_compose_to_, d.to);
+    SetEditUtf8(edit_compose_subj_, d.subject);
+    SetEditUtf8(edit_compose_body_, d.body);
+    compose_markdown_ = (d.format != "plain");
+    compose_attachments_ = std::move(d.attachments);
+    if (IsPhoneMode()) {
+        SetPhoneView(PhoneView::Compose, true);
+    } else {
+        reading_enter_anim_.Restart(0.0f, 1.0f, 0.34f);
+        EnsureAnimTimer();
+    }
+    LayoutNativeControls();
+    if (edit_compose_body_) SetFocus(edit_compose_body_);
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -4115,7 +4216,16 @@ void MetroApp::SendMailAsync(
             if (st == BM_OK) {
                 status_text_ = L"Sent";
                 if (is_inline) OpenInlineReply(false);
-                else { compose_attachments_.clear(); OpenCompose(false); }
+                else {
+                    if (!active_draft_id_.empty() && client_) {
+                        BurnMail::UiCommon::DeleteLocalDraft(client_, active_draft_id_);
+                        active_draft_id_.clear();
+                        RebuildNavItems();
+                        if (!active_nav_.is_unified && active_nav_.folder_id == "__LOCAL_DRAFTS__") RefreshMessageList();
+                    }
+                    compose_attachments_.clear();
+                    OpenCompose(false);
+                }
                 ShowToast(L"Message Sent", L"Delivered via SMTP.");
             } else {
                 status_text_ = L"Send failed";

@@ -1298,4 +1298,288 @@ BURNMAIL_API void BURNMAIL_CALL bm_folder_watch_stop(bm_watch_handle_t *watch)
 		bm_cancel_token_destroy(watch->cancel);
 		delete watch;
 	}
+
+	namespace
+	{
+		void fill_c_local_draft(bm_local_draft_t &dst, const bm::LocalDraftRecord &src, bool include_attachments)
+		{
+			dst.draft_id         = bm::dup_cstr_optional(src.draft_id);
+			dst.account_id       = bm::dup_cstr_optional(src.account_id);
+			dst.to               = bm::dup_cstr_optional(src.to_raw);
+			dst.cc               = bm::dup_cstr_optional(src.cc_raw);
+			dst.bcc              = bm::dup_cstr_optional(src.bcc_raw);
+			dst.subject          = bm::dup_cstr_optional(src.subject);
+			dst.body             = bm::dup_cstr_optional(src.body_text);
+			dst.format           = bm::dup_cstr_optional(src.format.empty() ? "markdown" : src.format);
+			dst.in_reply_to      = bm::dup_cstr_optional(src.in_reply_to);
+			dst.references       = bm::dup_cstr_optional(src.references_hdr);
+			dst.updated_ms       = src.updated_ms;
+			dst.attachment_count = src.attachment_count;
+			dst.attachments      = nullptr;
+
+			if (include_attachments && !src.attachments.empty())
+			{
+				auto *arr = new(std::nothrow) bm_local_draft_attachment_t[src.attachments.size()]{};
+				if (arr)
+				{
+					for (size_t i = 0; i < src.attachments.size(); ++i)
+					{
+						const auto &a = src.attachments[i];
+						arr[i].filename  = bm::dup_cstr_optional(a.filename);
+						arr[i].mime_type = bm::dup_cstr_optional(a.mime_type);
+						arr[i].data_len  = a.data.size();
+						if (!a.data.empty())
+						{
+							arr[i].data = new(std::nothrow) uint8_t[a.data.size()];
+							if (arr[i].data)
+							{
+								std::memcpy(arr[i].data, a.data.data(), a.data.size());
+							}
+							else
+							{
+								arr[i].data_len = 0;
+							}
+						}
+					}
+					dst.attachments      = arr;
+					dst.attachment_count = src.attachments.size();
+				}
+			}
+		}
+
+		void free_c_local_draft_fields(bm_local_draft_t &d)
+		{
+			delete[] d.draft_id;
+			delete[] d.account_id;
+			delete[] d.to;
+			delete[] d.cc;
+			delete[] d.bcc;
+			delete[] d.subject;
+			delete[] d.body;
+			delete[] d.format;
+			delete[] d.in_reply_to;
+			delete[] d.references;
+			if (d.attachments)
+			{
+				for (size_t i = 0; i < d.attachment_count; ++i)
+				{
+					delete[] d.attachments[i].filename;
+					delete[] d.attachments[i].mime_type;
+					delete[] d.attachments[i].data;
+				}
+				delete[] d.attachments;
+			}
+			d = {};
+		}
+	} // namespace
+
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_local_draft_save(
+			bm_client_t *           client,
+			const bm_local_draft_t *draft,
+			char **                 out_draft_id,
+			bm_error_t **           out_error
+		)
+	{
+		if (out_draft_id) *out_draft_id = nullptr;
+		if (out_error) *out_error = nullptr;
+		if (!client || !draft)
+		{
+			bm::set_out_error(out_error, bm::Error::make(BM_ERR_INVALID_ARG, "client or draft is NULL"));
+			return BM_ERR_INVALID_ARG;
+		}
+		ClientOpGuard op(client);
+		if (!op.acquired)
+		{
+			bm::set_out_error(out_error, bm::Error::make(BM_ERR_CANCELLED, "Client is closing"));
+			return BM_ERR_CANCELLED;
+		}
+
+		bm::LocalDraftRecord rec;
+		if (draft->draft_id)    rec.draft_id       = draft->draft_id;
+		if (draft->account_id)  rec.account_id     = draft->account_id;
+		if (draft->to)          rec.to_raw         = draft->to;
+		if (draft->cc)          rec.cc_raw         = draft->cc;
+		if (draft->bcc)         rec.bcc_raw        = draft->bcc;
+		if (draft->subject)     rec.subject        = draft->subject;
+		if (draft->body)        rec.body_text      = draft->body;
+		if (draft->format)      rec.format         = draft->format;
+		if (draft->in_reply_to) rec.in_reply_to    = draft->in_reply_to;
+		if (draft->references)  rec.references_hdr = draft->references;
+		rec.updated_ms = draft->updated_ms;
+
+		if (draft->attachments && draft->attachment_count > 0)
+		{
+			rec.attachments.reserve(draft->attachment_count);
+			for (size_t i = 0; i < draft->attachment_count; ++i)
+			{
+				const auto &in = draft->attachments[i];
+				bm::LocalDraftAttachmentRecord att;
+				att.filename  = in.filename ? in.filename : "attachment.bin";
+				att.mime_type = in.mime_type ? in.mime_type : "application/octet-stream";
+				if (in.data && in.data_len > 0)
+				{
+					att.data.assign(in.data, in.data + in.data_len);
+				}
+				rec.attachments.push_back(std::move(att));
+			}
+		}
+
+		auto res = client->storage.save_local_draft(rec);
+		if (!res)
+		{
+			bm::set_out_error(out_error, res.error());
+			return res.error().code;
+		}
+		if (out_draft_id)
+		{
+			*out_draft_id = bm::dup_cstr(res.value());
+		}
+		return BM_OK;
+	}
+
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_local_draft_list(
+			bm_client_t *            client,
+			const char *             account_id_or_null,
+			bm_local_draft_list_t ** out_list,
+			bm_error_t **            out_error
+		)
+	{
+		if (out_list) *out_list = nullptr;
+		if (out_error) *out_error = nullptr;
+		if (!client || !out_list)
+		{
+			bm::set_out_error(out_error, bm::Error::make(BM_ERR_INVALID_ARG, "client or out_list is NULL"));
+			return BM_ERR_INVALID_ARG;
+		}
+		ClientOpGuard op(client);
+		if (!op.acquired)
+		{
+			bm::set_out_error(out_error, bm::Error::make(BM_ERR_CANCELLED, "Client is closing"));
+			return BM_ERR_CANCELLED;
+		}
+
+		auto res = client->storage.list_local_drafts(account_id_or_null ? account_id_or_null : "");
+		if (!res)
+		{
+			bm::set_out_error(out_error, res.error());
+			return res.error().code;
+		}
+
+		auto *list = new(std::nothrow) bm_local_draft_list_t{};
+		if (!list)
+		{
+			bm::set_out_error(out_error, bm::Error::make(BM_ERR_INTERNAL, "Out of memory"));
+			return BM_ERR_INTERNAL;
+		}
+		if (!res.value().empty())
+		{
+			list->items = new(std::nothrow) bm_local_draft_t[res.value().size()]{};
+			if (!list->items)
+			{
+				delete list;
+				bm::set_out_error(out_error, bm::Error::make(BM_ERR_INTERNAL, "Out of memory"));
+				return BM_ERR_INTERNAL;
+			}
+			list->count = res.value().size();
+			for (size_t i = 0; i < res.value().size(); ++i)
+			{
+				fill_c_local_draft(list->items[i], res.value()[i], false);
+			}
+		}
+		*out_list = list;
+		return BM_OK;
+	}
+
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_local_draft_get(
+			bm_client_t *       client,
+			const char *        draft_id,
+			bm_local_draft_t ** out_draft,
+			bm_error_t **       out_error
+		)
+	{
+		if (out_draft) *out_draft = nullptr;
+		if (out_error) *out_error = nullptr;
+		if (!client || !draft_id || !draft_id[0] || !out_draft)
+		{
+			bm::set_out_error(out_error, bm::Error::make(BM_ERR_INVALID_ARG, "Invalid arguments"));
+			return BM_ERR_INVALID_ARG;
+		}
+		ClientOpGuard op(client);
+		if (!op.acquired)
+		{
+			bm::set_out_error(out_error, bm::Error::make(BM_ERR_CANCELLED, "Client is closing"));
+			return BM_ERR_CANCELLED;
+		}
+
+		auto res = client->storage.get_local_draft(draft_id);
+		if (!res)
+		{
+			bm::set_out_error(out_error, res.error());
+			return res.error().code;
+		}
+		if (!res.value().has_value())
+		{
+			bm::set_out_error(out_error, bm::Error::make(BM_ERR_NOT_FOUND, "Draft not found"));
+			return BM_ERR_NOT_FOUND;
+		}
+
+		auto *d = new(std::nothrow) bm_local_draft_t{};
+		if (!d)
+		{
+			bm::set_out_error(out_error, bm::Error::make(BM_ERR_INTERNAL, "Out of memory"));
+			return BM_ERR_INTERNAL;
+		}
+		fill_c_local_draft(*d, *res.value(), true);
+		*out_draft = d;
+		return BM_OK;
+	}
+
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_local_draft_delete(
+			bm_client_t *client,
+			const char * draft_id,
+			bm_error_t **out_error
+		)
+	{
+		if (out_error) *out_error = nullptr;
+		if (!client || !draft_id || !draft_id[0])
+		{
+			bm::set_out_error(out_error, bm::Error::make(BM_ERR_INVALID_ARG, "Invalid arguments"));
+			return BM_ERR_INVALID_ARG;
+		}
+		ClientOpGuard op(client);
+		if (!op.acquired)
+		{
+			bm::set_out_error(out_error, bm::Error::make(BM_ERR_CANCELLED, "Client is closing"));
+			return BM_ERR_CANCELLED;
+		}
+
+		auto res = client->storage.delete_local_draft(draft_id);
+		if (!res)
+		{
+			bm::set_out_error(out_error, res.error());
+			return res.error().code;
+		}
+		return BM_OK;
+	}
+
+BURNMAIL_API void BURNMAIL_CALL bm_local_draft_free(bm_local_draft_t *draft)
+	{
+		if (!draft) return;
+		free_c_local_draft_fields(*draft);
+		delete draft;
+	}
+
+BURNMAIL_API void BURNMAIL_CALL bm_local_draft_list_free(bm_local_draft_list_t *list)
+	{
+		if (!list) return;
+		if (list->items)
+		{
+			for (size_t i = 0; i < list->count; ++i)
+			{
+				free_c_local_draft_fields(list->items[i]);
+			}
+			delete[] list->items;
+		}
+		delete list;
+	}
 } // extern "C"

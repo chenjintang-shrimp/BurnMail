@@ -129,4 +129,22 @@ object BurnMailJni {
 
     @JvmStatic external fun nativePickFiles(title: String): Array<String>
     @JvmStatic external fun nativeSaveFile(title: String, suggestedName: String): String?
+
+    @JvmStatic external fun nativeLocalDraftSave(
+        handle: Long,
+        draftId: String,
+        accountId: String,
+        to: String,
+        subject: String,
+        body: String,
+        format: String,
+        inReplyTo: String,
+        attNames: Array<String>,
+        attMimes: Array<String>,
+        attBytes: Array<ByteArray>
+    ): String
+
+    @JvmStatic external fun nativeLocalDraftList(handle: Long, accountId: String): String
+    @JvmStatic external fun nativeLocalDraftGet(handle: Long, draftId: String): String
+    @JvmStatic external fun nativeLocalDraftDelete(handle: Long, draftId: String): String
 }

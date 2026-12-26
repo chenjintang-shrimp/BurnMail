@@ -1246,14 +1246,15 @@ void AeroApp::DrawReadingOrCompose(const AeroGlassPreset& p, float rx, float rw,
         brush_->SetColor(Hex(0xC9D9EB));
         rt_->FillRectangle(D2D1::RectF(rx, top_h + 43.0f, rx + rw, top_h + 44.0f), brush_);
 
-        float bx = rx + 24.0f;
+        float bx = rx + 20.0f;
         float by = top_h + 7.0f;
-        compose_send_rect_    = D2D1::RectF(bx, by, bx + 80.0f,  by + 30.0f); bx += 86.0f;
-        compose_discard_rect_ = D2D1::RectF(bx, by, bx + 74.0f,  by + 30.0f); bx += 80.0f;
-        compose_attach_rect_  = D2D1::RectF(bx, by, bx + 86.0f,  by + 30.0f); bx += 92.0f;
-        compose_md_rect_      = D2D1::RectF(bx, by, bx + 114.0f, by + 30.0f); bx += 122.0f;
-        compose_write_rect_   = D2D1::RectF(bx, by, bx + 58.0f,  by + 30.0f); bx += 64.0f;
-        compose_preview_rect_ = D2D1::RectF(bx, by, bx + 70.0f,  by + 30.0f);
+        compose_send_rect_       = D2D1::RectF(bx, by, bx + 68.0f,  by + 30.0f); bx += 73.0f;
+        compose_save_draft_rect_ = D2D1::RectF(bx, by, bx + 84.0f,  by + 30.0f); bx += 89.0f;
+        compose_discard_rect_    = D2D1::RectF(bx, by, bx + 68.0f,  by + 30.0f); bx += 73.0f;
+        compose_attach_rect_     = D2D1::RectF(bx, by, bx + 82.0f,  by + 30.0f); bx += 87.0f;
+        compose_md_rect_         = D2D1::RectF(bx, by, bx + 106.0f, by + 30.0f); bx += 112.0f;
+        compose_write_rect_      = D2D1::RectF(bx, by, bx + 54.0f,  by + 30.0f); bx += 59.0f;
+        compose_preview_rect_    = D2D1::RectF(bx, by, bx + 66.0f,  by + 30.0f);
 
         auto draw_aero_btn = [&](const D2D1_RECT_F& r, const wchar_t* text, bool primary, bool active) {
             bool hov = PtIn(r, mouse_x_, mouse_y_);
@@ -1284,6 +1285,7 @@ void AeroApp::DrawReadingOrCompose(const AeroGlassPreset& p, float rx, float rw,
             ? L"Attach"
             : (L"Attach (" + std::to_wstring(compose_attachments_.size()) + L")");
         draw_aero_btn(compose_send_rect_, sending_ ? L"Sending..." : L"Send", true, false);
+        draw_aero_btn(compose_save_draft_rect_, L"Save Draft", false, !active_draft_id_.empty());
         draw_aero_btn(compose_discard_rect_, L"Discard", false, false);
         draw_aero_btn(compose_attach_rect_, att_btn_lbl.c_str(), false, !compose_attachments_.empty());
         draw_aero_btn(compose_md_rect_, compose_markdown_ ? L"Markdown: On" : L"Markdown: Off", false, compose_markdown_);
@@ -2039,6 +2041,12 @@ void AeroApp::OnLButtonUp(float x, float y) {
     float items_top = top_h + kListHdrH + (syncing_ ? 29.0f : 0.0f);
     if (x > fx + nav_width_ && x <= fx + nav_width_ + list_width_ && y >= items_top && y < bot) {
         int idx = static_cast<int>((y - items_top + list_scroll_.pos) / kMsgRowH);
+        if (!active_nav_.is_unified && active_nav_.folder_id == "__LOCAL_DRAFTS__") {
+            if (idx >= 0 && static_cast<size_t>(idx) < local_drafts_.size()) {
+                OpenLocalDraftInCompose(local_drafts_[static_cast<size_t>(idx)].draft_id);
+            }
+            return;
+        }
         if (idx >= 0 && static_cast<size_t>(idx) < messages_.size()) {
             if (compose_open_) OpenCompose(false);
             OpenInlineReply(false);
@@ -2049,7 +2057,17 @@ void AeroApp::OnLButtonUp(float x, float y) {
 
     // Compose mode buttons
     if (compose_open_) {
-        if (PtIn(compose_discard_rect_, x, y)) { OpenCompose(false); return; }
+        if (PtIn(compose_save_draft_rect_, x, y)) { SaveCurrentDraft(); return; }
+        if (PtIn(compose_discard_rect_, x, y)) {
+            if (!active_draft_id_.empty() && client_) {
+                BurnMail::UiCommon::DeleteLocalDraft(client_, active_draft_id_);
+                active_draft_id_.clear();
+                RebuildNavItems();
+                if (active_nav_.folder_id == "__LOCAL_DRAFTS__") RefreshMessageList();
+            }
+            OpenCompose(false);
+            return;
+        }
         if (PtIn(compose_attach_rect_, x, y)) { PickComposeAttachments(); return; }
         for (size_t i = 0; i < compose_att_rects_.size() && i < compose_attachments_.size(); ++i) {
             if (PtIn(compose_att_rects_[i], x, y)) {
@@ -2322,9 +2340,18 @@ std::string AeroApp::EmailForAccountId(const std::string& id) const {
 
 void AeroApp::RebuildNavItems() {
     nav_items_.clear();
-    if (accounts_.empty()) { SyncIdleWatchers(); return; }
+    local_drafts_ = BurnMail::UiCommon::ListLocalDrafts(client_);
+    std::wstring dlbl = local_drafts_.empty()
+        ? L"Local Drafts"
+        : (L"Local Drafts (" + std::to_wstring(local_drafts_.size()) + L")");
+    if (accounts_.empty()) {
+        SyncIdleWatchers();
+        nav_items_.push_back({ false, false, "", "__LOCAL_DRAFTS__", "Local Drafts", dlbl, BM_FOLDER_DRAFTS, 0, {} });
+        return;
+    }
     SyncIdleWatchers();
     nav_items_.push_back({ true, false, "", "INBOX", "All Inboxes", L"All Inboxes", BM_FOLDER_ALL, 0, {} });
+    nav_items_.push_back({ false, false, "", "__LOCAL_DRAFTS__", "Local Drafts", dlbl, BM_FOLDER_DRAFTS, 0, {} });
     for (const auto& acc : accounts_) {
         nav_items_.push_back({ false, true, acc.account_id, "", acc.email, Utf8ToW(acc.email.c_str()), BM_FOLDER_CUSTOM, 0, {} });
         auto it = folders_by_account_.find(acc.account_id);
@@ -2367,6 +2394,23 @@ void AeroApp::RefreshAccountFoldersAsync(const std::string& account_id, bool ref
 
 void AeroApp::RefreshMessageList() {
     messages_.clear();
+    if (!active_nav_.is_unified && active_nav_.folder_id == "__LOCAL_DRAFTS__") {
+        local_drafts_ = BurnMail::UiCommon::ListLocalDrafts(client_);
+        for (const auto& d : local_drafts_) {
+            MsgEntry e;
+            e.account_id = d.account_id;
+            e.folder_id  = "__LOCAL_DRAFTS__";
+            e.uid        = d.draft_id;
+            e.from_email = d.format;
+            e.from_name  = d.to.empty() ? "(No recipient)" : ("To: " + d.to);
+            e.subject    = d.subject.empty() ? "(No Subject)" : d.subject;
+            e.snippet    = d.body;
+            e.date_ms    = d.updated_ms;
+            e.flags      = BM_FLAG_SEEN | BM_FLAG_DRAFT;
+            messages_.push_back(std::move(e));
+        }
+        return;
+    }
     if (!client_ || accounts_.empty()) return;
     std::string q = GetEditUtf8(edit_search_);
     bm_message_summary_list_t* list = nullptr;
@@ -2563,6 +2607,7 @@ void AeroApp::OpenCompose(bool open) {
     compose_open_ = open;
     compose_preview_ = false;
     if (open) {
+        active_draft_id_.clear();
         OpenInlineReply(false);
         SetEditUtf8(edit_compose_to_, "");
         SetEditUtf8(edit_compose_subj_, "");
@@ -2571,6 +2616,56 @@ void AeroApp::OpenCompose(bool open) {
     }
     LayoutNativeControls();
     if (open && edit_compose_to_) SetFocus(edit_compose_to_);
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void AeroApp::SaveCurrentDraft() {
+    if (!client_) return;
+    BurnMail::UiCommon::LocalDraft d;
+    d.draft_id = active_draft_id_;
+    if (!accounts_.empty()) {
+        d.account_id = accounts_[static_cast<size_t>(compose_from_idx_ % static_cast<int>(accounts_.size()))].account_id;
+    }
+    d.to          = GetEditUtf8(edit_compose_to_);
+    d.subject     = GetEditUtf8(edit_compose_subj_);
+    d.body        = GetEditUtf8(edit_compose_body_);
+    d.format      = compose_markdown_ ? "markdown" : "plain";
+    d.attachments = compose_attachments_;
+    if (d.to.empty() && d.subject.empty() && d.body.empty() && d.attachments.empty()) {
+        ShowToast(L"Empty Draft", L"Write something before saving.");
+        return;
+    }
+    std::string err;
+    std::string id = BurnMail::UiCommon::SaveLocalDraft(client_, d, &err);
+    if (!id.empty()) {
+        active_draft_id_ = id;
+        RebuildNavItems();
+        if (!active_nav_.is_unified && active_nav_.folder_id == "__LOCAL_DRAFTS__") RefreshMessageList();
+        ShowToast(L"Draft Saved", L"Saved offline in local SQLite.");
+    } else {
+        ShowToast(L"Save Failed", Utf8ToW(err.c_str()));
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void AeroApp::OpenLocalDraftInCompose(const std::string& draft_id) {
+    if (!client_) return;
+    BurnMail::UiCommon::LocalDraft d;
+    if (!BurnMail::UiCommon::LoadLocalDraft(client_, draft_id, d)) {
+        ShowToast(L"Draft Missing", L"Could not load draft.");
+        return;
+    }
+    active_draft_id_ = d.draft_id;
+    compose_open_    = true;
+    compose_preview_ = false;
+    OpenInlineReply(false);
+    SetEditUtf8(edit_compose_to_, d.to);
+    SetEditUtf8(edit_compose_subj_, d.subject);
+    SetEditUtf8(edit_compose_body_, d.body);
+    compose_markdown_ = (d.format != "plain");
+    compose_attachments_ = std::move(d.attachments);
+    LayoutNativeControls();
+    if (edit_compose_body_) SetFocus(edit_compose_body_);
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -2832,7 +2927,16 @@ void AeroApp::SendMailAsync(
             if (st == BM_OK) {
                 status_text_ = L"Sent";
                 if (is_inline) OpenInlineReply(false);
-                else { compose_attachments_.clear(); OpenCompose(false); }
+                else {
+                    if (!active_draft_id_.empty() && client_) {
+                        BurnMail::UiCommon::DeleteLocalDraft(client_, active_draft_id_);
+                        active_draft_id_.clear();
+                        RebuildNavItems();
+                        if (!active_nav_.is_unified && active_nav_.folder_id == "__LOCAL_DRAFTS__") RefreshMessageList();
+                    }
+                    compose_attachments_.clear();
+                    OpenCompose(false);
+                }
                 ShowToast(L"Message Sent", L"Delivered via SMTP.");
             } else {
                 status_text_ = L"Send failed";

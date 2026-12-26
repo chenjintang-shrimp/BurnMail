@@ -278,6 +278,68 @@ BURNMAIL_API bm_status_t BURNMAIL_CALL bm_folder_watch_start(
 
 BURNMAIL_API void BURNMAIL_CALL bm_folder_watch_stop(bm_watch_handle_t * watch);
 
+	/* Offline local drafts (stored in local SQLite, works completely offline) */
+	typedef struct bm_local_draft_attachment
+	{
+		char *   filename;
+		char *   mime_type;
+		uint8_t *data;
+		size_t   data_len;
+	} bm_local_draft_attachment_t;
+
+	typedef struct bm_local_draft
+	{
+		char *                       draft_id;    /* NULL/empty creates new draft; non-empty updates existing */
+		char *                       account_id;
+		char *                       to;
+		char *                       cc;
+		char *                       bcc;
+		char *                       subject;
+		char *                       body;        /* Raw Markdown / Typst / Plain source */
+		char *                       format;      /* "markdown" | "typst" | "plain" */
+		char *                       in_reply_to;
+		char *                       references;
+		int64_t                      updated_ms;  /* UTC epoch ms (auto-set on save if 0) */
+		bm_local_draft_attachment_t *attachments; /* NULL on list(); populated on get() */
+		size_t                       attachment_count;
+	} bm_local_draft_t;
+
+	typedef struct bm_local_draft_list
+	{
+		bm_local_draft_t *items;
+		size_t            count;
+	} bm_local_draft_list_t;
+
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_local_draft_save(
+			bm_client_t *           client,
+			const bm_local_draft_t *draft,
+			char **                 out_draft_id,
+			bm_error_t **           out_error
+		);
+
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_local_draft_list(
+			bm_client_t *            client,
+			const char *             account_id_or_null,
+			bm_local_draft_list_t ** out_list,
+			bm_error_t **            out_error
+		);
+
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_local_draft_get(
+			bm_client_t *       client,
+			const char *        draft_id,
+			bm_local_draft_t ** out_draft,
+			bm_error_t **       out_error
+		);
+
+BURNMAIL_API bm_status_t BURNMAIL_CALL bm_local_draft_delete(
+			bm_client_t *client,
+			const char * draft_id,
+			bm_error_t **out_error
+		);
+
+BURNMAIL_API void BURNMAIL_CALL bm_local_draft_free(bm_local_draft_t *draft);
+BURNMAIL_API void BURNMAIL_CALL bm_local_draft_list_free(bm_local_draft_list_t *list);
+
 	#ifdef __cplusplus
 }
 #endif

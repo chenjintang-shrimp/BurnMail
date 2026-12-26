@@ -7,6 +7,7 @@
 #include "../../Common/IdleWatchManager.h"
 #include "../../Common/OAuthVaultHelper.h"
 #include "../../Common/AttachmentHelper.h"
+#include "../../Common/LocalDraftHelper.h"
 #include "../Common/WindowsTrayNotifier.h"
 
 #include <string>
@@ -118,6 +119,8 @@ namespace winrt::BurnMailFluent2::implementation
         void UpdateTitleBarPassthroughRegions();
         void ToggleFlagForMsg(const std::string& account_id, const std::string& folder_id, const std::string& uid, uint32_t current_flags, uint32_t flag);
         void ShowFullCompose(const std::wstring& to, const std::wstring& subject);
+        void SaveCurrentDraft();
+        void OpenLocalDraftInCompose(const std::string& draft_id);
         void HideFullCompose();
         void RenderComposePreview();
         void ScheduleComposeLspSync();
@@ -173,6 +176,8 @@ namespace winrt::BurnMailFluent2::implementation
         std::string current_plain_text_;
         std::vector<BurnMail::UiCommon::AttachmentItem>  active_attachments_;
         std::vector<BurnMail::UiCommon::DraftAttachment> compose_attachments_;
+        std::vector<BurnMail::UiCommon::LocalDraft>      local_drafts_;
+        std::string                                      active_draft_id_;
         BurnMail::Fluent2::HtmlRendererD2D html_renderer_;
         BurnMail::Fluent2::HtmlRendererD2D compose_preview_renderer_;
         BurnMail::UiCommon::EditorLspController lsp_;

@@ -171,6 +171,7 @@ MainWindow::MainWindow()
     LoadPaneWidths();
 
     ComposeBodyBox().TextChanged([this](auto const&, auto const&) { ScheduleComposeLspSync(); });
+    ComposeSaveDraftBtn().Click([this](auto const&, auto const&) { SaveCurrentDraft(); });
     ComposeAttachBtn().Click([this](auto const&, auto const&) { PickComposeAttachments(); });
     ComposeBodyBox().KeyDown([this](auto const&, Input::KeyRoutedEventArgs const& e) {
         auto ctrl_state = Microsoft::UI::Input::InputKeyboardSource::GetKeyStateForCurrentThread(Windows::System::VirtualKey::Control);
@@ -574,6 +575,28 @@ void MainWindow::RebuildNavigationTree()
 
         if (active_nav_.is_unified_inbox) {
             selected_item = allInboxItem;
+        }
+    }
+
+    // 1b. Local Offline Drafts (SQLite-persisted, independent of remote IMAP)
+    {
+        local_drafts_ = BurnMail::UiCommon::ListLocalDrafts(client_);
+        int32_t d_tag = static_cast<int32_t>(nav_targets_.size());
+        nav_targets_.push_back({false, "", "__LOCAL_DRAFTS__", "Local Drafts"});
+
+        NavigationViewItem draftItem;
+        std::wstring dlbl = local_drafts_.empty()
+            ? L"Local Drafts"
+            : (L"Local Drafts (" + std::to_wstring(local_drafts_.size()) + L")");
+        draftItem.Content(box_value(dlbl));
+        draftItem.Tag(box_value(d_tag));
+        FontIcon dIcon;
+        dIcon.Glyph(L"\uE70F");
+        draftItem.Icon(dIcon);
+        NavView().MenuItems().Append(draftItem);
+
+        if (!active_nav_.is_unified_inbox && active_nav_.folder_id == "__LOCAL_DRAFTS__") {
+            selected_item = draftItem;
         }
     }
 
@@ -1118,6 +1141,48 @@ void MainWindow::OnSyncClick(IInspectable const&, RoutedEventArgs const&)
 
 void MainWindow::RefreshMessageListUi()
 {
+    if (!active_nav_.is_unified_inbox && active_nav_.folder_id == "__LOCAL_DRAFTS__") {
+        suppress_msg_selection_ = true;
+        messages_.clear();
+        MessageListView().Items().Clear();
+        local_drafts_ = BurnMail::UiCommon::ListLocalDrafts(client_);
+        for (const auto& d : local_drafts_) {
+            StackPanel stack;
+            stack.Spacing(2);
+            stack.Padding(ThicknessHelper::FromLengths(4, 6, 4, 6));
+
+            TextBlock titleTb;
+            titleTb.Text(Utf8ToW(d.subject.empty() ? "(No Subject)" : d.subject.c_str()));
+            titleTb.FontWeight(Microsoft::UI::Text::FontWeights::SemiBold());
+            titleTb.TextTrimming(TextTrimming::CharacterEllipsis);
+
+            std::string meta = (d.to.empty() ? "(No recipient)" : ("To: " + d.to)) + "  ·  " + d.format;
+            if (d.attachment_count > 0) meta += "  ·  " + std::to_string(d.attachment_count) + " att";
+            TextBlock metaTb;
+            metaTb.Text(Utf8ToW(meta.c_str()));
+            metaTb.FontSize(11);
+            metaTb.Opacity(0.75);
+            metaTb.TextTrimming(TextTrimming::CharacterEllipsis);
+
+            TextBlock snipTb;
+            snipTb.Text(Utf8ToW(d.body.c_str()));
+            snipTb.FontSize(12);
+            snipTb.Opacity(0.6);
+            snipTb.MaxLines(2);
+            snipTb.TextWrapping(TextWrapping::Wrap);
+            snipTb.TextTrimming(TextTrimming::CharacterEllipsis);
+
+            stack.Children().Append(titleTb);
+            stack.Children().Append(metaTb);
+            stack.Children().Append(snipTb);
+            MessageListView().Items().Append(stack);
+        }
+        FolderCountText().Text(std::to_wstring(local_drafts_.size()) + (local_drafts_.size() == 1 ? L" draft" : L" drafts"));
+        suppress_msg_selection_ = false;
+        UpdateActionToolbarState();
+        return;
+    }
+
     if (!client_ || accounts_.empty()) {
         messages_.clear();
         MessageListView().Items().Clear();
@@ -1328,6 +1393,12 @@ void MainWindow::OnMessageSelectionChanged(IInspectable const&, SelectionChanged
 {
     if (suppress_msg_selection_) return;
     int idx = MessageListView().SelectedIndex();
+    if (!active_nav_.is_unified_inbox && active_nav_.folder_id == "__LOCAL_DRAFTS__") {
+        if (idx >= 0 && static_cast<size_t>(idx) < local_drafts_.size()) {
+            OpenLocalDraftInCompose(local_drafts_[static_cast<size_t>(idx)].draft_id);
+        }
+        return;
+    }
     if (idx >= 0 && static_cast<size_t>(idx) < messages_.size()) {
         if (compose_mode_) HideFullCompose();
         HideInlineReply();
@@ -1848,6 +1919,7 @@ void MainWindow::ShowFullCompose(const std::wstring& to, const std::wstring& sub
         return;
     }
     HideInlineReply();
+    active_draft_id_.clear();
     compose_mode_ = true;
 
     // Default From ComboBox to the currently active account if viewing one
@@ -2175,6 +2247,12 @@ void MainWindow::SendMailAsync(
                 SetStatus(L"Sent");
                 if (is_inline_reply) HideInlineReply();
                 else {
+                    if (!active_draft_id_.empty() && client_) {
+                        BurnMail::UiCommon::DeleteLocalDraft(client_, active_draft_id_);
+                        active_draft_id_.clear();
+                        RebuildNavigationTree();
+                        if (!active_nav_.is_unified_inbox && active_nav_.folder_id == "__LOCAL_DRAFTS__") RefreshMessageListUi();
+                    }
                     compose_attachments_.clear();
                     RebuildComposeAttachmentsUi();
                     HideFullCompose();
@@ -2218,8 +2296,72 @@ void MainWindow::OnFullComposeSendClick(IInspectable const&, RoutedEventArgs con
     );
 }
 
+void MainWindow::SaveCurrentDraft()
+{
+    if (!client_) return;
+    BurnMail::UiCommon::LocalDraft d;
+    d.draft_id = active_draft_id_;
+    if (!accounts_.empty()) {
+        int fi = std::max(0, ComposeFromCombo().SelectedIndex());
+        d.account_id = accounts_[static_cast<size_t>(fi % static_cast<int>(accounts_.size()))].account_id;
+    }
+    d.to          = WToUtf8(ComposeToBox().Text());
+    d.cc          = WToUtf8(ComposeCcBox().Text());
+    d.subject     = WToUtf8(ComposeSubjectBox().Text());
+    d.body        = WToUtf8(ComposeBodyBox().Text());
+    d.format      = ComposeMarkdownToggle().IsChecked().GetBoolean() ? "markdown" : "plain";
+    d.attachments = compose_attachments_;
+    if (d.to.empty() && d.subject.empty() && d.body.empty() && d.attachments.empty()) {
+        ShowToast(L"Empty Draft", L"Write something before saving.", InfoBarSeverity::Informational);
+        return;
+    }
+    std::string err;
+    std::string id = BurnMail::UiCommon::SaveLocalDraft(client_, d, &err);
+    if (!id.empty()) {
+        active_draft_id_ = id;
+        RebuildNavigationTree();
+        if (!active_nav_.is_unified_inbox && active_nav_.folder_id == "__LOCAL_DRAFTS__") RefreshMessageListUi();
+        ShowToast(L"Draft Saved", L"Saved offline in local SQLite.", InfoBarSeverity::Success);
+    } else {
+        ShowToast(L"Save Failed", Utf8ToW(err.c_str()), InfoBarSeverity::Error);
+    }
+}
+
+void MainWindow::OpenLocalDraftInCompose(const std::string& draft_id)
+{
+    if (!client_) return;
+    BurnMail::UiCommon::LocalDraft d;
+    if (!BurnMail::UiCommon::LoadLocalDraft(client_, draft_id, d)) {
+        ShowToast(L"Draft Missing", L"Could not load draft.", InfoBarSeverity::Warning);
+        return;
+    }
+    HideInlineReply();
+    active_draft_id_ = d.draft_id;
+    compose_mode_    = true;
+    ComposeToBox().Text(Utf8ToW(d.to.c_str()));
+    ComposeCcBox().Text(Utf8ToW(d.cc.c_str()));
+    ComposeSubjectBox().Text(Utf8ToW(d.subject.c_str()));
+    ComposeBodyBox().Text(Utf8ToW(d.body.c_str()));
+    ComposeMarkdownToggle().IsChecked(d.format != "plain");
+    compose_attachments_ = std::move(d.attachments);
+    RebuildComposeAttachmentsUi();
+    ComposeModeSelector().SelectedItem(ComposeWriteTab());
+    ComposeBodyBox().Visibility(Visibility::Visible);
+    ComposePreviewScrollViewer().Visibility(Visibility::Collapsed);
+    ReadingModePane().Visibility(Visibility::Collapsed);
+    ComposeModePane().Visibility(Visibility::Visible);
+    PlayEntranceAnimation(ComposeModePane(), ComposeTransform());
+    ComposeBodyBox().Focus(FocusState::Programmatic);
+}
+
 void MainWindow::OnFullComposeDiscardClick(IInspectable const&, RoutedEventArgs const&)
 {
+    if (!active_draft_id_.empty() && client_) {
+        BurnMail::UiCommon::DeleteLocalDraft(client_, active_draft_id_);
+        active_draft_id_.clear();
+        RebuildNavigationTree();
+        if (!active_nav_.is_unified_inbox && active_nav_.folder_id == "__LOCAL_DRAFTS__") RefreshMessageListUi();
+    }
     HideFullCompose();
 }
 

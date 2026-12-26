@@ -505,6 +505,14 @@
                                         <TextBlock Text="Send" FontWeight="SemiBold" />
                                     </StackPanel>
                                 </Button>
+                                <Button x:Name="ComposeSaveDraftBtn"
+                                        CornerRadius="6" Padding="12,6"
+                                        ToolTipService.ToolTip="Save draft offline (local SQLite)">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <FontIcon Glyph="&#xE74E;" FontSize="13" />
+                                        <TextBlock Text="Save Draft" />
+                                    </StackPanel>
+                                </Button>
                                 <Button CornerRadius="6" Padding="12,6"
                                         ToolTipService.ToolTip="Discard draft (Esc)"
                                         Click="OnFullComposeDiscardClick">

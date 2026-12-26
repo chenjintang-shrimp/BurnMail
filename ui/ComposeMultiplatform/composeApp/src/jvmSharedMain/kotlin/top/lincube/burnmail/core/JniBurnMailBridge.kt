@@ -60,6 +60,22 @@ class JniBurnMailBridge(private val nativeReady: Boolean) : BurnMailBridge {
         val displayName: String = "",
         val expiresAtMs: Long = 0L
     )
+    @Serializable private data class DraftSaveResp(val ok: Boolean = false, val error: String = "", val draftId: String = "")
+    @Serializable private data class DraftListResp(val ok: Boolean = false, val error: String = "", val drafts: List<LocalDraftSummary> = emptyList())
+    @Serializable private data class DraftAttDto(val filename: String = "attachment.bin", val mimeType: String = "application/octet-stream", val base64: String = "")
+    @Serializable private data class DraftGetResp(
+        val ok: Boolean = false,
+        val error: String = "",
+        val draftId: String = "",
+        val accountId: String = "",
+        val to: String = "",
+        val subject: String = "",
+        val body: String = "",
+        val format: String = "markdown",
+        val inReplyTo: String = "",
+        val updatedMs: Long = 0L,
+        val attachments: List<DraftAttDto> = emptyList()
+    )
 
     override fun isNativeAvailable(): Boolean = nativeReady
 
@@ -243,5 +259,53 @@ class JniBurnMailBridge(private val nativeReady: Boolean) : BurnMailBridge {
 
     override fun watchFolderStop(watchHandle: Long) {
         if (nativeReady && watchHandle != 0L) BurnMailJni.nativeWatchStop(watchHandle)
+    }
+
+    override fun localDraftSave(draft: LocalDraftDetail): Result<String> {
+        if (!nativeReady || clientHandle == 0L) return Result.failure(IllegalStateException("Native core not ready"))
+        val names = Array(draft.attachments.size) { draft.attachments[it].filename }
+        val mimes = Array(draft.attachments.size) { draft.attachments[it].mimeType }
+        val bytes = Array(draft.attachments.size) { draft.attachments[it].bytes }
+        val raw = BurnMailJni.nativeLocalDraftSave(
+            clientHandle, draft.draftId, draft.accountId, draft.to, draft.subject,
+            draft.body, draft.format, draft.inReplyTo, names, mimes, bytes
+        )
+        val resp = json.decodeFromString<DraftSaveResp>(raw)
+        return if (resp.ok) Result.success(resp.draftId) else Result.failure(RuntimeException(resp.error.ifEmpty { "Failed to save draft" }))
+    }
+
+    override fun localDraftList(accountId: String): Result<List<LocalDraftSummary>> {
+        if (!nativeReady || clientHandle == 0L) return Result.success(emptyList())
+        val resp = json.decodeFromString<DraftListResp>(BurnMailJni.nativeLocalDraftList(clientHandle, accountId))
+        return if (resp.ok) Result.success(resp.drafts) else Result.failure(RuntimeException(resp.error))
+    }
+
+    override fun localDraftGet(draftId: String): Result<LocalDraftDetail> {
+        if (!nativeReady || clientHandle == 0L) return Result.failure(IllegalStateException("Native core not ready"))
+        val resp = json.decodeFromString<DraftGetResp>(BurnMailJni.nativeLocalDraftGet(clientHandle, draftId))
+        return if (resp.ok) {
+            val atts = resp.attachments.map { DraftAttachment(it.filename, it.mimeType, decodeBase64(it.base64)) }
+            Result.success(
+                LocalDraftDetail(
+                    draftId = resp.draftId,
+                    accountId = resp.accountId,
+                    to = resp.to,
+                    subject = resp.subject,
+                    body = resp.body,
+                    format = resp.format,
+                    inReplyTo = resp.inReplyTo,
+                    updatedMs = resp.updatedMs,
+                    attachments = atts
+                )
+            )
+        } else {
+            Result.failure(RuntimeException(resp.error.ifEmpty { "Draft not found" }))
+        }
+    }
+
+    override fun localDraftDelete(draftId: String): Result<Unit> {
+        if (!nativeReady || clientHandle == 0L) return Result.failure(IllegalStateException("Native core not ready"))
+        val resp = json.decodeFromString<OkResp>(BurnMailJni.nativeLocalDraftDelete(clientHandle, draftId))
+        return if (resp.ok) Result.success(Unit) else Result.failure(RuntimeException(resp.error))
     }
 }

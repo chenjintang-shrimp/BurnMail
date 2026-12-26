@@ -479,6 +479,12 @@ void GnomeWindow::BuildUi() {
         auto* self = static_cast<GnomeWindow*>(ud);
         if (!row || self->rebuilding_ui_) return;
         int idx = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row), "msg-idx")) - 1;
+        if (!self->selected_unified_ && self->selected_folder_id_ == "__LOCAL_DRAFTS__") {
+            if (idx >= 0 && idx < static_cast<int>(self->local_drafts_.size())) {
+                self->OpenLocalDraftInCompose(self->local_drafts_[idx].draft_id);
+            }
+            return;
+        }
         if (idx < 0 || idx >= static_cast<int>(self->filtered_messages_.size())) return;
         self->ShowMessage(self->filtered_messages_[idx]);
     }), this);
@@ -676,8 +682,17 @@ void GnomeWindow::BuildUi() {
     g_signal_connect_swapped(send_btn, "clicked", G_CALLBACK(+[](GnomeWindow* w) { w->SendComposedMail(); }), this);
     gtk_box_append(GTK_BOX(compose_bar), send_btn);
 
+    GtkWidget* save_draft_btn = gtk_button_new_with_label("Save Draft");
+    g_signal_connect_swapped(save_draft_btn, "clicked", G_CALLBACK(+[](GnomeWindow* w) { w->SaveCurrentDraft(); }), this);
+    gtk_box_append(GTK_BOX(compose_bar), save_draft_btn);
+
     GtkWidget* discard_btn = gtk_button_new_with_label("Discard");
     g_signal_connect_swapped(discard_btn, "clicked", G_CALLBACK(+[](GnomeWindow* w) {
+        if (!w->active_draft_id_.empty() && w->client_) {
+            BurnMail::UiCommon::DeleteLocalDraft(w->client_, w->active_draft_id_);
+            w->active_draft_id_.clear();
+            if (!w->selected_unified_ && w->selected_folder_id_ == "__LOCAL_DRAFTS__") w->QueryCurrentFolder();
+        }
         gtk_stack_set_visible_child_name(GTK_STACK(w->detail_stack_), w->has_current_msg_ ? "read" : "empty");
         w->UpdateActionStates();
     }), this);
@@ -1004,6 +1019,14 @@ void GnomeWindow::LoadSavedAccounts() {
     unified.role = BM_FOLDER_INBOX;
     folders_.push_back(unified);
 
+    FolderItem drafts;
+    drafts.is_unified = false;
+    drafts.account_id = "";
+    drafts.folder_id = "__LOCAL_DRAFTS__";
+    drafts.display_name = "Local Drafts";
+    drafts.role = BM_FOLDER_DRAFTS;
+    folders_.push_back(drafts);
+
     for (const auto& acc : accounts_) {
         FolderItem inbox;
         inbox.account_id = acc.account_id;
@@ -1213,6 +1236,26 @@ void GnomeWindow::QueryCurrentFolder() {
     }
     messages_.clear();
     if (!client_) {
+        RebuildMessageList();
+        return;
+    }
+
+    if (!selected_unified_ && selected_folder_id_ == "__LOCAL_DRAFTS__") {
+        local_drafts_ = BurnMail::UiCommon::ListLocalDrafts(client_);
+        messages_.clear();
+        for (const auto& d : local_drafts_) {
+            MessageItem item;
+            item.account_id = d.account_id;
+            item.folder_id  = "__LOCAL_DRAFTS__";
+            item.uid        = d.draft_id;
+            item.from_name  = d.to.empty() ? "(No recipient)" : ("To: " + d.to);
+            item.from_email = d.format;
+            item.subject    = d.subject.empty() ? "(No Subject)" : d.subject;
+            item.snippet    = d.body;
+            item.date_ms    = d.updated_ms;
+            item.flags      = BM_FLAG_SEEN | BM_FLAG_DRAFT;
+            messages_.push_back(std::move(item));
+        }
         RebuildMessageList();
         return;
     }
@@ -1901,6 +1944,7 @@ void GnomeWindow::ShowToast(const std::string& text) {
 }
 
 void GnomeWindow::OpenCompose(const std::string& to, const std::string& subject, const std::string& in_reply_to) {
+    active_draft_id_.clear();
     compose_in_reply_to_ = in_reply_to;
 
     std::vector<const char*> items;
@@ -1922,6 +1966,64 @@ void GnomeWindow::OpenCompose(const std::string& to, const std::string& subject,
     gtk_stack_set_visible_child_name(GTK_STACK(detail_stack_), "compose");
     UpdateActionStates();
     gtk_widget_grab_focus(to.empty() ? compose_to_entry_ : compose_text_view_);
+}
+
+void GnomeWindow::SaveCurrentDraft() {
+    if (demo_mode_ || !client_) {
+        ShowToast("Offline drafts require local storage");
+        return;
+    }
+    const char* to_c  = gtk_editable_get_text(GTK_EDITABLE(compose_to_entry_));
+    const char* sub_c = gtk_editable_get_text(GTK_EDITABLE(compose_subject_entry_));
+    BurnMail::UiCommon::LocalDraft d;
+    d.draft_id    = active_draft_id_;
+    if (!accounts_.empty()) {
+        guint sel = gtk_drop_down_get_selected(GTK_DROP_DOWN(compose_from_dropdown_));
+        if (sel >= accounts_.size()) sel = 0;
+        d.account_id = accounts_[sel].account_id;
+    }
+    d.to          = to_c ? to_c : "";
+    d.subject     = sub_c ? sub_c : "";
+    d.body        = GetTextViewString(compose_text_view_);
+    d.format      = (compose_format_ == ComposeFormat::Typst) ? "typst"
+                  : (compose_format_ == ComposeFormat::Plain) ? "plain" : "markdown";
+    d.in_reply_to = compose_in_reply_to_;
+    d.attachments = compose_attachments_;
+    if (d.to.empty() && d.subject.empty() && d.body.empty() && d.attachments.empty()) {
+        ShowToast("Draft is empty");
+        return;
+    }
+    std::string err;
+    std::string id = BurnMail::UiCommon::SaveLocalDraft(client_, d, &err);
+    if (!id.empty()) {
+        active_draft_id_ = id;
+        if (!selected_unified_ && selected_folder_id_ == "__LOCAL_DRAFTS__") QueryCurrentFolder();
+        ShowToast("Draft saved offline");
+    } else {
+        ShowToast("Save failed: " + err);
+    }
+}
+
+void GnomeWindow::OpenLocalDraftInCompose(const std::string& draft_id) {
+    if (!client_) return;
+    BurnMail::UiCommon::LocalDraft d;
+    if (!BurnMail::UiCommon::LoadLocalDraft(client_, draft_id, d)) {
+        ShowToast("Could not load draft");
+        return;
+    }
+    OpenCompose(d.to, d.subject, d.in_reply_to);
+    active_draft_id_ = d.draft_id;
+    GtkTextBuffer* buf = gtk_text_view_get_buffer(GTK_TEXT_VIEW(compose_text_view_));
+    gtk_text_buffer_set_text(buf, d.body.c_str(), static_cast<int>(d.body.size()));
+    compose_format_ = (d.format == "typst") ? ComposeFormat::Typst
+                    : (d.format == "plain") ? ComposeFormat::Plain : ComposeFormat::Markdown;
+    if (compose_md_toggle_) {
+        const char* lbl = (compose_format_ == ComposeFormat::Typst) ? "Format: Typst"
+                        : (compose_format_ == ComposeFormat::Plain) ? "Format: Plain" : "Format: Markdown";
+        gtk_button_set_label(GTK_BUTTON(compose_md_toggle_), lbl);
+    }
+    compose_attachments_ = std::move(d.attachments);
+    RebuildComposeAttachmentsUi();
 }
 
 void GnomeWindow::TriggerSync() {
@@ -2262,6 +2364,11 @@ void GnomeWindow::SendComposedMail() {
 
         PostUi([this, err_msg]() {
             if (err_msg.empty()) {
+                if (!active_draft_id_.empty() && client_) {
+                    BurnMail::UiCommon::DeleteLocalDraft(client_, active_draft_id_);
+                    active_draft_id_.clear();
+                    if (!selected_unified_ && selected_folder_id_ == "__LOCAL_DRAFTS__") QueryCurrentFolder();
+                }
                 compose_attachments_.clear();
                 RebuildComposeAttachmentsUi();
                 gtk_stack_set_visible_child_name(GTK_STACK(detail_stack_), has_current_msg_ ? "read" : "empty");

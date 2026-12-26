@@ -12,7 +12,8 @@ data class NavSelection(
     val isUnified: Boolean = true,
     val accountId: String = "",
     val folderId: String = "INBOX",
-    val label: String = "All Inboxes"
+    val label: String = "All Inboxes",
+    val isLocalDrafts: Boolean = false
 )
 
 class BurnMailState(private val scope: CoroutineScope) {
@@ -50,6 +51,12 @@ class BurnMailState(private val scope: CoroutineScope) {
     var composePreviewAssets by mutableStateOf<Map<String, ByteArray>>(emptyMap())
     var composeAttachments by mutableStateOf<List<DraftAttachment>>(emptyList())
     var composeInReplyTo by mutableStateOf("")
+    var activeDraftId by mutableStateOf("")
+        private set
+    var localDrafts by mutableStateOf<List<LocalDraftSummary>>(emptyList())
+        private set
+    var savingDraft by mutableStateOf(false)
+        private set
 
     var inlineReplyOpen by mutableStateOf(false)
     var inlineReplyBody by mutableStateOf("")
@@ -149,6 +156,7 @@ class BurnMailState(private val scope: CoroutineScope) {
         val direct = accounts.firstOrNull()?.directProxy ?: false
         ensureClientOpen(direct)
         accounts.forEach { bridge.accountUpsert(it) }
+        refreshLocalDrafts()
         restartAutoRefreshLoop()
 
         PlatformServices.registerExternalSyncHandler {
@@ -249,7 +257,109 @@ class BurnMailState(private val scope: CoroutineScope) {
         activeNav = nav
         composeOpen = false
         compactPane = CompactPane.List
-        refreshMessageList()
+        if (nav.isLocalDrafts) {
+            refreshLocalDrafts()
+        } else {
+            refreshMessageList()
+        }
+    }
+
+    fun refreshLocalDrafts() {
+        if (!clientOpen) {
+            localDrafts = emptyList()
+            return
+        }
+        scope.launch(PlatformServices.ioDispatcher) {
+            val res = bridge.localDraftList("")
+            withContext(Dispatchers.Main) {
+                res.onSuccess { localDrafts = it }
+            }
+        }
+    }
+
+    fun saveCurrentDraft(closeAfter: Boolean = false) {
+        if (savingDraft) return
+        if (!clientOpen) ensureClientOpen(accounts.firstOrNull()?.directProxy ?: false)
+        val hasContent = composeTo.isNotBlank() || composeSubject.isNotBlank() ||
+            composeBody.isNotBlank() || composeAttachments.isNotEmpty()
+        if (!hasContent) {
+            snackbarMessage = "Draft is empty."
+            return
+        }
+        val fromId = accounts.getOrNull(composeFromIndex.coerceIn(0, (accounts.size - 1).coerceAtLeast(0)))?.accountId ?: ""
+        val detail = LocalDraftDetail(
+            draftId = activeDraftId,
+            accountId = fromId,
+            to = composeTo,
+            subject = composeSubject,
+            body = composeBody,
+            format = composeFormat.name.lowercase(),
+            inReplyTo = composeInReplyTo,
+            attachments = composeAttachments
+        )
+        savingDraft = true
+        scope.launch(PlatformServices.ioDispatcher) {
+            val res = bridge.localDraftSave(detail)
+            withContext(Dispatchers.Main) {
+                savingDraft = false
+                res.onSuccess { id ->
+                    activeDraftId = id
+                    refreshLocalDrafts()
+                    snackbarMessage = "Draft saved offline."
+                    if (closeAfter) closeCompose()
+                }.onFailure { err ->
+                    snackbarMessage = err.message ?: "Failed to save draft"
+                }
+            }
+        }
+    }
+
+    fun openLocalDraft(draftId: String) {
+        if (!clientOpen || draftId.isEmpty()) return
+        scope.launch(PlatformServices.ioDispatcher) {
+            val res = bridge.localDraftGet(draftId)
+            withContext(Dispatchers.Main) {
+                res.onSuccess { d ->
+                    activeDraftId = d.draftId
+                    val accIdx = accounts.indexOfFirst { it.accountId == d.accountId }
+                    if (accIdx >= 0) composeFromIndex = accIdx
+                    composeTo = d.to
+                    composeSubject = d.subject
+                    composeBody = d.body
+                    composeInReplyTo = d.inReplyTo
+                    composeFormat = when (d.format.lowercase()) {
+                        "typst" -> ComposeFormat.Typst
+                        "plain" -> ComposeFormat.Plain
+                        else -> ComposeFormat.Markdown
+                    }
+                    composeAttachments = d.attachments
+                    composePreview = false
+                    composePreviewHtml = ""
+                    composePreviewAssets = emptyMap()
+                    inlineReplyOpen = false
+                    composeOpen = true
+                    compactPane = CompactPane.Compose
+                }.onFailure { err ->
+                    snackbarMessage = err.message ?: "Could not open draft"
+                }
+            }
+        }
+    }
+
+    fun deleteLocalDraft(draftId: String) {
+        if (!clientOpen || draftId.isEmpty()) return
+        scope.launch(PlatformServices.ioDispatcher) {
+            val res = bridge.localDraftDelete(draftId)
+            withContext(Dispatchers.Main) {
+                if (res.isSuccess) {
+                    if (activeDraftId == draftId) activeDraftId = ""
+                    refreshLocalDrafts()
+                    snackbarMessage = "Draft deleted."
+                } else {
+                    snackbarMessage = res.exceptionOrNull()?.message ?: "Failed to delete draft"
+                }
+            }
+        }
     }
 
     fun refreshFoldersForAll(refreshRemote: Boolean) {
@@ -413,6 +523,7 @@ class BurnMailState(private val scope: CoroutineScope) {
         composeSubject = subject
         composeBody = ""
         composeInReplyTo = inReplyTo
+        activeDraftId = ""
         if (format != null) composeFormat = format
         composeAttachments = emptyList()
         composePreview = false
@@ -514,6 +625,14 @@ class BurnMailState(private val scope: CoroutineScope) {
                 sending = false
                 if (res.isSuccess) {
                     statusText = "Sent"
+                    if (activeDraftId.isNotEmpty()) {
+                        val delId = activeDraftId
+                        activeDraftId = ""
+                        scope.launch(PlatformServices.ioDispatcher) {
+                            bridge.localDraftDelete(delId)
+                            withContext(Dispatchers.Main) { refreshLocalDrafts() }
+                        }
+                    }
                     composeAttachments = emptyList()
                     closeCompose()
                     snackbarMessage = "Message sent via SMTP."

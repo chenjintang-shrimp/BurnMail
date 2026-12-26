@@ -6,6 +6,7 @@
 #include "../../Common/AttachmentHelper.h"
 #include "../../Common/EditorLspController.h"
 #include "../../Common/IdleWatchManager.h"
+#include "../../Common/LocalDraftHelper.h"
 #include "../../Common/OAuthVaultHelper.h"
 
 #include <burnmail/burnmail.h>
@@ -102,6 +103,8 @@ private:
     void ToggleMessageFlag(const MsgEntry& msg, uint32_t flag);
 
     void OpenCompose(bool open);
+    void SaveCurrentDraft();
+    void OpenLocalDraftInCompose(const std::string& draft_id);
     void OpenInlineReply(bool open);
     void RebuildReadAttachmentsUi();
     void DownloadAndSaveAttachment(const BurnMail::UiCommon::AttachmentItem& att);
@@ -229,6 +232,8 @@ private:
     std::string           active_plain_;
     std::vector<BurnMail::UiCommon::AttachmentItem>  active_attachments_;
     std::vector<BurnMail::UiCommon::DraftAttachment> compose_attachments_;
+    std::vector<BurnMail::UiCommon::LocalDraft>      local_drafts_;
+    std::string                                      active_draft_id_;
 };
 
 } // namespace BurnMail::QtBreeze

@@ -896,6 +896,94 @@ int main(int argc, char **argv)
 		bm_client_destroy(cli);
 	}
 
+	// Test 14: Offline local drafts persistence (save with binary attachment -> list -> update -> reopen DB -> get -> delete)
+	{
+		auto temp_db = (std::filesystem::temp_directory_path() / "burnmail_drafts_test.db").string();
+		std::error_code ec;
+		std::filesystem::remove(temp_db, ec);
+
+		std::string draft_id;
+		const uint8_t att_payload[] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+
+		{
+			bm_client_options_t copts{};
+			copts.struct_size = sizeof(copts);
+			copts.db_path     = temp_db.c_str();
+			bm_client_t *cli  = nullptr;
+			bm_error_t  *err  = nullptr;
+			CHECK(bm_client_create(&copts, &cli, &err) == BM_OK);
+
+			bm_local_draft_attachment_t att{};
+			att.filename  = const_cast<char *>("sketch.png");
+			att.mime_type = const_cast<char *>("image/png");
+			att.data      = const_cast<uint8_t *>(att_payload);
+			att.data_len  = sizeof(att_payload);
+
+			bm_local_draft_t d{};
+			d.account_id       = const_cast<char *>("offline@example.com");
+			d.to               = const_cast<char *>("friend@example.com");
+			d.subject          = const_cast<char *>("Half-written draft");
+			d.body             = const_cast<char *>("= Typst Heading\n\nStill writing...");
+			d.format           = const_cast<char *>("typst");
+			d.attachments      = &att;
+			d.attachment_count = 1;
+
+			char *saved_id = nullptr;
+			CHECK(bm_local_draft_save(cli, &d, &saved_id, &err) == BM_OK);
+			CHECK(saved_id != nullptr && saved_id[0] != '\0');
+			draft_id = saved_id;
+			bm_string_free(saved_id);
+
+			// List should omit blobs but report attachment_count == 1
+			bm_local_draft_list_t *list = nullptr;
+			CHECK(bm_local_draft_list(cli, nullptr, &list, &err) == BM_OK);
+			CHECK(list != nullptr && list->count == 1);
+			CHECK(std::strcmp(list->items[0].draft_id, draft_id.c_str()) == 0);
+			CHECK(list->items[0].attachment_count == 1);
+			CHECK(list->items[0].attachments == nullptr);
+			bm_local_draft_list_free(list);
+
+			// Update same draft_id
+			d.draft_id = const_cast<char *>(draft_id.c_str());
+			d.subject  = const_cast<char *>("Updated draft subject");
+			CHECK(bm_local_draft_save(cli, &d, &saved_id, &err) == BM_OK);
+			CHECK(std::strcmp(saved_id, draft_id.c_str()) == 0);
+			bm_string_free(saved_id);
+
+			bm_client_destroy(cli);
+		}
+
+		// Reopen database from disk to prove offline persistence
+		{
+			bm_client_options_t copts{};
+			copts.struct_size = sizeof(copts);
+			copts.db_path     = temp_db.c_str();
+			bm_client_t *cli  = nullptr;
+			bm_error_t  *err  = nullptr;
+			CHECK(bm_client_create(&copts, &cli, &err) == BM_OK);
+
+			bm_local_draft_t *loaded = nullptr;
+			CHECK(bm_local_draft_get(cli, draft_id.c_str(), &loaded, &err) == BM_OK);
+			CHECK(loaded != nullptr);
+			CHECK(std::strcmp(loaded->subject, "Updated draft subject") == 0);
+			CHECK(std::strcmp(loaded->format, "typst") == 0);
+			CHECK(loaded->attachment_count == 1 && loaded->attachments != nullptr);
+			CHECK(loaded->attachments[0].data_len == sizeof(att_payload));
+			CHECK(std::memcmp(loaded->attachments[0].data, att_payload, sizeof(att_payload)) == 0);
+			bm_local_draft_free(loaded);
+
+			CHECK(bm_local_draft_delete(cli, draft_id.c_str(), &err) == BM_OK);
+			bm_local_draft_list_t *list = nullptr;
+			CHECK(bm_local_draft_list(cli, nullptr, &list, &err) == BM_OK);
+			CHECK(list != nullptr && list->count == 0);
+			bm_local_draft_list_free(list);
+
+			bm_client_destroy(cli);
+		}
+
+		std::filesystem::remove(temp_db, ec);
+	}
+
 	bm_global_cleanup();
 	std::printf("BurnMail C ABI smoke test passed!\n");
 	return 0;

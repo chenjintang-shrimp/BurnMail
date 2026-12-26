@@ -5,6 +5,7 @@
 #include "../../Common/AttachmentHelper.h"
 #include "../../Common/EditorLspController.h"
 #include "../../Common/IdleWatchManager.h"
+#include "../../Common/LocalDraftHelper.h"
 #include "../../Common/OAuthVaultHelper.h"
 #include "../Common/LinuxDbusTrayNotifier.h"
 
@@ -59,6 +60,8 @@ public:
     // Actions callable from accelerators
     void OpenCompose(const std::string& to = {}, const std::string& subject = {},
                      const std::string& in_reply_to = {});
+    void SaveCurrentDraft();
+    void OpenLocalDraftInCompose(const std::string& draft_id);
     void TriggerSync();
     void ToggleSearch();
     void ToggleQuickReply();
@@ -195,6 +198,8 @@ private:
     bool        current_is_plain_text_ = false;
     std::vector<BurnMail::UiCommon::AttachmentItem>  active_attachments_;
     std::vector<BurnMail::UiCommon::DraftAttachment> compose_attachments_;
+    std::vector<BurnMail::UiCommon::LocalDraft>      local_drafts_;
+    std::string                                      active_draft_id_;
     bool        sync_busy_ = false;
     bool        rebuilding_ui_ = false;
     guint       auto_refresh_timer_id_ = 0;

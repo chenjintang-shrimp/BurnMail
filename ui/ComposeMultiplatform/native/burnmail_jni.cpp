@@ -1117,4 +1117,181 @@ JNIEXPORT jstring JNICALL Java_top_lincube_burnmail_core_BurnMailJni_nativeSaveF
 #endif
 }
 
+// ============================================================================
+// Offline Local Drafts (SQLite-persisted, independent of remote IMAP)
+// ============================================================================
+JNIEXPORT jstring JNICALL Java_top_lincube_burnmail_core_BurnMailJni_nativeLocalDraftSave(
+    JNIEnv* env, jclass, jlong handle,
+    jstring draft_id_js, jstring account_id_js, jstring to_js, jstring subject_js,
+    jstring body_js, jstring format_js, jstring in_reply_to_js,
+    jobjectArray att_names, jobjectArray att_mimes, jobjectArray att_bytes
+) {
+    bm_client_t* cli = reinterpret_cast<bm_client_t*>(handle);
+    if (!cli) return Utf8ToJStr(env, ErrorJson(BM_ERR_INVALID_ARG, nullptr, "Client not open"));
+
+    std::string draft_id    = JStrToUtf8(env, draft_id_js);
+    std::string account_id  = JStrToUtf8(env, account_id_js);
+    std::string to_s        = JStrToUtf8(env, to_js);
+    std::string subject_s   = JStrToUtf8(env, subject_js);
+    std::string body_s      = JStrToUtf8(env, body_js);
+    std::string format_s    = JStrToUtf8(env, format_js);
+    std::string reply_to_s  = JStrToUtf8(env, in_reply_to_js);
+
+    struct OwnedAtt { std::string name, mime; std::vector<uint8_t> bytes; };
+    std::vector<OwnedAtt> owned_atts;
+    if (att_names && att_bytes) {
+        jsize n = env->GetArrayLength(att_names);
+        owned_atts.reserve(static_cast<size_t>(n));
+        for (jsize i = 0; i < n; ++i) {
+            auto jn = static_cast<jstring>(env->GetObjectArrayElement(att_names, i));
+            auto jm = att_mimes ? static_cast<jstring>(env->GetObjectArrayElement(att_mimes, i)) : nullptr;
+            auto jb = static_cast<jbyteArray>(env->GetObjectArrayElement(att_bytes, i));
+            OwnedAtt oa;
+            oa.name = JStrToUtf8(env, jn);
+            oa.mime = jm ? JStrToUtf8(env, jm) : "application/octet-stream";
+            if (jb) {
+                jsize len = env->GetArrayLength(jb);
+                if (len > 0) {
+                    oa.bytes.resize(static_cast<size_t>(len));
+                    env->GetByteArrayRegion(jb, 0, len, reinterpret_cast<jbyte*>(oa.bytes.data()));
+                }
+                env->DeleteLocalRef(jb);
+            }
+            if (jn) env->DeleteLocalRef(jn);
+            if (jm) env->DeleteLocalRef(jm);
+            owned_atts.push_back(std::move(oa));
+        }
+    }
+
+    std::vector<bm_local_draft_attachment_t> c_atts;
+    c_atts.reserve(owned_atts.size());
+    for (auto& oa : owned_atts) {
+        bm_local_draft_attachment_t ca{};
+        ca.filename  = const_cast<char*>(oa.name.c_str());
+        ca.mime_type = const_cast<char*>(oa.mime.c_str());
+        ca.data      = oa.bytes.empty() ? nullptr : oa.bytes.data();
+        ca.data_len  = oa.bytes.size();
+        c_atts.push_back(ca);
+    }
+
+    bm_local_draft_t cd{};
+    cd.draft_id         = draft_id.empty() ? nullptr : const_cast<char*>(draft_id.c_str());
+    cd.account_id       = account_id.empty() ? nullptr : const_cast<char*>(account_id.c_str());
+    cd.to               = const_cast<char*>(to_s.c_str());
+    cd.subject          = const_cast<char*>(subject_s.c_str());
+    cd.body             = const_cast<char*>(body_s.c_str());
+    cd.format           = const_cast<char*>(format_s.empty() ? "markdown" : format_s.c_str());
+    cd.in_reply_to      = const_cast<char*>(reply_to_s.c_str());
+    cd.attachments      = c_atts.empty() ? nullptr : c_atts.data();
+    cd.attachment_count = c_atts.size();
+
+    char* saved_id = nullptr;
+    bm_error_t* err = nullptr;
+    bm_status_t st = bm_local_draft_save(cli, &cd, &saved_id, &err);
+    if (st != BM_OK) {
+        std::string res = ErrorJson(st, err, "Failed to save draft");
+        bm_error_free(err);
+        return Utf8ToJStr(env, res);
+    }
+    JsonBuf jb;
+    jb.Raw("{\"ok\":true,\"draftId\":");
+    jb.Str(saved_id ? saved_id : "");
+    jb.Raw("}");
+    bm_string_free(saved_id);
+    return Utf8ToJStr(env, jb.s);
+}
+
+JNIEXPORT jstring JNICALL Java_top_lincube_burnmail_core_BurnMailJni_nativeLocalDraftList(
+    JNIEnv* env, jclass, jlong handle, jstring account_id_js
+) {
+    bm_client_t* cli = reinterpret_cast<bm_client_t*>(handle);
+    if (!cli) return Utf8ToJStr(env, ErrorJson(BM_ERR_INVALID_ARG, nullptr, "Client not open"));
+    std::string acc = JStrToUtf8(env, account_id_js);
+    bm_local_draft_list_t* list = nullptr;
+    bm_error_t* err = nullptr;
+    bm_status_t st = bm_local_draft_list(cli, acc.empty() ? nullptr : acc.c_str(), &list, &err);
+    if (st != BM_OK || !list) {
+        std::string res = ErrorJson(st, err, "Failed to list drafts");
+        bm_error_free(err);
+        if (list) bm_local_draft_list_free(list);
+        return Utf8ToJStr(env, res);
+    }
+    JsonBuf jb;
+    jb.Raw("{\"ok\":true,\"drafts\":[");
+    for (size_t i = 0; i < list->count; ++i) {
+        if (i > 0) jb.Raw(",");
+        const auto& d = list->items[i];
+        jb.Raw("{");
+        jb.Key("draftId");         jb.Str(d.draft_id ? d.draft_id : ""); jb.Raw(",");
+        jb.Key("accountId");       jb.Str(d.account_id ? d.account_id : ""); jb.Raw(",");
+        jb.Key("to");              jb.Str(d.to ? d.to : ""); jb.Raw(",");
+        jb.Key("subject");         jb.Str(d.subject ? d.subject : ""); jb.Raw(",");
+        jb.Key("body");            jb.Str(d.body ? d.body : ""); jb.Raw(",");
+        jb.Key("format");          jb.Str(d.format ? d.format : "markdown"); jb.Raw(",");
+        jb.Key("inReplyTo");       jb.Str(d.in_reply_to ? d.in_reply_to : ""); jb.Raw(",");
+        jb.Key("updatedMs");       jb.Int(d.updated_ms); jb.Raw(",");
+        jb.Key("attachmentCount"); jb.UInt(static_cast<uint64_t>(d.attachment_count));
+        jb.Raw("}");
+    }
+    jb.Raw("]}");
+    bm_local_draft_list_free(list);
+    return Utf8ToJStr(env, jb.s);
+}
+
+JNIEXPORT jstring JNICALL Java_top_lincube_burnmail_core_BurnMailJni_nativeLocalDraftGet(
+    JNIEnv* env, jclass, jlong handle, jstring draft_id_js
+) {
+    bm_client_t* cli = reinterpret_cast<bm_client_t*>(handle);
+    if (!cli) return Utf8ToJStr(env, ErrorJson(BM_ERR_INVALID_ARG, nullptr, "Client not open"));
+    std::string id = JStrToUtf8(env, draft_id_js);
+    bm_local_draft_t* d = nullptr;
+    bm_error_t* err = nullptr;
+    bm_status_t st = bm_local_draft_get(cli, id.c_str(), &d, &err);
+    if (st != BM_OK || !d) {
+        std::string res = ErrorJson(st, err, "Draft not found");
+        bm_error_free(err);
+        if (d) bm_local_draft_free(d);
+        return Utf8ToJStr(env, res);
+    }
+    JsonBuf jb;
+    jb.Raw("{\"ok\":true,");
+    jb.Key("draftId");   jb.Str(d->draft_id ? d->draft_id : ""); jb.Raw(",");
+    jb.Key("accountId"); jb.Str(d->account_id ? d->account_id : ""); jb.Raw(",");
+    jb.Key("to");        jb.Str(d->to ? d->to : ""); jb.Raw(",");
+    jb.Key("subject");   jb.Str(d->subject ? d->subject : ""); jb.Raw(",");
+    jb.Key("body");      jb.Str(d->body ? d->body : ""); jb.Raw(",");
+    jb.Key("format");    jb.Str(d->format ? d->format : "markdown"); jb.Raw(",");
+    jb.Key("inReplyTo"); jb.Str(d->in_reply_to ? d->in_reply_to : ""); jb.Raw(",");
+    jb.Key("updatedMs"); jb.Int(d->updated_ms); jb.Raw(",");
+    jb.Key("attachments"); jb.Raw("[");
+    for (size_t i = 0; i < d->attachment_count; ++i) {
+        if (i > 0) jb.Raw(",");
+        const auto& a = d->attachments[i];
+        jb.Raw("{");
+        jb.Key("filename"); jb.Str(a.filename ? a.filename : "attachment.bin"); jb.Raw(",");
+        jb.Key("mimeType"); jb.Str(a.mime_type ? a.mime_type : "application/octet-stream"); jb.Raw(",");
+        jb.Key("base64");   jb.Str(Base64Encode(a.data, a.data_len));
+        jb.Raw("}");
+    }
+    jb.Raw("]}");
+    bm_local_draft_free(d);
+    return Utf8ToJStr(env, jb.s);
+}
+
+JNIEXPORT jstring JNICALL Java_top_lincube_burnmail_core_BurnMailJni_nativeLocalDraftDelete(
+    JNIEnv* env, jclass, jlong handle, jstring draft_id_js
+) {
+    bm_client_t* cli = reinterpret_cast<bm_client_t*>(handle);
+    if (!cli) return Utf8ToJStr(env, ErrorJson(BM_ERR_INVALID_ARG, nullptr, "Client not open"));
+    std::string id = JStrToUtf8(env, draft_id_js);
+    bm_error_t* err = nullptr;
+    bm_status_t st = bm_local_draft_delete(cli, id.c_str(), &err);
+    if (st != BM_OK) {
+        std::string res = ErrorJson(st, err, "Failed to delete draft");
+        bm_error_free(err);
+        return Utf8ToJStr(env, res);
+    }
+    return Utf8ToJStr(env, "{\"ok\":true}");
+}
+
 } // extern "C"

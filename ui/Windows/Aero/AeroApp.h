@@ -10,6 +10,7 @@
 #include "../../Common/AttachmentHelper.h"
 #include "../../Common/EditorLspController.h"
 #include "../../Common/IdleWatchManager.h"
+#include "../../Common/LocalDraftHelper.h"
 #include "../../Common/OAuthVaultHelper.h"
 
 #include <burnmail/burnmail.h>
@@ -130,6 +131,8 @@ private:
     void RenderActiveBody(float viewport_w);
     void ToggleMessageFlag(const MsgEntry& msg, uint32_t flag);
     void OpenCompose(bool open);
+    void SaveCurrentDraft();
+    void OpenLocalDraftInCompose(const std::string& draft_id);
     void OpenInlineReply(bool open);
     void DownloadAndSaveAttachment(const BurnMail::UiCommon::AttachmentItem& att);
     void PickComposeAttachments();
@@ -262,6 +265,8 @@ private:
     std::string           active_plain_;
     std::vector<BurnMail::UiCommon::AttachmentItem>  active_attachments_;
     std::vector<BurnMail::UiCommon::DraftAttachment> compose_attachments_;
+    std::vector<BurnMail::UiCommon::LocalDraft>      local_drafts_;
+    std::string                                      active_draft_id_;
     AeroHtmlCanvas        html_canvas_;
     AeroHtmlCanvas        preview_canvas_;
     AeroSystemIcons       sys_icons_;
@@ -275,6 +280,7 @@ private:
     D2D1_RECT_F            inline_send_rect_{};
     D2D1_RECT_F            inline_discard_rect_{};
     D2D1_RECT_F            compose_send_rect_{};
+    D2D1_RECT_F            compose_save_draft_rect_{};
     D2D1_RECT_F            compose_discard_rect_{};
     D2D1_RECT_F            compose_attach_rect_{};
     std::vector<D2D1_RECT_F> compose_att_rects_;
