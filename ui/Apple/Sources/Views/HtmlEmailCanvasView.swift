@@ -398,7 +398,7 @@ public struct HtmlEmailCanvasView: View {
                     draw(commands: engine.commands, into: cg)
                 }
             }
-            .frame(width: measuredWidth, height: engine.contentSize.height, alignment: .topLeading)
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: engine.contentSize.height, maxHeight: engine.contentSize.height, alignment: .topLeading)
             .contentShape(Rectangle())
             .gesture(
                 SpatialTapGesture()

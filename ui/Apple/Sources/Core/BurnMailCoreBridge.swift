@@ -401,12 +401,37 @@ public final class BurnMailCoreBridge {
     public func compileMarkdown(_ source: String, darkTheme: Bool) throws -> CompiledPreviewOutput {
         var outCompiled: UnsafeMutablePointer<bm_compiled_markdown_t>?
         var outErr: UnsafeMutablePointer<bm_error_t>?
+        var isDarkFlag: Bool = darkTheme
         let status = source.withCString { cSrc in
-            var opts = bm_markdown_options_t()
-            opts.struct_size = UInt32(MemoryLayout<bm_markdown_options_t>.size)
-            opts.flags = UInt32(BM_MD_GFM.rawValue | BM_MD_LATEX_MATH.rawValue | BM_MD_GITHUB_ALERTS.rawValue)
-                | (darkTheme ? UInt32(BM_MD_DARK_THEME.rawValue) : 0)
-            return bm_markdown_compile(cSrc, strlen(cSrc), &opts, &outCompiled, &outErr)
+            withUnsafeMutablePointer(to: &isDarkFlag) { darkPtr in
+                var opts = bm_markdown_options_t()
+                opts.struct_size = UInt32(MemoryLayout<bm_markdown_options_t>.size)
+                opts.flags = UInt32(BM_MD_GFM.rawValue | BM_MD_LATEX_MATH.rawValue | BM_MD_GITHUB_ALERTS.rawValue)
+                    | (darkTheme ? UInt32(BM_MD_DARK_THEME.rawValue) : 0)
+                opts.math_user_data = UnsafeMutableRawPointer(darkPtr)
+                opts.math_renderer = { latexPtr, latexLen, isDisplay, outPngPtr, userData in
+                    guard let latexPtr, let outPngPtr, latexLen > 0 else { return false }
+                    let rawBytes = UnsafeBufferPointer(start: UnsafeRawPointer(latexPtr).assumingMemoryBound(to: UInt8.self), count: latexLen)
+                    guard let latex = String(bytes: rawBytes, encoding: .utf8) else { return false }
+                    let dark = userData?.assumingMemoryBound(to: Bool.self).pointee ?? false
+                    guard let rendered = AppleMathPngRenderer.render(latex: latex, isDisplay: isDisplay, darkTheme: dark) else {
+                        return false
+                    }
+                    let count = rendered.pngData.count
+                    guard let buf = malloc(max(1, count)) else { return false }
+                    rendered.pngData.copyBytes(to: buf.assumingMemoryBound(to: UInt8.self), count: count)
+                    outPngPtr.pointee.png_bytes = buf.assumingMemoryBound(to: UInt8.self)
+                    outPngPtr.pointee.png_len = count
+                    outPngPtr.pointee.display_width = rendered.displayWidth
+                    outPngPtr.pointee.display_height = rendered.displayHeight
+                    outPngPtr.pointee.baseline_px = rendered.baselinePx
+                    return true
+                }
+                opts.math_free = { bytes, _ in
+                    if let bytes { free(bytes) }
+                }
+                return bm_markdown_compile(cSrc, strlen(cSrc), &opts, &outCompiled, &outErr)
+            }
         }
         if status != BM_OK {
             throw Self.consumeError(outErr, fallbackCode: Int32(status.rawValue))

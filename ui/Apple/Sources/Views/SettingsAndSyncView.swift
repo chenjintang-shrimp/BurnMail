@@ -9,117 +9,75 @@ import AppKit
 import UIKit
 #endif
 
-// MARK: - Settings & Apple Era Picker
+// MARK: - Native System Form Settings (100% UIKit / AppKit System Chrome)
 
 public struct SettingsAndSyncView: View {
     @EnvironmentObject private var app: BurnMailAppState
     @Environment(\.dismiss) private var dismiss
 
-    private var era: AppleDesignEra { app.settings.era }
     private var accent: Color { app.settings.accent.color }
+
+    private var isCompatibilityEra: Bool {
+        (Bundle.main.object(forInfoDictionaryKey: "UIDesignRequiresCompatibility") as? Bool) == true
+    }
+
+    private var activeEra: AppleDesignEra {
+        isCompatibilityEra ? .classic18Sonoma : .liquidGlass
+    }
 
     public init() {}
 
     public var body: some View {
         NavigationStack {
-            ZStack {
-                EraCanvasBackdrop(era: era, accent: accent)
-
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
-                        eraPickerSection
-                        appearanceSection
-                        accountsSection
-                        syncTransferSection
-                        behaviorSection
-                    }
-                    .padding(16)
-                    .padding(.bottom, 24)
-                }
-            }
-            .navigationTitle("Settings")
-            #if !os(macOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                        .fontWeight(.semibold)
-                }
-            }
-        }
-        #if os(macOS)
-        .frame(minWidth: 580, minHeight: 620)
-        #endif
-    }
-
-    private var eraPickerSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("Apple Design Era", systemImage: "sparkles")
-                .font(.headline)
-
-            HStack(spacing: 12) {
-                ForEach(AppleDesignEra.allCases) { option in
-                    let selected = app.settings.era == option
-                    Button {
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
-                            app.updateSettings { $0.era = option }
-                        }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                EraAppIconBadge(era: option, size: 48)
-                                Spacer()
-                                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                    .font(.title3)
-                                    .foregroundStyle(selected ? accent : .secondary.opacity(0.5))
+            Form {
+                Section {
+                    HStack(spacing: 12) {
+                        ForEach(AppleDesignEra.allCases) { option in
+                            let selected = app.settings.era == option
+                            Button {
+                                withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+                                    app.updateSettings { $0.era = option }
+                                }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    HStack {
+                                        EraAppIconBadge(era: option, size: 42)
+                                        Spacer()
+                                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                            .font(.title3)
+                                            .foregroundStyle(selected ? accent : .secondary.opacity(0.45))
+                                    }
+                                    Text(option.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    Text(option.subtitle)
+                                        .font(.caption2)
+                                        .foregroundStyle(selected ? accent : .secondary)
+                                }
+                                .padding(12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .fill(selected ? accent.opacity(0.12) : Color.primary.opacity(0.04))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .strokeBorder(selected ? accent : Color.primary.opacity(0.08), lineWidth: selected ? 1.8 : 0.6)
+                                )
                             }
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(option.title)
-                                    .font(.headline)
-                                    .foregroundStyle(.primary)
-                                Text(option.subtitle)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(selected ? accent : .secondary)
-                            }
-
-                            Text(option.descriptionText)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .multilineTextAlignment(.leading)
+                            .buttonStyle(.plain)
                         }
-                        .padding(14)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .buttonStyle(.plain)
-                    .eraSurface(
-                        option,
-                        in: RoundedRectangle(cornerRadius: option == .liquidGlass ? 22 : 13, style: .continuous),
-                        tint: selected ? accent.opacity(0.14) : nil,
-                        interactive: true,
-                        classicMaterial: .regularMaterial
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: option == .liquidGlass ? 22 : 13, style: .continuous)
-                            .strokeBorder(selected ? accent : Color.clear, lineWidth: 2)
-                    )
+                    .padding(.vertical, 4)
+                } header: {
+                    Text("Apple Design Era")
+                } footer: {
+                    Text(app.settings.era == .liquidGlass
+                         ? "Liquid Glass uses native iOS 26/27 & macOS Tahoe floating TabView, search orb, and glass toolbar capsules."
+                         : "Classic 18 / Sonoma restores the classic iOS 18 Apple Mail docked bottom bar, segmented filter, frosted navigation bar, and Sonoma icon.")
                 }
-            }
-        }
-    }
 
-    private var appearanceSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("Appearance", systemImage: "paintbrush.fill")
-                .font(.headline)
-
-            VStack(spacing: 14) {
-                HStack {
-                    Text("Theme")
-                        .font(.subheadline)
-                    Spacer()
+                Section("Appearance") {
                     Picker("Theme", selection: Binding(
                         get: { app.settings.themeMode },
                         set: { val in app.updateSettings { $0.themeMode = val } }
@@ -129,144 +87,91 @@ public struct SettingsAndSyncView: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                    .frame(maxWidth: 220)
-                }
 
-                Divider()
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Accent Tint")
-                        .font(.subheadline)
-                    HStack(spacing: 12) {
-                        ForEach(AppleAccentChoice.allCases) { choice in
-                            let active = app.settings.accent == choice
-                            Button {
-                                app.updateSettings { $0.accent = choice }
-                            } label: {
-                                Circle()
-                                    .fill(choice.color.gradient)
-                                    .frame(width: 28, height: 28)
-                                    .overlay(
-                                        Circle()
-                                            .strokeBorder(Color.white, lineWidth: active ? 2.5 : 0)
-                                    )
-                                    .overlay(
-                                        Circle()
-                                            .strokeBorder(choice.color, lineWidth: active ? 2 : 0)
-                                            .padding(-3)
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                            .help(choice.title)
-                        }
+                    HStack {
+                        Text("Accent Tint")
                         Spacer()
-                    }
-                }
-            }
-            .padding(14)
-            .eraSurface(era, in: RoundedRectangle(cornerRadius: EraMetrics(era: era).cardRadius, style: .continuous), classicMaterial: .regularMaterial)
-        }
-    }
-
-    private var accountsSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label("Connected Accounts", systemImage: "person.crop.circle")
-                    .font(.headline)
-                Spacer()
-                Button {
-                    app.activeSheet = .addAccount
-                } label: {
-                    Label("Add", systemImage: "plus")
-                        .font(.subheadline.weight(.semibold))
-                }
-                .eraProminentButton(era, accent: accent)
-            }
-
-            VStack(spacing: 0) {
-                if app.accounts.isEmpty {
-                    Text("No email accounts connected yet.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(14)
-                } else {
-                    ForEach(Array(app.accounts.enumerated()), id: \.element.id) { idx, acc in
-                        HStack(spacing: 12) {
-                            Image(systemName: acc.authKind == .oauth2 ? "checkmark.shield.fill" : "envelope.fill")
-                                .foregroundStyle(accent)
-                                .font(.title3)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(acc.email)
-                                    .font(.subheadline.weight(.semibold))
-                                Text("\(acc.provider.displayName) • \(acc.authKind == .oauth2 ? "OAuth 2.0 PKCE" : "IMAP/SMTP")")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                        HStack(spacing: 10) {
+                            ForEach(AppleAccentChoice.allCases) { choice in
+                                let active = app.settings.accent == choice
+                                Button {
+                                    app.updateSettings { $0.accent = choice }
+                                } label: {
+                                    Circle()
+                                        .fill(choice.color.gradient)
+                                        .frame(width: 24, height: 24)
+                                        .overlay(
+                                            Circle()
+                                                .strokeBorder(Color.white, lineWidth: active ? 2 : 0)
+                                        )
+                                        .overlay(
+                                            Circle()
+                                                .strokeBorder(choice.color, lineWidth: active ? 2 : 0)
+                                                .padding(-2.5)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                .help(choice.title)
                             }
-                            Spacer()
-                            Button(role: .destructive) {
-                                app.removeAccount(acc)
-                            } label: {
-                                Image(systemName: "trash")
-                                    .foregroundStyle(.red)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .padding(14)
-                        if idx < app.accounts.count - 1 {
-                            Divider().padding(.leading, 44)
                         }
                     }
                 }
-            }
-            .eraSurface(era, in: RoundedRectangle(cornerRadius: EraMetrics(era: era).cardRadius, style: .continuous), classicMaterial: .regularMaterial)
-        }
-    }
 
-    private var syncTransferSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("burnmail:// Device Sync & QR", systemImage: "qrcode")
-                .font(.headline)
+                Section {
+                    if app.accounts.isEmpty {
+                        Text("No email accounts connected yet.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(app.accounts) { acc in
+                            HStack(spacing: 12) {
+                                Image(systemName: acc.authKind == .oauth2 ? "checkmark.shield.fill" : "envelope.fill")
+                                    .foregroundStyle(accent)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(acc.email)
+                                        .font(.subheadline.weight(.semibold))
+                                    Text("\(acc.provider.displayName) • \(acc.authKind == .oauth2 ? "OAuth 2.0 PKCE" : "IMAP/SMTP")")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button(role: .destructive) {
+                                    app.removeAccount(acc)
+                                } label: {
+                                    Image(systemName: "trash")
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                    }
 
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Transfer accounts, OAuth tokens, and preferences across Windows, Linux, Android, macOS, and iOS using one-time LAN AES-256-GCM pairing or PIN-encrypted multi-part QR codes.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    Button {
+                        app.activeSheet = .addAccount
+                    } label: {
+                        Label("Add Account…", systemImage: "plus.circle.fill")
+                    }
+                } header: {
+                    Text("Connected Accounts")
+                }
 
-                HStack(spacing: 10) {
+                Section {
                     Button {
                         app.activeSheet = .configSyncExport
                     } label: {
-                        Label("Export / Pair QR", systemImage: "qrcode")
-                            .frame(maxWidth: .infinity)
+                        Label("Export / Pair via QR (LAN AES-256-GCM)", systemImage: "qrcode")
                     }
-                    .eraProminentButton(era, accent: accent)
-
                     Button {
                         app.activeSheet = .configSyncImport(initialUri: nil)
                     } label: {
-                        Label("Import URI / QR", systemImage: "square.and.arrow.down")
-                            .frame(maxWidth: .infinity)
+                        Label("Import burnmail:// URI or Multi-Part QR", systemImage: "square.and.arrow.down")
                     }
-                    .eraSecondaryButton(era)
+                } header: {
+                    Text("burnmail:// Device Sync")
+                } footer: {
+                    Text("Sync accounts, OAuth tokens, and preferences across Windows, Linux, Android, macOS, and iOS with one-time LAN AES-256-GCM pairing or PBKDF2 PIN-protected multi-part QR codes.")
                 }
-            }
-            .padding(14)
-            .eraSurface(era, in: RoundedRectangle(cornerRadius: EraMetrics(era: era).cardRadius, style: .continuous), classicMaterial: .regularMaterial)
-        }
-    }
 
-    private var behaviorSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("Sync & Notifications", systemImage: "bell.badge")
-                .font(.headline)
-
-            VStack(spacing: 12) {
-                HStack {
-                    Text("Auto-Refresh Inbox")
-                        .font(.subheadline)
-                    Spacer()
-                    Picker("Interval", selection: Binding(
+                Section("Sync & Notifications") {
+                    Picker("Auto-Refresh Inbox", selection: Binding(
                         get: { app.settings.autoRefreshMinutes },
                         set: { val in app.updateSettings { $0.autoRefreshMinutes = val } }
                     )) {
@@ -276,33 +181,38 @@ public struct SettingsAndSyncView: View {
                         Text("30 min").tag(30)
                         Text("60 min").tag(60)
                     }
-                    .pickerStyle(.menu)
+
+                    Toggle("Real-Time IMAP IDLE Push", isOn: Binding(
+                        get: { app.settings.imapIdleEnabled },
+                        set: { val in app.updateSettings { $0.imapIdleEnabled = val } }
+                    ))
+
+                    Toggle("New Mail Notifications", isOn: Binding(
+                        get: { app.settings.notificationsEnabled },
+                        set: { val in app.updateSettings { $0.notificationsEnabled = val } }
+                    ))
+
+                    Toggle("Load Remote HTML Images", isOn: Binding(
+                        get: { app.settings.loadRemoteImages },
+                        set: { val in app.updateSettings { $0.loadRemoteImages = val } }
+                    ))
                 }
-
-                Divider()
-
-                Toggle("Real-Time IMAP IDLE Push", isOn: Binding(
-                    get: { app.settings.imapIdleEnabled },
-                    set: { val in app.updateSettings { $0.imapIdleEnabled = val } }
-                ))
-
-                Divider()
-
-                Toggle("New Mail Notifications", isOn: Binding(
-                    get: { app.settings.notificationsEnabled },
-                    set: { val in app.updateSettings { $0.notificationsEnabled = val } }
-                ))
-
-                Divider()
-
-                Toggle("Load Remote HTML Images", isOn: Binding(
-                    get: { app.settings.loadRemoteImages },
-                    set: { val in app.updateSettings { $0.loadRemoteImages = val } }
-                ))
             }
-            .padding(14)
-            .eraSurface(era, in: RoundedRectangle(cornerRadius: EraMetrics(era: era).cardRadius, style: .continuous), classicMaterial: .regularMaterial)
+            .formStyle(.grouped)
+            .navigationTitle("Settings")
+            #if !os(macOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+                .eraToolbarChrome(app.settings.era)
+            }
         }
+        #if os(macOS)
+        .frame(minWidth: 520, minHeight: 580)
+        #endif
     }
 }
 
@@ -323,81 +233,46 @@ public struct AddAccountSheetView: View {
     @State private var errorMsg: String?
     @State private var oauthAnchor = WebAuthPresentationAnchor()
 
-    private var era: AppleDesignEra { app.settings.era }
-    private var accent: Color { app.settings.accent.color }
-
     public var body: some View {
         NavigationStack {
-            ZStack {
-                EraCanvasBackdrop(era: era, accent: accent)
-
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("Quick Sign In")
-                                .font(.headline)
-                            Button {
-                                startOutlookOAuth()
-                            } label: {
-                                HStack {
-                                    Image(systemName: "person.badge.key.fill")
-                                    Text("Sign in with Outlook (OAuth 2.0 PKCE)")
-                                        .fontWeight(.semibold)
-                                    Spacer()
-                                    if isWorking { ProgressView().controlSize(.small) }
-                                }
-                                .padding(.vertical, 6)
-                            }
-                            .eraProminentButton(era, accent: .blue)
-                            .disabled(isWorking)
+            Form {
+                Section("Quick Sign In") {
+                    Button {
+                        startOutlookOAuth()
+                    } label: {
+                        HStack {
+                            Label("Sign in with Outlook (OAuth 2.0 PKCE)", systemImage: "person.badge.key.fill")
+                            Spacer()
+                            if isWorking { ProgressView().controlSize(.small) }
                         }
-                        .padding(14)
-                        .eraSurface(era, in: RoundedRectangle(cornerRadius: EraMetrics(era: era).cardRadius, style: .continuous), classicMaterial: .regularMaterial)
-
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text("Manual IMAP / SMTP")
-                                .font(.headline)
-                            TextField("Email address", text: $email)
-                                .textFieldStyle(.roundedBorder)
-                            TextField("Display name (optional)", text: $displayName)
-                                .textFieldStyle(.roundedBorder)
-                            SecureField("Password / App Password", text: $password)
-                                .textFieldStyle(.roundedBorder)
-
-                            HStack {
-                                TextField("IMAP Host (e.g. imap.larksuite.com)", text: $imapHost)
-                                    .textFieldStyle(.roundedBorder)
-                                TextField("Port", text: $imapPort)
-                                    .textFieldStyle(.roundedBorder)
-                                    .frame(width: 72)
-                            }
-                            HStack {
-                                TextField("SMTP Host (e.g. smtp.larksuite.com)", text: $smtpHost)
-                                    .textFieldStyle(.roundedBorder)
-                                TextField("Port", text: $smtpPort)
-                                    .textFieldStyle(.roundedBorder)
-                                    .frame(width: 72)
-                            }
-
-                            if let err = errorMsg {
-                                Text(err).font(.caption).foregroundStyle(.red)
-                            }
-
-                            Button {
-                                saveManualAccount()
-                            } label: {
-                                Text("Save & Sync Account")
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .eraProminentButton(era, accent: accent)
-                            .disabled(email.isEmpty || imapHost.isEmpty || smtpHost.isEmpty)
-                        }
-                        .padding(14)
-                        .eraSurface(era, in: RoundedRectangle(cornerRadius: EraMetrics(era: era).cardRadius, style: .continuous), classicMaterial: .regularMaterial)
                     }
-                    .padding(16)
+                    .disabled(isWorking)
+                }
+
+                Section("Manual IMAP / SMTP") {
+                    TextField("Email address", text: $email)
+                    TextField("Display name (optional)", text: $displayName)
+                    SecureField("Password / App Password", text: $password)
+                    HStack {
+                        TextField("IMAP Host", text: $imapHost)
+                        TextField("Port", text: $imapPort)
+                            .frame(width: 64)
+                    }
+                    HStack {
+                        TextField("SMTP Host", text: $smtpHost)
+                        TextField("Port", text: $smtpPort)
+                            .frame(width: 64)
+                    }
+                    if let err = errorMsg {
+                        Text(err).font(.caption).foregroundStyle(.red)
+                    }
+                    Button("Save & Sync Account") {
+                        saveManualAccount()
+                    }
+                    .disabled(email.isEmpty || imapHost.isEmpty || smtpHost.isEmpty)
                 }
             }
+            .formStyle(.grouped)
             .navigationTitle("Add Account")
             #if !os(macOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -406,10 +281,11 @@ public struct AddAccountSheetView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
                 }
+                .eraToolbarChrome(app.settings.era)
             }
         }
         #if os(macOS)
-        .frame(minWidth: 460, minHeight: 500)
+        .frame(minWidth: 460, minHeight: 480)
         #endif
     }
 
@@ -537,8 +413,8 @@ struct NativeQrCodeView: View {
             }
         }
         .padding(14)
-        .background(Color.white, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .shadow(color: .black.opacity(0.10), radius: 8, y: 3)
+        .background(Color.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
     }
 
     private func renderQrImage(from text: String) -> CGImage? {
@@ -571,36 +447,121 @@ public struct ConfigSyncExportView: View {
     @State private var errorMsg: String?
 
     private let pollTimer = Timer.publish(every: 1.0, on: .main, in: .common).autoconnect()
-    private var era: AppleDesignEra { app.settings.era }
     private var accent: Color { app.settings.accent.color }
 
     public var body: some View {
         NavigationStack {
-            ZStack {
-                EraCanvasBackdrop(era: era, accent: accent)
-
-                ScrollView {
-                    VStack(spacing: 16) {
-                        Picker("Transfer Mode", selection: $mode) {
-                            ForEach(ExportMode.allCases) { m in
-                                Text(m.rawValue).tag(m)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-
-                        if mode == .lanOneTime {
-                            lanExportCard
-                        } else {
-                            offlineExportCard
-                        }
-
-                        if let err = errorMsg {
-                            Text(err).font(.caption).foregroundStyle(.red)
+            Form {
+                Section {
+                    Picker("Transfer Mode", selection: $mode) {
+                        ForEach(ExportMode.allCases) { m in
+                            Text(m.rawValue).tag(m)
                         }
                     }
-                    .padding(18)
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                }
+
+                if mode == .lanOneTime {
+                    Section {
+                        VStack(spacing: 14) {
+                            HStack(spacing: 8) {
+                                Image(systemName: lanDelivered ? "checkmark.seal.fill" : "lock.shield.fill")
+                                    .foregroundStyle(lanDelivered ? .green : accent)
+                                Text(lanDelivered ? "Delivered & Wiped!" : "AES-256-GCM One-Time Pairing (\(lanRemaining)s)")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+
+                            if !lanUri.isEmpty {
+                                NativeQrCodeView(payload: lanUri)
+                                    .frame(width: 220, height: 220)
+                            }
+
+                            HStack(spacing: 12) {
+                                Button {
+                                    copyToClipboard(lanUri)
+                                    app.showStatus("Copied burnmail://pair URI")
+                                } label: {
+                                    Label("Copy URI", systemImage: "doc.on.doc")
+                                }
+                                .buttonStyle(.bordered)
+
+                                Button {
+                                    startLanSession()
+                                } label: {
+                                    Label("Regenerate", systemImage: "arrow.clockwise")
+                                }
+                                .buttonStyle(.borderedProminent)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                    } footer: {
+                        Text("Zero credentials are stored in this QR code. Your receiving device fetches the AES-256-GCM ciphertext once over LAN, then memory is wiped automatically.")
+                    }
+                } else {
+                    Section("Offline PIN Multi-Part QR") {
+                        HStack {
+                            SecureField("Optional PIN (PBKDF2 + AES-256-GCM)", text: $offlinePin)
+                            Button("Encode") {
+                                regenerateOfflineFrames()
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+
+                        if !offlineFrames.isEmpty {
+                            let idx = min(currentFrameIndex, offlineFrames.count - 1)
+                            VStack(spacing: 12) {
+                                NativeQrCodeView(payload: offlineFrames[idx])
+                                    .frame(width: 220, height: 220)
+
+                                HStack {
+                                    Button {
+                                        currentFrameIndex = max(0, currentFrameIndex - 1)
+                                    } label: {
+                                        Image(systemName: "chevron.left")
+                                    }
+                                    .disabled(currentFrameIndex == 0)
+                                    .buttonStyle(.bordered)
+
+                                    Spacer()
+                                    Text("Frame \(idx + 1) of \(offlineFrames.count)")
+                                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                                    Spacer()
+
+                                    Button {
+                                        currentFrameIndex = min(offlineFrames.count - 1, currentFrameIndex + 1)
+                                    } label: {
+                                        Image(systemName: "chevron.right")
+                                    }
+                                    .disabled(currentFrameIndex >= offlineFrames.count - 1)
+                                    .buttonStyle(.bordered)
+                                }
+
+                                ProgressView(value: Double(idx + 1), total: Double(max(1, offlineFrames.count)))
+                                    .tint(accent)
+
+                                Button {
+                                    copyToClipboard(offlineFrames[idx])
+                                    app.showStatus("Copied QR frame \(idx + 1)/\(offlineFrames.count)")
+                                } label: {
+                                    Label("Copy Frame URI", systemImage: "doc.on.doc")
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                        }
+                    }
+                }
+
+                if let err = errorMsg {
+                    Section {
+                        Text(err).font(.caption).foregroundStyle(.red)
+                    }
                 }
             }
+            .formStyle(.grouped)
             .navigationTitle("Sync & Pair QR")
             #if !os(macOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -612,6 +573,7 @@ public struct ConfigSyncExportView: View {
                         dismiss()
                     }
                 }
+                .eraToolbarChrome(app.settings.era)
             }
             .onAppear { startLanSession() }
             .onDisappear { app.core?.stopLanTransfer() }
@@ -633,103 +595,6 @@ public struct ConfigSyncExportView: View {
         #if os(macOS)
         .frame(minWidth: 460, minHeight: 540)
         #endif
-    }
-
-    private var lanExportCard: some View {
-        VStack(spacing: 14) {
-            HStack(spacing: 8) {
-                Image(systemName: lanDelivered ? "checkmark.seal.fill" : "lock.shield.fill")
-                    .foregroundStyle(lanDelivered ? .green : accent)
-                Text(lanDelivered ? "Delivered & Wiped!" : "AES-256-GCM One-Time Pairing (\(lanRemaining)s)")
-                    .font(.subheadline.weight(.semibold))
-            }
-
-            if !lanUri.isEmpty {
-                NativeQrCodeView(payload: lanUri)
-                    .frame(width: 230, height: 230)
-            }
-
-            Text("Zero credentials are stored in this QR code. Your receiving device fetches the AES-256-GCM ciphertext once over LAN, then memory is wiped automatically.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-
-            HStack(spacing: 10) {
-                Button {
-                    copyToClipboard(lanUri)
-                    app.showStatus("Copied burnmail://pair URI")
-                } label: {
-                    Label("Copy URI", systemImage: "doc.on.doc")
-                }
-                .eraSecondaryButton(era)
-
-                Button {
-                    startLanSession()
-                } label: {
-                    Label("Regenerate", systemImage: "arrow.clockwise")
-                }
-                .eraProminentButton(era, accent: accent)
-            }
-        }
-        .padding(18)
-        .frame(maxWidth: .infinity)
-        .eraSurface(era, in: RoundedRectangle(cornerRadius: EraMetrics(era: era).cardRadius, style: .continuous), classicMaterial: .regularMaterial)
-    }
-
-    private var offlineExportCard: some View {
-        VStack(spacing: 14) {
-            HStack {
-                SecureField("Optional PIN (PBKDF2 + AES-256-GCM)", text: $offlinePin)
-                    .textFieldStyle(.roundedBorder)
-                Button("Encode") {
-                    regenerateOfflineFrames()
-                }
-                .eraProminentButton(era, accent: accent)
-            }
-
-            if !offlineFrames.isEmpty {
-                let idx = min(currentFrameIndex, offlineFrames.count - 1)
-                NativeQrCodeView(payload: offlineFrames[idx])
-                    .frame(width: 230, height: 230)
-
-                HStack {
-                    Button {
-                        currentFrameIndex = max(0, currentFrameIndex - 1)
-                    } label: {
-                        Image(systemName: "chevron.left")
-                    }
-                    .disabled(currentFrameIndex == 0)
-                    .eraSecondaryButton(era)
-
-                    Spacer()
-                    Text("Frame \(idx + 1) of \(offlineFrames.count)")
-                        .font(.subheadline.weight(.semibold).monospacedDigit())
-                    Spacer()
-
-                    Button {
-                        currentFrameIndex = min(offlineFrames.count - 1, currentFrameIndex + 1)
-                    } label: {
-                        Image(systemName: "chevron.right")
-                    }
-                    .disabled(currentFrameIndex >= offlineFrames.count - 1)
-                    .eraSecondaryButton(era)
-                }
-
-                ProgressView(value: Double(idx + 1), total: Double(max(1, offlineFrames.count)))
-                    .tint(accent)
-
-                Button {
-                    copyToClipboard(offlineFrames[idx])
-                    app.showStatus("Copied QR frame \(idx + 1)/\(offlineFrames.count)")
-                } label: {
-                    Label("Copy Frame URI", systemImage: "doc.on.doc")
-                }
-                .eraSecondaryButton(era)
-            }
-        }
-        .padding(18)
-        .frame(maxWidth: .infinity)
-        .eraSurface(era, in: RoundedRectangle(cornerRadius: EraMetrics(era: era).cardRadius, style: .continuous), classicMaterial: .regularMaterial)
     }
 
     private func startLanSession() {
@@ -779,62 +644,46 @@ public struct ConfigSyncImportView: View {
     @State private var errorMessage: String?
     @State private var isWorking: Bool = false
 
-    private var era: AppleDesignEra { app.settings.era }
     private var accent: Color { app.settings.accent.color }
 
     public var body: some View {
         NavigationStack {
-            ZStack {
-                EraCanvasBackdrop(era: era, accent: accent)
-
-                VStack(alignment: .leading, spacing: 16) {
-                    Text("Paste a `burnmail://pair?...` or `burnmail://import?...` URI (multi-part frames supported).")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-
+            Form {
+                Section("burnmail:// URI or Multi-Part Frames") {
                     TextEditor(text: $uriInput)
                         .font(.system(.footnote, design: .monospaced))
-                        .frame(minHeight: 100)
-                        .scrollContentBackground(.hidden)
-                        .padding(10)
-                        .eraSurface(era, in: RoundedRectangle(cornerRadius: 14, style: .continuous), classicMaterial: .regularMaterial)
+                        .frame(minHeight: 110)
 
                     SecureField("PIN (only if encrypted offline QR)", text: $pinInput)
-                        .textFieldStyle(.roundedBorder)
 
                     if !collectedFrames.isEmpty {
                         Text("Collected \(collectedFrames.count) offline QR frame(s).")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(accent)
                     }
-
                     if let msg = statusMessage {
                         Text(msg).font(.caption).foregroundStyle(.green)
                     }
                     if let err = errorMessage {
                         Text(err).font(.caption).foregroundStyle(.red)
                     }
-
-                    HStack(spacing: 10) {
-                        Button("Add Frame") {
-                            addFrameOrImport(forceImport: false)
-                        }
-                        .eraSecondaryButton(era)
-                        .disabled(uriInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                        Button {
-                            addFrameOrImport(forceImport: true)
-                        } label: {
-                            if isWorking { ProgressView().controlSize(.small) } else { Text("Import Now") }
-                        }
-                        .eraProminentButton(era, accent: accent)
-                        .disabled(isWorking)
-                    }
-
-                    Spacer()
                 }
-                .padding(18)
+
+                Section {
+                    Button("Add Frame") {
+                        addFrameOrImport(forceImport: false)
+                    }
+                    .disabled(uriInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    Button {
+                        addFrameOrImport(forceImport: true)
+                    } label: {
+                        if isWorking { ProgressView().controlSize(.small) } else { Text("Import Now") }
+                    }
+                    .disabled(isWorking)
+                }
             }
+            .formStyle(.grouped)
             .navigationTitle("Import Configuration")
             #if !os(macOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -843,6 +692,7 @@ public struct ConfigSyncImportView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }
                 }
+                .eraToolbarChrome(app.settings.era)
             }
             .onAppear {
                 if let u = initialUri, !u.isEmpty {

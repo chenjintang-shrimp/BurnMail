@@ -49,8 +49,8 @@ public enum AppleDesignEra: String, CaseIterable, Identifiable, Codable {
 
     public var alternateAppIconName: String? {
         switch self {
-        case .liquidGlass: return "AppIconLiquidGlass"
-        case .classic18Sonoma: return nil // Default primary AppIcon is Sonoma
+        case .liquidGlass: return nil // Primary AppIconLiquidGlass
+        case .classic18Sonoma: return "AppIcon" // Alternate Sonoma/iOS 18 icon
         }
     }
 }

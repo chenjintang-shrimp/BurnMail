@@ -3,10 +3,16 @@ import SwiftUI
 public struct BurnMailRootView: View {
     @EnvironmentObject private var app: BurnMailAppState
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Namespace private var glassNS
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
-    @State private var showingMobileFolders = false
+    @State private var selectedTab: MobileTab = .inbox
     @State private var mobilePath: [MailMessageSummary] = []
+
+    enum MobileTab: Hashable {
+        case inbox
+        case mailboxes
+        case drafts
+        case search
+    }
 
     public init() {}
 
@@ -20,8 +26,10 @@ public struct BurnMailRootView: View {
             #else
             if horizontalSizeClass == .regular {
                 splitLayout
+            } else if era == .liquidGlass {
+                compactNativeTabLayout
             } else {
-                compactPhoneLayout
+                compactClassicIOS18Layout
             }
             #endif
         }
@@ -34,63 +42,313 @@ public struct BurnMailRootView: View {
         }
         .overlay(alignment: .top) {
             if let banner = app.errorBanner ?? app.statusBanner {
-                toastPill(text: banner, isError: app.errorBanner != nil)
-                    .padding(.top, 10)
+                toastBanner(text: banner, isError: app.errorBanner != nil)
+                    .padding(.top, 8)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
-        .animation(.spring(response: 0.36, dampingFraction: 0.84), value: app.settings.era)
         .animation(.spring(response: 0.32, dampingFraction: 0.85), value: app.statusBanner)
         .animation(.spring(response: 0.32, dampingFraction: 0.85), value: app.errorBanner)
     }
 
-    // MARK: - 3-Column Split Layout (macOS & iPadOS)
+    // MARK: - Native 3-Column Split View (macOS & iPadOS — 100% System AppKit/UIKit Chrome)
 
     private var splitLayout: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            sidebarView
-                .navigationSplitViewColumnWidth(min: 215, ideal: 245, max: 300)
+            sidebarList
+                .navigationTitle("BurnMail")
+                .navigationSplitViewColumnWidth(min: 170, ideal: 220, max: 280)
+                #if !os(macOS)
+                .toolbar(removing: era == .classic18Sonoma ? .sidebarToggle : nil)
+                .toolbar {
+                    if era == .classic18Sonoma {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button {
+                                withAnimation {
+                                    columnVisibility = (columnVisibility == .all) ? .doubleColumn : .all
+                                }
+                            } label: {
+                                Image(systemName: "sidebar.left")
+                                    .foregroundStyle(accent)
+                            }
+                        }
+                        .eraToolbarChrome(.classic18Sonoma)
+                    }
+                }
+                #endif
         } content: {
-            messageListColumn
-                .navigationSplitViewColumnWidth(min: 300, ideal: 350, max: 440)
+            messageListView(showSettingsButton: true)
+                .navigationTitle(currentDestinationTitle)
+                .navigationSplitViewColumnWidth(min: 220, ideal: 310, max: 420)
         } detail: {
-            detailColumn
+            detailPane
+                .frame(minWidth: 260, maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationSplitViewStyle(.balanced)
-        .background(EraCanvasBackdrop(era: era, accent: accent))
+        #if os(macOS)
+        .toolbarBackground(era == .classic18Sonoma ? .visible : .automatic, for: .windowToolbar)
+        .background(MacToolbarEraPatcher(era: era, accent: accent))
+        #else
+        .toolbarBackground(era == .classic18Sonoma ? .visible : .automatic, for: .navigationBar)
+        #endif
     }
 
-    // MARK: - Compact iPhone Layout (Dual-Era: Liquid Glass vs iOS 18)
+    // MARK: - Native iOS TabView + NavigationStack (100% System UIKit Liquid Glass on iOS 26/27 & Classic on iOS 18)
 
     #if !os(macOS)
-    private var compactPhoneLayout: some View {
-        NavigationStack(path: $mobilePath) {
-            ZStack(alignment: .bottom) {
-                EraCanvasBackdrop(era: era, accent: accent)
+    @ViewBuilder
+    private var compactNativeTabLayout: some View {
+        if #available(iOS 26.0, *) {
+            TabView(selection: $selectedTab) {
+                Tab("Inbox", systemImage: "tray.full.fill", value: MobileTab.inbox) {
+                    inboxNavigationStack
+                }
+                .badge(app.messages.filter { !$0.isRead }.count)
 
-                VStack(spacing: 0) {
-                    compactHeader
-                    compactSearchAndFilter
-                    if app.destination == .localDrafts {
-                        localDraftsListContent
-                    } else {
-                        compactMessagesScrollList
+                Tab("Mailboxes", systemImage: "folder.fill", value: MobileTab.mailboxes) {
+                    NavigationStack {
+                        sidebarList
+                            .navigationTitle("Mailboxes")
+                            .toolbar {
+                                ToolbarItem(placement: .topBarTrailing) {
+                                    Button {
+                                        app.activeSheet = .settings
+                                    } label: {
+                                        Image(systemName: "gearshape")
+                                    }
+                                }
+                            }
                     }
                 }
 
-                // Era-defining bottom chrome!
-                if era == .liquidGlass {
-                    liquidGlassFloatingBottomDock
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 8)
-                } else {
-                    classicIOS18BottomToolbar
+                Tab("Drafts", systemImage: "doc.text.fill", value: MobileTab.drafts) {
+                    NavigationStack {
+                        localDraftsList
+                            .navigationTitle("Local Drafts")
+                            .toolbar {
+                                ToolbarItem(placement: .topBarTrailing) {
+                                    Button {
+                                        app.activeSheet = .compose(draft: nil, replyTo: nil)
+                                    } label: {
+                                        Image(systemName: "square.and.pencil")
+                                    }
+                                }
+                            }
+                    }
+                }
+                .badge(app.localDrafts.count)
+
+                Tab(value: MobileTab.search, role: .search) {
+                    NavigationStack(path: $mobilePath) {
+                        searchTabList
+                            .navigationTitle("Search")
+                            .searchable(text: $app.searchText, prompt: "Search mail, senders, subjects")
+                            .navigationDestination(for: MailMessageSummary.self) { summary in
+                                MessageDetailView(summary: summary)
+                            }
+                    }
                 }
             }
-            .navigationBarHidden(true)
+            .tabBarMinimizeBehavior(.onScrollDown)
+        } else {
+            TabView(selection: $selectedTab) {
+                inboxNavigationStack
+                    .tabItem { Label("Inbox", systemImage: "tray.full.fill") }
+                    .badge(app.messages.filter { !$0.isRead }.count)
+                    .tag(MobileTab.inbox)
+
+                NavigationStack {
+                    sidebarList
+                        .navigationTitle("Mailboxes")
+                }
+                .tabItem { Label("Mailboxes", systemImage: "folder.fill") }
+                .tag(MobileTab.mailboxes)
+
+                NavigationStack {
+                    localDraftsList
+                        .navigationTitle("Local Drafts")
+                }
+                .tabItem { Label("Drafts", systemImage: "doc.text.fill") }
+                .badge(app.localDrafts.count)
+                .tag(MobileTab.drafts)
+            }
+        }
+    }
+
+    private var inboxNavigationStack: some View {
+        NavigationStack(path: $mobilePath) {
+            messageListView(showSettingsButton: true)
+                .navigationTitle(currentDestinationTitle)
+                .navigationBarTitleDisplayMode(.large)
+                .searchable(text: $app.searchText, prompt: "Search mail, senders, subjects")
+                .navigationDestination(for: MailMessageSummary.self) { summary in
+                    MessageDetailView(summary: summary)
+                }
+        }
+        .onChange(of: app.selectedMessage) { _, newMsg in
+            if let m = newMsg, mobilePath.last?.id != m.id {
+                mobilePath = [m]
+            }
+        }
+        .onAppear {
+            if let m = app.selectedMessage, mobilePath.isEmpty {
+                mobilePath = [m]
+            }
+        }
+    }
+
+    private var searchTabList: some View {
+        List {
+            if app.filteredMessages.isEmpty {
+                ContentUnavailableView.search(text: app.searchText)
+            } else {
+                ForEach(app.filteredMessages) { msg in
+                    NavigationLink(value: msg) {
+                        NativeMessageRow(message: msg, accent: accent)
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+    }
+
+    // MARK: - Classic iOS 18 Apple Mail Layout (Native NavigationStack + InsetGrouped List + Docked .bar Toolbar)
+
+    private var compactClassicIOS18Layout: some View {
+        NavigationStack(path: $mobilePath) {
+            VStack(spacing: 0) {
+                if app.destination != .localDrafts {
+                    VStack(spacing: 8) {
+                        Classic18SearchBar(text: $app.searchText, prompt: "Search", accent: accent)
+                        Classic18SegmentedControl(items: MessageFilter.allCases, selection: $app.filter) { $0.rawValue }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 4)
+                    .padding(.bottom, 8)
+                    .background(Color(uiColor: .systemGroupedBackground))
+                }
+
+                if app.destination == .localDrafts {
+                    localDraftsList
+                } else if app.filteredMessages.isEmpty {
+                    emptyStateView
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Color(uiColor: .systemGroupedBackground))
+                } else {
+                    List {
+                        ForEach(app.filteredMessages) { msg in
+                            NavigationLink(value: msg) {
+                                NativeMessageRow(message: msg, accent: accent)
+                            }
+                            .swipeActions(edge: .leading) {
+                                Button { app.toggleRead(msg) } label: {
+                                    Label(msg.isRead ? "Unread" : "Read", systemImage: msg.isRead ? "envelope.badge" : "envelope.open")
+                                }
+                                .tint(.blue)
+                            }
+                            .swipeActions(edge: .trailing) {
+                                Button { app.toggleFlag(msg) } label: {
+                                    Label(msg.isFlagged ? "Unflag" : "Flag", systemImage: msg.isFlagged ? "flag.slash" : "flag.fill")
+                                }
+                                .tint(.orange)
+                            }
+                        }
+                    }
+                    .listStyle(.insetGrouped)
+                    .refreshable {
+                        app.syncAllAccounts()
+                    }
+                }
+
+                // Classic iOS 18 Apple Mail docked full-width frosted bottom toolbar
+                VStack(spacing: 0) {
+                    Divider()
+                    HStack {
+                        Menu {
+                            Button {
+                                app.destination = .allInboxes
+                                app.reloadMessages()
+                            } label: {
+                                Label("All Inboxes", systemImage: "tray.full")
+                            }
+                            Button {
+                                app.destination = .localDrafts
+                                app.reloadLocalDrafts()
+                            } label: {
+                                Label("Local Drafts (\(app.localDrafts.count))", systemImage: "doc.text")
+                            }
+                            Divider()
+                            ForEach(app.accounts) { acc in
+                                Menu(acc.email) {
+                                    let folders = app.foldersByAccount[acc.id] ?? [
+                                        MailFolder(accountId: acc.id, folderId: "INBOX", displayName: "Inbox", role: .inbox, totalCount: 0, unreadCount: 0)
+                                    ]
+                                    ForEach(folders) { f in
+                                        Button(f.displayName) {
+                                            app.destination = .folder(accountId: acc.id, folderId: f.folderId, title: f.displayName)
+                                            app.reloadMessages()
+                                        }
+                                    }
+                                }
+                            }
+                            Divider()
+                            Button {
+                                app.activeSheet = .configSyncExport
+                            } label: {
+                                Label("Export / Pair QR", systemImage: "qrcode")
+                            }
+                        } label: {
+                            Image(systemName: "folder")
+                                .font(.system(size: 19))
+                                .foregroundStyle(accent)
+                        }
+
+                        Spacer()
+
+                        VStack(spacing: 1) {
+                            Text(app.isSyncing ? "Checking for Mail…" : "Updated Just Now")
+                                .font(.caption2.weight(.semibold))
+                            let unread = app.messages.filter { !$0.isRead }.count
+                            Text("\(unread) Unread • \(app.localDrafts.count) Drafts")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        Button {
+                            app.activeSheet = .compose(draft: nil, replyTo: nil)
+                        } label: {
+                            Image(systemName: "square.and.pencil")
+                                .font(.system(size: 20))
+                                .foregroundStyle(accent)
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 10)
+                    .background(.bar)
+                }
+            }
+            .navigationTitle(currentDestinationTitle)
+            .navigationBarTitleDisplayMode(.large)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbar {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        app.syncAllAccounts()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    Button {
+                        app.activeSheet = .settings
+                    } label: {
+                        Image(systemName: "gearshape")
+                    }
+                }
+                .eraToolbarChrome(.classic18Sonoma)
+            }
             .navigationDestination(for: MailMessageSummary.self) { summary in
                 MessageDetailView(summary: summary)
-                    .environmentObject(app)
             }
         }
         .onChange(of: app.selectedMessage) { _, newMsg in
@@ -103,383 +361,61 @@ public struct BurnMailRootView: View {
                 mobilePath = [m]
             }
         }
-        .sheet(isPresented: $showingMobileFolders) {
-            NavigationStack {
-                sidebarView
-                    .navigationTitle("Mailboxes")
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") { showingMobileFolders = false }
-                        }
-                    }
-            }
-            .presentationDetents([.medium, .large])
-        }
-    }
-
-    private var compactHeader: some View {
-        HStack(spacing: 12) {
-            Button {
-                showingMobileFolders = true
-            } label: {
-                Image(systemName: "line.3.horizontal")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(era == .liquidGlass ? Color.primary : accent)
-                    .frame(width: 38, height: 38)
-            }
-            .buttonStyle(.plain)
-            .modifier(HeaderButtonEraModifier(era: era))
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(currentDestinationTitle)
-                    .font(.system(size: era == .liquidGlass ? 24 : 23, weight: .bold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.82)
-
-                HStack(spacing: 6) {
-                    Text(subtitleSummary)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    eraBadgeTag
-                }
-            }
-
-            Spacer(minLength: 4)
-
-            EraGlassCluster(era: era, spacing: 8) {
-                HStack(spacing: era == .liquidGlass ? 8 : 4) {
-                    Button {
-                        app.syncAllAccounts()
-                    } label: {
-                        Image(systemName: app.isSyncing ? "arrow.triangle.2.circlepath.circle.fill" : "arrow.clockwise")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(era == .liquidGlass ? Color.primary : accent)
-                            .frame(width: 36, height: 36)
-                    }
-                    .buttonStyle(.plain)
-                    .modifier(HeaderButtonEraModifier(era: era))
-
-                    Button {
-                        app.activeSheet = .settings
-                    } label: {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(era == .liquidGlass ? Color.primary : accent)
-                            .frame(width: 36, height: 36)
-                    }
-                    .buttonStyle(.plain)
-                    .modifier(HeaderButtonEraModifier(era: era))
-                }
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 10)
-        .padding(.bottom, 8)
-    }
-
-    private var compactSearchAndFilter: some View {
-        VStack(spacing: era == .liquidGlass ? 10 : 8) {
-            // Search field
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
-                TextField("Search mail, senders, subjects", text: $app.searchText)
-                    .textFieldStyle(.plain)
-                    .autocorrectionDisabled()
-                if !app.searchText.isEmpty {
-                    Button {
-                        app.searchText = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, era == .liquidGlass ? 11 : 9)
-            .eraSurface(
-                era,
-                in: RoundedRectangle(cornerRadius: era == .liquidGlass ? 22 : 11, style: .continuous),
-                interactive: false,
-                classicMaterial: .regularMaterial
-            )
-
-            // Era-specific filter control
-            if era == .liquidGlass {
-                EraGlassCluster(era: .liquidGlass, spacing: 8) {
-                    HStack(spacing: 8) {
-                        ForEach(MessageFilter.allCases) { item in
-                            let selected = app.filter == item
-                            Button {
-                                withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
-                                    app.filter = item
-                                }
-                            } label: {
-                                HStack(spacing: 5) {
-                                    if item == .unread {
-                                        Circle()
-                                            .fill(selected ? Color.white : accent)
-                                            .frame(width: 6, height: 6)
-                                    } else if item == .flagged {
-                                        Image(systemName: "flag.fill")
-                                            .font(.caption2)
-                                    }
-                                    Text(item.rawValue)
-                                        .font(.subheadline.weight(selected ? .semibold : .medium))
-                                }
-                                .foregroundStyle(selected ? .white : .primary)
-                                .padding(.horizontal, 15)
-                                .padding(.vertical, 8)
-                            }
-                            .buttonStyle(.plain)
-                            .eraSurface(
-                                .liquidGlass,
-                                in: Capsule(),
-                                tint: selected ? accent.opacity(0.82) : nil,
-                                interactive: true
-                            )
-                            .eraGlassId("filter-\(item.rawValue)", in: glassNS, era: .liquidGlass)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                }
-            } else {
-                Picker("Filter", selection: $app.filter) {
-                    ForEach(MessageFilter.allCases) { item in
-                        Text(item.rawValue).tag(item)
-                    }
-                }
-                .pickerStyle(.segmented)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 10)
-    }
-
-    private var compactMessagesScrollList: some View {
-        ScrollView {
-            LazyVStack(spacing: era == .liquidGlass ? 10 : 0) {
-                if app.filteredMessages.isEmpty {
-                    emptyInboxCard
-                        .padding(.top, 40)
-                } else if era == .liquidGlass {
-                    ForEach(app.filteredMessages) { msg in
-                        Button {
-                            app.selectMessage(msg)
-                            mobilePath = [msg]
-                        } label: {
-                            MessageRowCard(message: msg, era: .liquidGlass, accent: accent, isSelected: false)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                } else {
-                    // Classic iOS 18 Inset Grouped list card
-                    VStack(spacing: 0) {
-                        ForEach(Array(app.filteredMessages.enumerated()), id: \.element.id) { idx, msg in
-                            Button {
-                                app.selectMessage(msg)
-                                mobilePath = [msg]
-                            } label: {
-                                MessageRowCard(message: msg, era: .classic18Sonoma, accent: accent, isSelected: false)
-                            }
-                            .buttonStyle(.plain)
-                            if idx < app.filteredMessages.count - 1 {
-                                Divider().padding(.leading, 64)
-                            }
-                        }
-                    }
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 4)
-            .padding(.bottom, era == .liquidGlass ? 92 : 68)
-        }
-        .refreshable {
-            app.syncAllAccounts()
-        }
-    }
-
-    /// Signature iOS 26 / Liquid Glass floating concentric capsule dock with optical refraction.
-    private var liquidGlassFloatingBottomDock: some View {
-        EraGlassCluster(era: .liquidGlass, spacing: 12) {
-            HStack(spacing: 10) {
-                HStack(spacing: 4) {
-                    dockPillButton(
-                        icon: "tray.full.fill",
-                        label: "Inbox",
-                        active: app.destination == .allInboxes
-                    ) {
-                        app.destination = .allInboxes
-                        app.reloadMessages()
-                    }
-                    dockPillButton(
-                        icon: "doc.text.fill",
-                        label: "Drafts",
-                        active: app.destination == .localDrafts
-                    ) {
-                        app.destination = .localDrafts
-                        app.reloadLocalDrafts()
-                    }
-                    dockPillButton(
-                        icon: "qrcode",
-                        label: "Sync",
-                        active: false
-                    ) {
-                        app.activeSheet = .configSyncExport
-                    }
-                }
-                .padding(5)
-                .eraSurface(.liquidGlass, in: Capsule(), interactive: true)
-                .eraGlassId("dock-nav", in: glassNS, era: .liquidGlass)
-
-                Spacer(minLength: 4)
-
-                // Prominent floating Liquid Glass compose capsule
-                Button {
-                    app.activeSheet = .compose(draft: nil, replyTo: nil)
-                } label: {
-                    Image(systemName: "square.and.pencil")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 54, height: 54)
-                }
-                .buttonStyle(.plain)
-                .eraSurface(.liquidGlass, in: Circle(), tint: accent.opacity(0.88), interactive: true)
-                .eraGlassId("dock-compose", in: glassNS, era: .liquidGlass)
-            }
-        }
-    }
-
-    private func dockPillButton(icon: String, label: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: icon)
-                    .font(.system(size: 14, weight: .semibold))
-                if active {
-                    Text(label)
-                        .font(.subheadline.weight(.semibold))
-                }
-            }
-            .foregroundStyle(active ? accent : .primary)
-            .padding(.horizontal, active ? 14 : 12)
-            .padding(.vertical, 10)
-            .background {
-                if active {
-                    Capsule().fill(accent.opacity(0.16))
-                }
-            }
-        }
-        .buttonStyle(.plain)
-    }
-
-    /// Signature Classic iOS 18 docked translucent Mail bottom toolbar.
-    private var classicIOS18BottomToolbar: some View {
-        VStack(spacing: 0) {
-            Divider()
-            HStack {
-                Button {
-                    app.activeSheet = .configSyncExport
-                } label: {
-                    Image(systemName: "qrcode")
-                        .font(.system(size: 18))
-                        .foregroundStyle(accent)
-                }
-
-                Spacer()
-
-                VStack(spacing: 1) {
-                    Text(app.isSyncing ? "Checking for Mail…" : "Updated Just Now")
-                        .font(.caption2.weight(.semibold))
-                    let unread = app.messages.filter { !$0.isRead }.count
-                    Text("\(unread) Unread • \(app.localDrafts.count) Drafts")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer()
-
-                Button {
-                    app.activeSheet = .compose(draft: nil, replyTo: nil)
-                } label: {
-                    Image(systemName: "square.and.pencil")
-                        .font(.system(size: 19))
-                        .foregroundStyle(accent)
-                }
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, 10)
-            .padding(.bottom, 10)
-            .background(.bar)
-        }
     }
     #endif
 
-    // MARK: - Sidebar (macOS / iPadOS / Mobile Sheet)
+    // MARK: - Native Sidebar List (macOS / iPadOS / iOS Mailboxes Tab)
 
-    private var sidebarView: some View {
+    private var sidebarList: some View {
         List(selection: Binding<SidebarDestination?>(
             get: { app.destination },
             set: { newVal in
                 if let v = newVal {
                     app.destination = v
                     app.reloadMessages()
-                    showingMobileFolders = false
+                    #if !os(macOS)
+                    if horizontalSizeClass == .compact {
+                        selectedTab = (v == .localDrafts) ? .drafts : .inbox
+                    }
+                    #endif
                 }
             }
         )) {
-            Section {
-                HStack(spacing: 10) {
-                    EraAppIconBadge(era: era, size: 36)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("BurnMail")
-                            .font(.headline)
-                        Text(era.title)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                }
-                .padding(.vertical, 4)
-                .listRowBackground(Color.clear)
-            }
-
             Section("Smart Mailboxes") {
-                Label {
-                    HStack {
-                        Text("All Inboxes")
-                        Spacer()
-                        let unread = app.messages.filter { !$0.isRead }.count
-                        if unread > 0 {
-                            Text("\(unread)")
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(accent.opacity(0.16), in: Capsule())
-                                .foregroundStyle(accent)
+                NavigationLink(value: SidebarDestination.allInboxes) {
+                    Label {
+                        HStack {
+                            Text("All Inboxes")
+                            Spacer()
+                            let unread = app.messages.filter { !$0.isRead }.count
+                            if unread > 0 {
+                                Text("\(unread)")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
                         }
+                    } icon: {
+                        Image(systemName: "tray.full.fill")
+                            .foregroundStyle(accent)
                     }
-                } icon: {
-                    Image(systemName: "tray.full.fill")
-                        .foregroundStyle(accent)
                 }
                 .tag(SidebarDestination.allInboxes)
 
-                Label {
-                    HStack {
-                        Text("Local Drafts")
-                        Spacer()
-                        if !app.localDrafts.isEmpty {
-                            Text("\(app.localDrafts.count)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                NavigationLink(value: SidebarDestination.localDrafts) {
+                    Label {
+                        HStack {
+                            Text("Local Drafts")
+                            Spacer()
+                            if !app.localDrafts.isEmpty {
+                                Text("\(app.localDrafts.count)")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
                         }
+                    } icon: {
+                        Image(systemName: "doc.text.fill")
+                            .foregroundStyle(.orange)
                     }
-                } icon: {
-                    Image(systemName: "doc.text.fill")
-                        .foregroundStyle(.orange)
                 }
                 .tag(SidebarDestination.localDrafts)
             }
@@ -490,212 +426,257 @@ public struct BurnMailRootView: View {
                         MailFolder(accountId: account.id, folderId: "INBOX", displayName: "Inbox", role: .inbox, totalCount: 0, unreadCount: 0)
                     ]
                     ForEach(folders) { folder in
-                        Label {
-                            HStack {
-                                Text(folder.displayName)
-                                Spacer()
-                                if folder.unreadCount > 0 {
-                                    Text("\(folder.unreadCount)")
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(.secondary)
+                        let dest = SidebarDestination.folder(accountId: account.id, folderId: folder.folderId, title: folder.displayName)
+                        NavigationLink(value: dest) {
+                            Label {
+                                HStack {
+                                    Text(folder.displayName)
+                                    Spacer()
+                                    if folder.unreadCount > 0 {
+                                        Text("\(folder.unreadCount)")
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
+                            } icon: {
+                                Image(systemName: folder.role.systemImage)
+                                    .foregroundStyle(accent)
                             }
-                        } icon: {
-                            Image(systemName: folder.role.systemImage)
                         }
-                        .tag(SidebarDestination.folder(accountId: account.id, folderId: folder.folderId, title: folder.displayName))
+                        .tag(dest)
                     }
                 }
             }
 
             Section("Quick Actions") {
                 Button {
-                    showingMobileFolders = false
                     app.activeSheet = .configSyncExport
                 } label: {
                     Label("Export / Pair QR", systemImage: "qrcode")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+
                 Button {
-                    showingMobileFolders = false
                     app.activeSheet = .configSyncImport(initialUri: nil)
                 } label: {
                     Label("Import burnmail://", systemImage: "qrcode.viewfinder")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+
                 Button {
-                    showingMobileFolders = false
                     app.activeSheet = .settings
                 } label: {
-                    Label("Era & Preferences", systemImage: "sparkles")
+                    Label("Settings", systemImage: "gearshape")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
             }
         }
+        #if os(macOS)
         .listStyle(.sidebar)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    app.activeSheet = .compose(draft: nil, replyTo: nil)
-                } label: {
-                    Label("New Mail", systemImage: "square.and.pencil")
-                }
-            }
-        }
+        #else
+        .listStyle(.insetGrouped)
+        #endif
     }
 
-    // MARK: - Message List Column (macOS & iPadOS)
+    // MARK: - Native Message List (100% System UIKit/AppKit List + Toolbar + Swipe Actions)
 
-    private var messageListColumn: some View {
-        VStack(spacing: 0) {
-            VStack(spacing: 10) {
-                HStack(alignment: .center, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(currentDestinationTitle)
-                            .font(.title2.bold())
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                        HStack(spacing: 6) {
-                            Text(subtitleSummary)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                            eraBadgeTag
+    @ViewBuilder
+    private func messageListView(showSettingsButton: Bool) -> some View {
+        Group {
+            if app.destination == .localDrafts {
+                localDraftsList
+            } else if app.filteredMessages.isEmpty {
+                emptyStateView
+            } else {
+                #if os(macOS)
+                VStack(spacing: 0) {
+                    if era == .classic18Sonoma {
+                        VStack(spacing: 8) {
+                            Classic18SearchBar(text: $app.searchText, prompt: "Search messages", accent: accent)
+                            Classic18SegmentedControl(items: MessageFilter.allCases, selection: $app.filter) { $0.rawValue }
                         }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        Divider()
                     }
-                    Spacer(minLength: 4)
-                    EraGlassCluster(era: era, spacing: 8) {
-                        HStack(spacing: 6) {
-                            Button {
-                                app.syncAllAccounts()
-                            } label: {
-                                Image(systemName: "arrow.clockwise")
-                                    .frame(width: 32, height: 32)
-                            }
-                            .buttonStyle(.plain)
-                            .eraSurface(era, in: Circle(), interactive: true, classicMaterial: .regularMaterial)
-                            .help("Sync Mail")
 
-                            Button {
-                                app.activeSheet = .compose(draft: nil, replyTo: nil)
-                            } label: {
-                                Image(systemName: "square.and.pencil")
-                                    .foregroundStyle(.white)
-                                    .frame(width: 34, height: 34)
-                            }
-                            .buttonStyle(.plain)
-                            .eraSurface(era, in: Circle(), tint: accent.opacity(0.9), interactive: true)
-                            .help("New Mail")
+                    List(app.filteredMessages, selection: Binding<MailMessageSummary?>(
+                        get: { app.selectedMessage },
+                        set: { newVal in
+                            if let m = newVal { app.selectMessage(m) }
                         }
-                    }
-                }
-
-                // Filter bar tailored per Apple era
-                if era == .liquidGlass {
-                    EraGlassCluster(era: .liquidGlass, spacing: 8) {
-                        HStack(spacing: 6) {
-                            ForEach(MessageFilter.allCases) { item in
-                                let selected = app.filter == item
+                    )) { msg in
+                        NativeMessageRow(message: msg, accent: accent)
+                            .tag(msg)
+                            .swipeActions(edge: .leading) {
                                 Button {
-                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-                                        app.filter = item
-                                    }
+                                    app.toggleRead(msg)
                                 } label: {
-                                    Text(item.rawValue)
-                                        .font(.subheadline.weight(selected ? .semibold : .medium))
-                                        .foregroundStyle(selected ? .white : .primary)
-                                        .padding(.horizontal, 13)
-                                        .padding(.vertical, 6)
+                                    Label(msg.isRead ? "Unread" : "Read", systemImage: msg.isRead ? "envelope.badge" : "envelope.open")
+                                }
+                                .tint(.blue)
+                            }
+                            .swipeActions(edge: .trailing) {
+                                Button {
+                                    app.toggleFlag(msg)
+                                } label: {
+                                    Label(msg.isFlagged ? "Unflag" : "Flag", systemImage: msg.isFlagged ? "flag.slash" : "flag.fill")
+                                }
+                                .tint(.orange)
+                            }
+                    }
+                    .listStyle(.inset)
+                }
+                .modifier(OptionalNativeSearchableModifier(enabled: era == .liquidGlass, text: $app.searchText, prompt: "Search messages"))
+                #else
+                VStack(spacing: 0) {
+                    if horizontalSizeClass == .regular && era == .classic18Sonoma {
+                        VStack(spacing: 8) {
+                            Classic18SearchBar(text: $app.searchText, prompt: "Search messages", accent: accent)
+                            Classic18SegmentedControl(items: MessageFilter.allCases, selection: $app.filter) { $0.rawValue }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .background(Color(uiColor: .systemGroupedBackground))
+                    }
+
+                    List {
+                        ForEach(app.filteredMessages) { msg in
+                            if horizontalSizeClass == .regular {
+                                Button {
+                                    app.selectMessage(msg)
+                                } label: {
+                                    NativeMessageRow(message: msg, accent: accent)
                                 }
                                 .buttonStyle(.plain)
-                                .eraSurface(.liquidGlass, in: Capsule(), tint: selected ? accent.opacity(0.84) : nil, interactive: true)
+                                .listRowBackground(
+                                    app.selectedMessage?.id == msg.id
+                                        ? (era == .classic18Sonoma ? accent.opacity(0.22) : accent.opacity(0.14))
+                                        : nil
+                                )
+                                .swipeActions(edge: .leading) {
+                                    Button { app.toggleRead(msg) } label: {
+                                        Label(msg.isRead ? "Unread" : "Read", systemImage: msg.isRead ? "envelope.badge" : "envelope.open")
+                                    }
+                                    .tint(.blue)
+                                }
+                                .swipeActions(edge: .trailing) {
+                                    Button { app.toggleFlag(msg) } label: {
+                                        Label(msg.isFlagged ? "Unflag" : "Flag", systemImage: msg.isFlagged ? "flag.slash" : "flag.fill")
+                                    }
+                                    .tint(.orange)
+                                }
+                            } else {
+                                NavigationLink(value: msg) {
+                                    NativeMessageRow(message: msg, accent: accent)
+                                }
+                                .swipeActions(edge: .leading) {
+                                    Button { app.toggleRead(msg) } label: {
+                                        Label(msg.isRead ? "Unread" : "Read", systemImage: msg.isRead ? "envelope.badge" : "envelope.open")
+                                    }
+                                    .tint(.blue)
+                                }
+                                .swipeActions(edge: .trailing) {
+                                    Button { app.toggleFlag(msg) } label: {
+                                        Label(msg.isFlagged ? "Unflag" : "Flag", systemImage: msg.isFlagged ? "flag.slash" : "flag.fill")
+                                    }
+                                    .tint(.orange)
+                                }
                             }
-                            Spacer()
-                            Button {
-                                app.activeSheet = .settings
-                            } label: {
-                                Image(systemName: "gearshape.fill")
-                                    .padding(7)
-                            }
-                            .buttonStyle(.plain)
-                            .eraSurface(.liquidGlass, in: Circle(), interactive: true)
                         }
                     }
-                } else {
-                    HStack(spacing: 8) {
-                        Picker("Filter", selection: $app.filter) {
-                            ForEach(MessageFilter.allCases) { item in
-                                Text(item.rawValue).tag(item)
-                            }
+                    .listStyle(.insetGrouped)
+                    .refreshable {
+                        app.syncAllAccounts()
+                    }
+                }
+                .modifier(OptionalNativeSearchableModifier(enabled: era == .liquidGlass, text: $app.searchText, prompt: "Search messages"))
+                #endif
+            }
+        }
+        .toolbar {
+            #if !os(macOS)
+            if horizontalSizeClass == .regular && era == .classic18Sonoma && columnVisibility != .all {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        withAnimation {
+                            columnVisibility = .all
                         }
-                        .pickerStyle(.segmented)
+                    } label: {
+                        Image(systemName: "sidebar.left")
+                            .foregroundStyle(accent)
+                    }
+                }
+                .eraToolbarChrome(.classic18Sonoma)
+            }
+            #endif
 
+            ToolbarItemGroup(placement: .primaryAction) {
+                Menu {
+                    Picker("Filter", selection: $app.filter) {
+                        ForEach(MessageFilter.allCases) { item in
+                            Text(item.rawValue).tag(item)
+                        }
+                    }
+                    Divider()
+                    Button {
+                        app.syncAllAccounts()
+                    } label: {
+                        Label("Sync Now", systemImage: "arrow.clockwise")
+                    }
+                    Button {
+                        app.activeSheet = .configSyncExport
+                    } label: {
+                        Label("Export / Pair QR", systemImage: "qrcode")
+                    }
+                    if showSettingsButton {
                         Button {
                             app.activeSheet = .settings
                         } label: {
-                            Image(systemName: "gearshape")
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 12)
-            .padding(.bottom, 10)
-
-            Divider().opacity(era == .liquidGlass ? 0.35 : 0.8)
-
-            if app.destination == .localDrafts {
-                localDraftsListContent
-            } else if app.filteredMessages.isEmpty {
-                ScrollView {
-                    emptyInboxCard
-                        .padding(20)
-                }
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: era == .liquidGlass ? 8 : 2) {
-                        ForEach(app.filteredMessages) { msg in
-                            Button {
-                                app.selectMessage(msg)
-                            } label: {
-                                MessageRowCard(
-                                    message: msg,
-                                    era: era,
-                                    accent: accent,
-                                    isSelected: app.selectedMessage?.id == msg.id
-                                )
-                            }
-                            .buttonStyle(.plain)
+                            Label("Settings", systemImage: "gearshape")
                         }
                     }
-                    .padding(era == .liquidGlass ? 12 : 8)
+                } label: {
+                    Image(systemName: app.filter == .all ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
                 }
+
+                Button {
+                    app.activeSheet = .compose(draft: nil, replyTo: nil)
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                }
+                .help("New Message")
             }
+            .eraToolbarChrome(era)
         }
-        .searchable(text: $app.searchText, prompt: "Search messages")
     }
 
-    private var localDraftsListContent: some View {
-        ScrollView {
-            LazyVStack(spacing: 10) {
-                if app.localDrafts.isEmpty {
-                    VStack(spacing: 12) {
-                        Image(systemName: "doc.text")
-                            .font(.system(size: 36))
-                            .foregroundStyle(.secondary)
-                        Text("No Offline Drafts")
-                            .font(.headline)
-                        Text("Drafts saved in Compose are stored locally in SQLite so you can keep writing offline.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .padding(32)
-                } else {
+    private var localDraftsList: some View {
+        Group {
+            if app.localDrafts.isEmpty {
+                ContentUnavailableView(
+                    "No Offline Drafts",
+                    systemImage: "doc.text",
+                    description: Text("Drafts saved in Compose are persisted locally in SQLite so you can keep editing offline.")
+                )
+            } else {
+                List {
                     ForEach(app.localDrafts) { draft in
-                        HStack(alignment: .top, spacing: 12) {
+                        Button {
+                            let full = (try? app.core?.getLocalDraft(id: draft.id)) ?? draft
+                            app.activeSheet = .compose(draft: full, replyTo: nil)
+                        } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
                                     Text(draft.subject.isEmpty ? "(No Subject)" : draft.subject)
                                         .font(.headline)
+                                        .foregroundStyle(.primary)
                                     Spacer()
                                     Text(draft.format.label)
                                         .font(.caption2.weight(.semibold))
@@ -712,111 +693,69 @@ public struct BurnMailRootView: View {
                                     .foregroundStyle(.secondary)
                                     .lineLimit(2)
                             }
+                            .padding(.vertical, 4)
+                        }
+                        .swipeActions(edge: .trailing) {
                             Button(role: .destructive) {
                                 app.deleteDraft(draft)
                             } label: {
-                                Image(systemName: "trash")
-                                    .foregroundStyle(.red)
+                                Label("Delete", systemImage: "trash")
                             }
-                            .buttonStyle(.plain)
-                        }
-                        .padding(14)
-                        .eraSurface(era, in: RoundedRectangle(cornerRadius: EraMetrics(era: era).rowCornerRadius, style: .continuous), interactive: true, classicMaterial: .regularMaterial)
-                        .onTapGesture {
-                            let full = (try? app.core?.getLocalDraft(id: draft.id)) ?? draft
-                            app.activeSheet = .compose(draft: full, replyTo: nil)
                         }
                     }
                 }
+                #if !os(macOS)
+                .listStyle(.insetGrouped)
+                #endif
             }
-            .padding(16)
-            .padding(.bottom, 84)
         }
     }
 
-    // MARK: - Detail Column
+    // MARK: - Detail Pane
 
     @ViewBuilder
-    private var detailColumn: some View {
+    private var detailPane: some View {
         if let summary = app.selectedMessage {
             MessageDetailView(summary: summary)
         } else {
-            VStack(spacing: 16) {
-                EraAppIconBadge(era: era, size: 72)
-                Text("Select a Message")
-                    .font(.title3.weight(.semibold))
+            ContentUnavailableView {
+                Label("No Message Selected", systemImage: "envelope.open")
+            } description: {
                 Text("Zero-WebView CoreGraphics HTML rendering powered by burnmail_core.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                HStack(spacing: 10) {
-                    Button {
-                        app.activeSheet = .compose(draft: nil, replyTo: nil)
-                    } label: {
-                        Label("New Mail", systemImage: "square.and.pencil")
-                    }
-                    .eraProminentButton(era, accent: accent)
-
-                    Button {
-                        app.activeSheet = .settings
-                    } label: {
-                        Label("Switch Era", systemImage: "sparkles")
-                    }
-                    .eraSecondaryButton(era)
+            } actions: {
+                Button {
+                    app.activeSheet = .compose(draft: nil, replyTo: nil)
+                } label: {
+                    Label("New Message", systemImage: "square.and.pencil")
                 }
+                .buttonStyle(.borderedProminent)
             }
-            .padding(32)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
-    // MARK: - Shared Helpers
-
-    private var emptyInboxCard: some View {
-        VStack(spacing: 14) {
-            EraAppIconBadge(era: era, size: 60)
-            Text(app.accounts.isEmpty ? "No Account Connected" : "All Caught Up")
-                .font(.headline)
+    private var emptyStateView: some View {
+        ContentUnavailableView {
+            Label(
+                app.accounts.isEmpty ? "No Account Connected" : "All Caught Up",
+                systemImage: app.accounts.isEmpty ? "envelope.badge.shield.half.filled" : "checkmark.circle"
+            )
+        } description: {
             Text(app.accounts.isEmpty
-                 ? "Sign in with Outlook OAuth 2.0, add an IMAP/SMTP account, or scan a burnmail:// pairing QR from another device."
+                 ? "Sign in with Outlook OAuth 2.0, add an IMAP/SMTP account, or import a burnmail:// QR from another device."
                  : "No messages match the current filter.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            VStack(spacing: 10) {
-                if app.accounts.isEmpty {
-                    Button {
-                        app.activeSheet = .addAccount
-                    } label: {
-                        Label("Add Account", systemImage: "plus")
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity)
-                    }
-                    .eraProminentButton(era, accent: accent)
-
-                    Button {
-                        app.activeSheet = .configSyncImport(initialUri: nil)
-                    } label: {
-                        Label("Import QR", systemImage: "qrcode")
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity)
-                    }
-                    .eraSecondaryButton(era)
+        } actions: {
+            if app.accounts.isEmpty {
+                Button("Add Account") {
+                    app.activeSheet = .addAccount
                 }
-            }
-            .frame(maxWidth: 220)
-        }
-        .padding(24)
-        .frame(maxWidth: .infinity)
-        .eraSurface(era, in: RoundedRectangle(cornerRadius: EraMetrics(era: era).cardRadius, style: .continuous), classicMaterial: .regularMaterial)
-    }
+                .buttonStyle(.borderedProminent)
 
-    private var eraBadgeTag: some View {
-        Text(era == .liquidGlass ? "Liquid Glass" : "Classic 18")
-            .font(.caption2.weight(.semibold))
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .foregroundStyle(accent)
-            .background(accent.opacity(0.14), in: Capsule())
+                Button("Import QR") {
+                    app.activeSheet = .configSyncImport(initialUri: nil)
+                }
+                .buttonStyle(.bordered)
+            }
+        }
     }
 
     private var currentDestinationTitle: String {
@@ -827,12 +766,7 @@ public struct BurnMailRootView: View {
         }
     }
 
-    private var subtitleSummary: String {
-        let unread = app.messages.filter { !$0.isRead }.count
-        return "\(app.messages.count) msgs • \(unread) unread"
-    }
-
-    private func toastPill(text: String, isError: Bool) -> some View {
+    private func toastBanner(text: String, isError: Bool) -> some View {
         HStack(spacing: 8) {
             Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                 .foregroundStyle(isError ? .red : accent)
@@ -842,8 +776,8 @@ public struct BurnMailRootView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .eraSurface(era, in: Capsule(), tint: isError ? Color.red.opacity(0.18) : nil, interactive: false, classicMaterial: .regularMaterial)
-        .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
+        .background(.regularMaterial, in: Capsule())
+        .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
         .onTapGesture {
             app.errorBanner = nil
             app.statusBanner = nil
@@ -867,29 +801,22 @@ public struct BurnMailRootView: View {
     }
 }
 
-// MARK: - Message Row Card (Distinct per Era)
+// MARK: - Native Apple Mail Row Cell
 
-struct MessageRowCard: View {
+struct NativeMessageRow: View {
     let message: MailMessageSummary
-    let era: AppleDesignEra
     let accent: Color
-    let isSelected: Bool
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            // Unread dot + Sender monogram avatar
+        HStack(alignment: .top, spacing: 11) {
             ZStack(alignment: .topLeading) {
                 Circle()
                     .fill(avatarGradient)
-                    .frame(width: EraMetrics(era: era).avatarSize, height: EraMetrics(era: era).avatarSize)
+                    .frame(width: 38, height: 38)
                     .overlay(
                         Text(avatarInitials)
-                            .font(.system(size: 14, weight: .semibold, design: .rounded))
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
                             .foregroundStyle(.white)
-                    )
-                    .overlay(
-                        Circle()
-                            .strokeBorder(Color.white.opacity(era == .liquidGlass ? 0.38 : 0.15), lineWidth: 1)
                     )
 
                 if !message.isRead {
@@ -905,7 +832,7 @@ struct MessageRowCard: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text(message.from.shortName)
                         .font(.subheadline.weight(message.isRead ? .medium : .bold))
-                        .foregroundStyle(isSelected && era == .classic18Sonoma ? .white : .primary)
+                        .foregroundStyle(.primary)
                         .lineLimit(1)
 
                     Spacer(minLength: 6)
@@ -923,24 +850,21 @@ struct MessageRowCard: View {
                         Text(message.formattedShortDate)
                             .font(.caption)
                     }
-                    .foregroundStyle(isSelected && era == .classic18Sonoma ? .white.opacity(0.85) : .secondary)
+                    .foregroundStyle(.secondary)
                 }
 
                 Text(message.subject.isEmpty ? "(No Subject)" : message.subject)
                     .font(.subheadline.weight(message.isRead ? .regular : .semibold))
-                    .foregroundStyle(isSelected && era == .classic18Sonoma ? .white : .primary)
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
 
                 Text(message.snippet)
                     .font(.caption)
-                    .foregroundStyle(isSelected && era == .classic18Sonoma ? .white.opacity(0.85) : .secondary)
+                    .foregroundStyle(.secondary)
                     .lineLimit(2)
             }
         }
-        .padding(.horizontal, era == .liquidGlass ? 14 : 12)
-        .padding(.vertical, era == .liquidGlass ? 12 : 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(RowEraContainerModifier(era: era, isSelected: isSelected, accent: accent))
+        .padding(.vertical, 3)
     }
 
     private var avatarInitials: String {
@@ -963,57 +887,5 @@ struct MessageRowCard: View {
         ]
         let pair = palettes[hash % palettes.count]
         return LinearGradient(colors: [pair.0, pair.1], startPoint: .topLeading, endPoint: .bottomTrailing)
-    }
-}
-
-private struct HeaderButtonEraModifier: ViewModifier {
-    let era: AppleDesignEra
-
-    func body(content: Content) -> some View {
-        if era == .liquidGlass {
-            content.eraSurface(.liquidGlass, in: Circle(), interactive: true)
-        } else {
-            content
-        }
-    }
-}
-
-private struct RowEraContainerModifier: ViewModifier {
-    let era: AppleDesignEra
-    let isSelected: Bool
-    let accent: Color
-    @Environment(\.colorScheme) private var colorScheme
-
-    func body(content: Content) -> some View {
-        switch era {
-        case .liquidGlass:
-            // Per Apple HIG: keep scrolling content layer crisp translucent cards so
-            // floating Liquid Glass navigation/filter/dock bars refract above it cleanly.
-            content
-                .background(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .fill(
-                            isSelected
-                                ? accent.opacity(colorScheme == .dark ? 0.24 : 0.14)
-                                : (colorScheme == .dark ? Color.white.opacity(0.075) : Color.white.opacity(0.84))
-                        )
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .strokeBorder(
-                            isSelected
-                                ? accent.opacity(0.55)
-                                : Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.06),
-                            lineWidth: isSelected ? 1.2 : 0.6
-                        )
-                )
-                .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.22 : 0.045), radius: 8, y: 2)
-        case .classic18Sonoma:
-            content
-                .background(
-                    isSelected ? accent : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                )
-        }
     }
 }

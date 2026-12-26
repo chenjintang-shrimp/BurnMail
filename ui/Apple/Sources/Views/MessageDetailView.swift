@@ -11,18 +11,8 @@ public struct MessageDetailView: View {
     @EnvironmentObject private var app: BurnMailAppState
     @State private var downloadingPartId: String?
 
-    @Environment(\.colorScheme) private var colorScheme
     private var era: AppleDesignEra { app.settings.era }
     private var accent: Color { app.settings.accent.color }
-    private var readerContentFill: Color {
-        #if os(macOS)
-        return Color(nsColor: .controlBackgroundColor).opacity(era == .liquidGlass ? 0.88 : 1.0)
-        #else
-        return colorScheme == .dark
-            ? Color(uiColor: .secondarySystemGroupedBackground).opacity(era == .liquidGlass ? 0.86 : 1.0)
-            : Color.white.opacity(era == .liquidGlass ? 0.90 : 1.0)
-        #endif
-    }
 
     private var detail: MailMessageDetail? {
         if app.selectedDetail?.summary.id == summary.id {
@@ -32,119 +22,182 @@ public struct MessageDetailView: View {
     }
 
     public var body: some View {
-        ZStack(alignment: .bottom) {
-            EraCanvasBackdrop(era: era, accent: accent)
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    headerCard
-
-                    if let detail, !detail.attachments.filter({ !$0.isInline }).isEmpty {
-                        attachmentsBar(detail.attachments.filter { !$0.isInline })
-                    }
-
-                    // Native Zero-WebView CoreGraphics HTML Body Card
-                    VStack(alignment: .leading, spacing: 0) {
-                        if app.isLoadingDetail && detail == nil {
-                            HStack(spacing: 10) {
-                                ProgressView()
-                                Text("Loading message…")
-                                    .foregroundStyle(.secondary)
-                            }
-                            .frame(maxWidth: .infinity, minHeight: 140)
-                        } else if let detail {
-                            HtmlEmailCanvasView(
-                                html: detail.bodyHtml,
-                                plainFallback: detail.bodyPlain,
-                                inlineImages: detail.inlineImages,
-                                loadRemoteImages: app.settings.loadRemoteImages
-                            )
-                            .padding(era == .liquidGlass ? 18 : 16)
-                        } else {
-                            Text(summary.snippet)
-                                .padding(18)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                // Native message header
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .top) {
+                        Text(summary.subject.isEmpty ? "(No Subject)" : summary.subject)
+                            .font(.title3.bold())
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        if summary.isFlagged {
+                            Image(systemName: "flag.fill")
+                                .foregroundStyle(.orange)
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        readerContentFill,
-                        in: RoundedRectangle(cornerRadius: EraMetrics(era: era).cardRadius, style: .continuous)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: EraMetrics(era: era).cardRadius, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6)
-                    )
+
+                    HStack(spacing: 10) {
+                        Circle()
+                            .fill(accent.gradient)
+                            .frame(width: 36, height: 36)
+                            .overlay(
+                                Text(String(summary.from.shortName.prefix(1)).uppercased())
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(.white)
+                            )
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(summary.from.shortName)
+                                .font(.subheadline.weight(.semibold))
+                            Text(summary.from.email)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        Text(summary.date.formatted(date: .abbreviated, time: .shortened))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if !summary.to.isEmpty {
+                        Text("To: \(summary.to.map(\.formatted).joined(separator: ", "))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
-                .padding(.bottom, 92)
-            }
 
-            // Floating Liquid Glass or Classic iOS 18 action bar
-            readerActionBar
+                if let detail, !detail.attachments.filter({ !$0.isInline }).isEmpty {
+                    attachmentsBar(detail.attachments.filter { !$0.isInline })
+                        .padding(.horizontal, 16)
+                }
+
+                Divider()
+                    .padding(.horizontal, 16)
+
+                // Native Zero-WebView CoreGraphics HTML Body
+                Group {
+                    if app.isLoadingDetail && detail == nil {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("Loading message…")
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 160)
+                    } else if let detail {
+                        HtmlEmailCanvasView(
+                            html: detail.bodyHtml,
+                            plainFallback: detail.bodyPlain,
+                            inlineImages: detail.inlineImages,
+                            loadRemoteImages: app.settings.loadRemoteImages
+                        )
+                    } else {
+                        Text(summary.snippet)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 32)
+            }
         }
-        .navigationTitle("")
         #if !os(macOS)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
+        .toolbarBackground(era == .classic18Sonoma ? .visible : .automatic, for: .navigationBar)
+        .safeAreaInset(edge: .bottom) {
+            if era == .classic18Sonoma {
+                VStack(spacing: 0) {
+                    Divider()
+                    HStack {
+                        Button {
+                            app.toggleFlag(summary)
+                        } label: {
+                            Image(systemName: summary.isFlagged ? "flag.fill" : "flag")
+                                .foregroundStyle(summary.isFlagged ? .orange : accent)
+                        }
+                        Spacer()
+                        Button {
+                            app.toggleRead(summary)
+                        } label: {
+                            Image(systemName: summary.isRead ? "envelope.badge" : "envelope.open")
+                                .foregroundStyle(accent)
+                        }
+                        Spacer()
+                        Button {
+                            app.activeSheet = .compose(draft: nil, replyTo: detail)
+                        } label: {
+                            Image(systemName: "arrowshape.turn.up.left")
+                                .foregroundStyle(accent)
+                        }
+                    }
+                    .font(.system(size: 19))
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 11)
+                    .background(.bar)
+                }
+            }
+        }
+        .toolbar {
+            if era == .liquidGlass {
+                ToolbarItemGroup(placement: .bottomBar) {
+                    Button {
+                        app.toggleFlag(summary)
+                    } label: {
+                        Image(systemName: summary.isFlagged ? "flag.fill" : "flag")
+                            .foregroundStyle(summary.isFlagged ? .orange : accent)
+                    }
+
+                    Spacer()
+
+                    Button {
+                        app.toggleRead(summary)
+                    } label: {
+                        Image(systemName: summary.isRead ? "envelope.badge" : "envelope.open")
+                    }
+
+                    Spacer()
+
+                    Button {
+                        app.activeSheet = .compose(draft: nil, replyTo: detail)
+                    } label: {
+                        Image(systemName: "arrowshape.turn.up.left")
+                    }
+                }
+            }
+        }
+        #else
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    app.toggleFlag(summary)
+                } label: {
+                    Label(summary.isFlagged ? "Unflag" : "Flag", systemImage: summary.isFlagged ? "flag.fill" : "flag")
+                }
+
+                Button {
+                    app.toggleRead(summary)
+                } label: {
+                    Label(summary.isRead ? "Mark Unread" : "Mark Read", systemImage: summary.isRead ? "envelope.badge" : "envelope.open")
+                }
+
+                Button {
+                    app.activeSheet = .compose(draft: nil, replyTo: detail)
+                } label: {
+                    Label("Reply", systemImage: "arrowshape.turn.up.left")
+                }
+            }
+            .eraToolbarChrome(era)
+        }
         #endif
         .onAppear {
             if app.selectedDetail?.summary.id != summary.id {
                 app.selectMessage(summary)
             }
         }
-    }
-
-    private var headerCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top) {
-                Text(summary.subject.isEmpty ? "(No Subject)" : summary.subject)
-                    .font(.title3.bold())
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                if summary.isFlagged {
-                    Image(systemName: "flag.fill")
-                        .foregroundStyle(.orange)
-                }
-            }
-
-            HStack(spacing: 10) {
-                Circle()
-                    .fill(accent.gradient)
-                    .frame(width: 36, height: 36)
-                    .overlay(
-                        Text(String(summary.from.shortName.prefix(1)).uppercased())
-                            .font(.subheadline.bold())
-                            .foregroundStyle(.white)
-                    )
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(summary.from.shortName)
-                        .font(.subheadline.weight(.semibold))
-                    Text(summary.from.email)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer()
-
-                Text(summary.date.formatted(date: .abbreviated, time: .shortened))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            if !summary.to.isEmpty {
-                Text("To: \(summary.to.map(\.formatted).joined(separator: ", "))")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-        }
-        .padding(16)
-        .eraSurface(
-            era,
-            in: RoundedRectangle(cornerRadius: EraMetrics(era: era).cardRadius, style: .continuous),
-            classicMaterial: .regularMaterial
-        )
     }
 
     private func attachmentsBar(_ attachments: [MailAttachmentMeta]) -> some View {
@@ -175,86 +228,10 @@ public struct MessageDetailView: View {
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
+                        .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                     .buttonStyle(.plain)
-                    .eraSurface(
-                        era,
-                        in: RoundedRectangle(cornerRadius: era == .liquidGlass ? 16 : 10, style: .continuous),
-                        interactive: true,
-                        classicMaterial: .regularMaterial
-                    )
                 }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var readerActionBar: some View {
-        if era == .liquidGlass {
-            EraGlassCluster(era: .liquidGlass, spacing: 10) {
-                HStack(spacing: 12) {
-                    Button {
-                        app.toggleFlag(summary)
-                    } label: {
-                        Image(systemName: summary.isFlagged ? "flag.fill" : "flag")
-                            .foregroundStyle(summary.isFlagged ? .orange : .primary)
-                            .frame(width: 44, height: 44)
-                    }
-                    .buttonStyle(.plain)
-                    .eraSurface(.liquidGlass, in: Circle(), interactive: true)
-
-                    Button {
-                        app.toggleRead(summary)
-                    } label: {
-                        Image(systemName: summary.isRead ? "envelope.badge" : "envelope.open")
-                            .frame(width: 44, height: 44)
-                    }
-                    .buttonStyle(.plain)
-                    .eraSurface(.liquidGlass, in: Circle(), interactive: true)
-
-                    Button {
-                        app.activeSheet = .compose(draft: nil, replyTo: detail)
-                    } label: {
-                        Label("Reply", systemImage: "arrowshape.turn.up.left.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 20)
-                            .frame(height: 44)
-                    }
-                    .buttonStyle(.plain)
-                    .eraSurface(.liquidGlass, in: Capsule(), tint: accent.opacity(0.88), interactive: true)
-                }
-            }
-            .padding(.bottom, 12)
-        } else {
-            VStack(spacing: 0) {
-                Divider()
-                HStack {
-                    Button {
-                        app.toggleFlag(summary)
-                    } label: {
-                        Image(systemName: summary.isFlagged ? "flag.fill" : "flag")
-                            .foregroundStyle(summary.isFlagged ? .orange : accent)
-                    }
-                    Spacer()
-                    Button {
-                        app.toggleRead(summary)
-                    } label: {
-                        Image(systemName: summary.isRead ? "envelope.badge" : "envelope.open")
-                            .foregroundStyle(accent)
-                    }
-                    Spacer()
-                    Button {
-                        app.activeSheet = .compose(draft: nil, replyTo: detail)
-                    } label: {
-                        Label("Reply", systemImage: "arrowshape.turn.up.left")
-                            .foregroundStyle(accent)
-                    }
-                }
-                .font(.system(size: 17))
-                .padding(.horizontal, 26)
-                .padding(.vertical, 11)
-                .background(.bar)
             }
         }
     }

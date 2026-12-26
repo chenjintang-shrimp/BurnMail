@@ -34,7 +34,11 @@ public struct ComposeView: View {
     public var body: some View {
         NavigationStack {
             ZStack {
-                EraCanvasBackdrop(era: era, accent: accent)
+                #if os(macOS)
+                Color(nsColor: .windowBackgroundColor).ignoresSafeArea()
+                #else
+                Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
+                #endif
 
                 VStack(spacing: 12) {
                     // Mode & format header controls
@@ -43,6 +47,7 @@ public struct ComposeView: View {
                             Text("Write").tag(false)
                             Text("Preview").tag(true)
                         }
+                        .labelsHidden()
                         .pickerStyle(.segmented)
                         .frame(maxWidth: 180)
 
@@ -53,6 +58,7 @@ public struct ComposeView: View {
                                 Text(f.label).tag(f)
                             }
                         }
+                        .labelsHidden()
                         .pickerStyle(.menu)
                     }
                     .padding(.horizontal, 16)
@@ -178,6 +184,8 @@ public struct ComposeView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
                 }
+                .eraToolbarChrome(era)
+
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button {
                         showingFileImporter = true
@@ -204,6 +212,7 @@ public struct ComposeView: View {
                     }
                     .disabled(isSending || toField.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
+                .eraToolbarChrome(era)
             }
             .fileImporter(isPresented: $showingFileImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
                 if case .success(let urls) = result {
