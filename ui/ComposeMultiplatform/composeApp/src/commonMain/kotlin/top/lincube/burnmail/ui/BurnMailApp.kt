@@ -26,14 +26,18 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Forward
+import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.Subject
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -48,6 +52,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import burnmailcmp.composeapp.generated.resources.Res
 import burnmailcmp.composeapp.generated.resources.burnmail_md2
 import burnmailcmp.composeapp.generated.resources.burnmail_md3
@@ -121,6 +126,8 @@ fun BurnMailApp(
             val isMedium = maxWidth >= 600.dp && maxWidth < 960.dp
             val isMediumTwoPane = maxWidth >= 780.dp && maxWidth < 960.dp
             val isSingleContentPane = !isExpanded && !isMediumTwoPane
+            val isCompactPhone = !isExpanded && !isMedium
+            val hasCompactBottomNav = isCompactPhone && style != MaterialDesignStyle.M2Classic
 
             LaunchedEffect(isSingleContentPane, state.composeOpen) {
                 if (isSingleContentPane && state.composeOpen) {
@@ -149,12 +156,15 @@ fun BurnMailApp(
                         FolderSidebar(
                             state = state,
                             onCloseDrawer = null,
+                            useCompactNavTabs = false,
                             modifier = Modifier.width(sidebarW).fillMaxHeight()
                         )
                         VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         MessageListPane(
                             state = state,
                             showMenuButton = false,
+                            showSettingsAction = false,
+                            hasBottomFabClearance = false,
                             onOpenDrawer = {},
                             modifier = Modifier.width(listW).fillMaxHeight()
                         )
@@ -167,6 +177,11 @@ fun BurnMailApp(
                     }
                 }
             } else {
+                val showBottomNavNow = hasCompactBottomNav && (
+                    state.compactPane == CompactPane.List ||
+                        state.compactPane == CompactPane.Drafts ||
+                        state.compactPane == CompactPane.Settings
+                    )
                 ModalNavigationDrawer(
                     drawerState = drawerState,
                     drawerContent = {
@@ -186,6 +201,7 @@ fun BurnMailApp(
                             FolderSidebar(
                                 state = state,
                                 onCloseDrawer = { scope.launch { drawerState.close() } },
+                                useCompactNavTabs = hasCompactBottomNav,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -193,7 +209,22 @@ fun BurnMailApp(
                 ) {
                     Scaffold(
                         containerColor = MaterialTheme.colorScheme.background,
-                        snackbarHost = { SnackbarHost(snackbarHostState) }
+                        snackbarHost = { SnackbarHost(snackbarHostState) },
+                        bottomBar = {
+                            AnimatedVisibility(
+                                visible = showBottomNavNow,
+                                enter = slideInVertically(
+                                    animationSpec = if (style == MaterialDesignStyle.M3Expressive)
+                                        MaterialMotion.expressiveDefaultSpatial()
+                                    else MaterialMotion.m2Standard(200)
+                                ) { it } + fadeIn(animationSpec = tween(160)),
+                                exit = slideOutVertically(
+                                    animationSpec = MaterialMotion.m2Standard(180)
+                                ) { it } + fadeOut(animationSpec = tween(120))
+                            ) {
+                                BurnMailCompactBottomBar(state = state)
+                            }
+                        }
                     ) { innerPadding ->
                         Box(
                             modifier = Modifier
@@ -216,6 +247,8 @@ fun BurnMailApp(
                                     MessageListPane(
                                         state = state,
                                         showMenuButton = false,
+                                        showSettingsAction = false,
+                                        hasBottomFabClearance = false,
                                         onOpenDrawer = { scope.launch { drawerState.open() } },
                                         modifier = Modifier.weight(0.43f).fillMaxHeight()
                                     )
@@ -240,7 +273,11 @@ fun BurnMailApp(
                                                 MaterialMotion.expressiveFastEffects<Float>()
                                             else tween<Float>(180)
 
+                                            val tabPanes = setOf(CompactPane.List, CompactPane.Drafts, CompactPane.Settings)
                                             when {
+                                                initialState in tabPanes && targetState in tabPanes -> {
+                                                    fadeIn(animationSpec = fadeSpec) togetherWith fadeOut(animationSpec = fadeSpec)
+                                                }
                                                 targetState == CompactPane.Compose -> {
                                                     (slideInVertically(animationSpec = spatialOffset) { it / 4 } +
                                                         scaleIn(initialScale = 0.90f, animationSpec = spatialScale) +
@@ -275,7 +312,19 @@ fun BurnMailApp(
                                             CompactPane.List -> MessageListPane(
                                                 state = state,
                                                 showMenuButton = !isMedium,
+                                                showSettingsAction = !isMedium && !hasCompactBottomNav,
+                                                hasBottomFabClearance = !isMedium,
                                                 onOpenDrawer = { scope.launch { drawerState.open() } },
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                            CompactPane.Drafts -> CompactDraftsPane(
+                                                state = state,
+                                                showBackButton = !hasCompactBottomNav,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                            CompactPane.Settings -> CompactSettingsPane(
+                                                state = state,
+                                                showBackButton = !hasCompactBottomNav,
                                                 modifier = Modifier.fillMaxSize()
                                             )
                                             CompactPane.Reading, CompactPane.Compose -> DetailOrComposePane(
@@ -288,10 +337,9 @@ fun BurnMailApp(
                                 }
                             }
 
-                            // Compact-only bottom-end Compose FAB overlaid cleanly above the list pane
-                            // (In Medium mode, Compose FAB lives permanently at the top of AdaptiveNavigationRail!)
+                            // Compact-only bottom-end FAB overlaid cleanly above the list / drafts pane
                             AnimatedVisibility(
-                                visible = !isMedium && state.compactPane == CompactPane.List,
+                                visible = !isMedium && (state.compactPane == CompactPane.List || state.compactPane == CompactPane.Drafts),
                                 enter = scaleIn(
                                     initialScale = 0.72f,
                                     animationSpec = if (style == MaterialDesignStyle.M3Expressive)
@@ -304,25 +352,46 @@ fun BurnMailApp(
                                 ) + fadeOut(animationSpec = MaterialMotion.m2Standard(120)),
                                 modifier = Modifier
                                     .align(Alignment.BottomEnd)
-                                    .padding(end = 16.dp, bottom = 18.dp)
+                                    .padding(end = 16.dp, bottom = 16.dp)
                             ) {
-                                when (style) {
-                                    MaterialDesignStyle.M2Classic -> M2ComposeFab(
-                                        label = "Compose",
-                                        onClick = { state.openCompose() }
-                                    )
-                                    MaterialDesignStyle.M3Expressive -> ExpressiveCookieFab(
-                                        icon = Icons.Default.Edit,
-                                        contentDescription = "New Mail",
-                                        lobes = 12,
-                                        size = 68.dp,
-                                        onClick = { state.openCompose() }
-                                    )
-                                    MaterialDesignStyle.M3Baseline -> ExtendedFloatingActionButton(
+                                if (state.compactPane == CompactPane.Drafts) {
+                                    FloatingActionButton(
                                         onClick = { state.openCompose() },
-                                        icon = { Icon(Icons.Default.Edit, contentDescription = "New Mail") },
-                                        text = { Text("New Mail") }
-                                    )
+                                        shape = RoundedCornerShape(16.dp),
+                                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.size(56.dp)
+                                    ) {
+                                        Icon(Icons.Default.Edit, contentDescription = "New Draft")
+                                    }
+                                } else {
+                                    when (style) {
+                                        MaterialDesignStyle.M2Classic -> M2ComposeFab(
+                                            label = "Compose",
+                                            onClick = { state.openCompose() }
+                                        )
+                                        MaterialDesignStyle.M3Expressive -> ExtendedFloatingActionButton(
+                                            onClick = { state.openCompose() },
+                                            shape = RoundedCornerShape(20.dp),
+                                            containerColor = MaterialTheme.colorScheme.primary,
+                                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                                            elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp),
+                                            icon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                                            text = {
+                                                Text(
+                                                    "Compose",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            },
+                                            modifier = Modifier.height(60.dp)
+                                        )
+                                        MaterialDesignStyle.M3Baseline -> ExtendedFloatingActionButton(
+                                            onClick = { state.openCompose() },
+                                            icon = { Icon(Icons.Default.Edit, contentDescription = "New Mail") },
+                                            text = { Text("New Mail") }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -473,9 +542,73 @@ private fun AdaptiveNavigationRail(
 }
 
 @Composable
+private fun BurnMailCompactBottomBar(
+    state: BurnMailState,
+    modifier: Modifier = Modifier
+) {
+    NavigationBar(
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        tonalElevation = 0.dp,
+        modifier = modifier
+    ) {
+        val navColors = NavigationBarItemDefaults.colors(
+            indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
+            selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            selectedTextColor = MaterialTheme.colorScheme.onSurface,
+            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        NavigationBarItem(
+            selected = state.compactPane == CompactPane.List,
+            onClick = {
+                if (state.activeNav.isLocalDrafts) {
+                    state.selectNav(NavSelection(isUnified = true, label = "All Inboxes"))
+                } else {
+                    state.composeOpen = false
+                    state.compactPane = CompactPane.List
+                }
+            },
+            colors = navColors,
+            icon = { Icon(Icons.Default.Inbox, contentDescription = "Inbox") },
+            label = { Text("Inbox", maxLines = 1) }
+        )
+        NavigationBarItem(
+            selected = state.compactPane == CompactPane.Drafts,
+            onClick = {
+                state.composeOpen = false
+                state.refreshLocalDrafts()
+                state.compactPane = CompactPane.Drafts
+            },
+            colors = navColors,
+            icon = {
+                if (state.localDrafts.isNotEmpty()) {
+                    BadgedBox(badge = { Badge { Text(state.localDrafts.size.toString()) } }) {
+                        Icon(Icons.Default.Drafts, contentDescription = "Drafts")
+                    }
+                } else {
+                    Icon(Icons.Default.Drafts, contentDescription = "Drafts")
+                }
+            },
+            label = { Text("Drafts", maxLines = 1) }
+        )
+        NavigationBarItem(
+            selected = state.compactPane == CompactPane.Settings,
+            onClick = {
+                state.composeOpen = false
+                state.compactPane = CompactPane.Settings
+            },
+            colors = navColors,
+            icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
+            label = { Text("Settings", maxLines = 1) }
+        )
+    }
+}
+
+@Composable
 private fun FolderSidebar(
     state: BurnMailState,
     onCloseDrawer: (() -> Unit)?,
+    useCompactNavTabs: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val style = LocalMaterialDesignStyle.current
@@ -510,7 +643,14 @@ private fun FolderSidebar(
                 color = if (style == MaterialDesignStyle.M2Classic) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f)
             )
-            IconButton(onClick = { state.settingsOpen = true }) {
+            IconButton(onClick = {
+                if (useCompactNavTabs) {
+                    state.compactPane = CompactPane.Settings
+                    onCloseDrawer?.invoke()
+                } else {
+                    state.settingsOpen = true
+                }
+            }) {
                 Icon(Icons.Default.Settings, contentDescription = "Settings")
             }
         }
@@ -619,7 +759,7 @@ private fun FolderSidebar(
             }
 
             item {
-                val draftsSelected = state.activeNav.isLocalDrafts
+                val draftsSelected = if (useCompactNavTabs) state.compactPane == CompactPane.Drafts else state.activeNav.isLocalDrafts
                 if (style == MaterialDesignStyle.M2Classic) {
                     M2DrawerItem(
                         label = "Local Drafts",
@@ -648,7 +788,12 @@ private fun FolderSidebar(
                         selected = draftsSelected,
                         shape = if (style == MaterialDesignStyle.M3Expressive) CircleShape else RoundedCornerShape(28.dp),
                         onClick = {
-                            state.selectNav(NavSelection(isUnified = false, isLocalDrafts = true, folderId = "__LOCAL_DRAFTS__", label = "Local Drafts"))
+                            if (useCompactNavTabs) {
+                                state.refreshLocalDrafts()
+                                state.compactPane = CompactPane.Drafts
+                            } else {
+                                state.selectNav(NavSelection(isUnified = false, isLocalDrafts = true, folderId = "__LOCAL_DRAFTS__", label = "Local Drafts"))
+                            }
                             onCloseDrawer?.invoke()
                         }
                     )
@@ -740,6 +885,8 @@ private fun FolderSidebar(
 private fun MessageListPane(
     state: BurnMailState,
     showMenuButton: Boolean,
+    showSettingsAction: Boolean = showMenuButton,
+    hasBottomFabClearance: Boolean = false,
     onOpenDrawer: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -803,7 +950,7 @@ private fun MessageListPane(
                 title = {
                     Column {
                         Text(
-                            state.activeNav.label,
+                            if (showMenuButton && state.activeNav.isUnified) "BurnMail" else state.activeNav.label,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             style = if (style == MaterialDesignStyle.M3Expressive)
@@ -831,10 +978,10 @@ private fun MessageListPane(
                         ExpressiveLoadingIndicator(size = 34.dp, contained = true, modifier = Modifier.padding(end = 6.dp))
                     } else {
                         IconButton(onClick = { state.syncCurrentView() }, enabled = !state.syncing) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Sync")
+                            Icon(Icons.Default.Sync, contentDescription = "Sync")
                         }
                     }
-                    if (showMenuButton) {
+                    if (showSettingsAction) {
                         IconButton(onClick = { state.settingsOpen = true }) {
                             Icon(Icons.Default.Settings, contentDescription = "Settings")
                         }
@@ -842,27 +989,23 @@ private fun MessageListPane(
                 }
             )
 
-            if (state.syncing) {
-                if (style == MaterialDesignStyle.M3Expressive) {
-                    ExpressiveWavyLinearProgressIndicator(
-                        progress = null,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
-                    )
-                } else if (style == MaterialDesignStyle.M3Baseline) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
-            }
-
-            // Full-pill M3 Search Box
+            // Full-pill M3 Search Box (56dp pill with QR scan trigger when empty)
             OutlinedTextField(
                 value = state.searchQuery,
                 onValueChange = { state.searchQuery = it },
-                placeholder = { Text("Search messages") },
+                placeholder = { Text("Search all inboxes") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 trailingIcon = {
                     if (state.searchQuery.isNotEmpty()) {
                         IconButton(onClick = { state.searchQuery = "" }) {
                             Icon(Icons.Default.Clear, contentDescription = "Clear")
+                        }
+                    } else if (style == MaterialDesignStyle.M3Expressive) {
+                        IconButton(onClick = {
+                            state.pendingImportPayload = null
+                            state.importDialogOpen = true
+                        }) {
+                            Icon(Icons.Default.QrCodeScanner, contentDescription = "Scan burnmail:// QR")
                         }
                     }
                 },
@@ -874,18 +1017,20 @@ private fun MessageListPane(
                     unfocusedBorderColor = Color.Transparent,
                     focusedBorderColor = MaterialTheme.colorScheme.primary
                 ),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
             )
 
             // Filter Selector:
-            // - MD3 Expressive: Signature Connected Button Group with spring shape morphing!
+            // - MD3 Expressive: M3E Connected Chip Group (3dp gap, 4dp inner corners, secondaryContainer + check!)
             // - MD3 Baseline: Standard FilterChips
             if (style == MaterialDesignStyle.M3Expressive) {
-                ExpressiveConnectedButtonGroup(
+                ExpressiveConnectedChipGroup(
                     options = listOf("All", "Unread", "Flagged"),
                     selectedIndex = state.filter.ordinal,
                     onSelect = { state.filter = MailFilter.entries[it] },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
                 )
             } else {
                 Row(
@@ -895,6 +1040,17 @@ private fun MessageListPane(
                     FilterChip(selected = state.filter == MailFilter.All, onClick = { state.filter = MailFilter.All }, label = { Text("All") })
                     FilterChip(selected = state.filter == MailFilter.Unread, onClick = { state.filter = MailFilter.Unread }, label = { Text("Unread") })
                     FilterChip(selected = state.filter == MailFilter.Flagged, onClick = { state.filter = MailFilter.Flagged }, label = { Text("Flagged") })
+                }
+            }
+
+            if (state.syncing) {
+                if (style == MaterialDesignStyle.M3Expressive) {
+                    ExpressiveWavyLinearProgressIndicator(
+                        progress = null,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                    )
+                } else if (style == MaterialDesignStyle.M3Baseline) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
             }
         }
@@ -922,16 +1078,21 @@ private fun MessageListPane(
             } else {
                 LazyColumn(
                     modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (style == MaterialDesignStyle.M3Expressive) 3.dp else 6.dp)
                 ) {
-                    items(drafts, key = { it.draftId }) { draft ->
-                        val cardShape = if (style == MaterialDesignStyle.M2Classic) RoundedCornerShape(4.dp) else RoundedCornerShape(16.dp)
+                    itemsIndexed(drafts, key = { _, it -> it.draftId }) { index, draft ->
+                        val cardShape = when (style) {
+                            MaterialDesignStyle.M2Classic -> RoundedCornerShape(4.dp)
+                            MaterialDesignStyle.M3Expressive -> expressiveStackedItemShape(index, drafts.size)
+                            MaterialDesignStyle.M3Baseline -> RoundedCornerShape(16.dp)
+                        }
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             shape = cardShape,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 72.dp)
                                 .clip(cardShape)
                                 .clickable { state.openLocalDraft(draft.draftId) }
                         ) {
@@ -1044,12 +1205,14 @@ private fun MessageListPane(
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(
-                    horizontal = if (style == MaterialDesignStyle.M3Expressive) 10.dp else 0.dp,
-                    vertical = if (style == MaterialDesignStyle.M3Expressive) 6.dp else 0.dp
+                    start = if (style == MaterialDesignStyle.M3Expressive) 16.dp else 0.dp,
+                    end = if (style == MaterialDesignStyle.M3Expressive) 16.dp else 0.dp,
+                    top = if (style == MaterialDesignStyle.M3Expressive) 6.dp else 0.dp,
+                    bottom = if (hasBottomFabClearance) 92.dp else if (style == MaterialDesignStyle.M3Expressive) 12.dp else 0.dp
                 ),
-                verticalArrangement = Arrangement.spacedBy(if (style == MaterialDesignStyle.M3Expressive) 6.dp else 0.dp)
+                verticalArrangement = Arrangement.spacedBy(if (style == MaterialDesignStyle.M3Expressive) 3.dp else 0.dp)
             ) {
-                items(items, key = { "${it.accountId}:${it.folderId}:${it.uid}" }) { msg ->
+                itemsIndexed(items, key = { _, it -> "${it.accountId}:${it.folderId}:${it.uid}" }) { index, msg ->
                     val unread = (msg.flags and MailFlags.SEEN) == 0
                     val flagged = (msg.flags and MailFlags.FLAGGED) != 0
                     val selected = state.activeMessage?.summary?.let {
@@ -1060,6 +1223,8 @@ private fun MessageListPane(
                         MaterialDesignStyle.M3Expressive -> {
                             ExpressiveMessageCard(
                                 msg = msg,
+                                index = index,
+                                totalCount = items.size,
                                 unread = unread,
                                 flagged = flagged,
                                 selected = selected,
@@ -1105,17 +1270,15 @@ private fun MessageListPane(
 @Composable
 private fun ExpressiveMessageCard(
     msg: MessageSummary,
+    index: Int,
+    totalCount: Int,
     unread: Boolean,
     flagged: Boolean,
     selected: Boolean,
     accountBadge: String?,
     onClick: () -> Unit
 ) {
-    val corner by animateDpAsState(
-        targetValue = if (selected) 26.dp else 16.dp,
-        animationSpec = MaterialMotion.expressiveFastSpatial(),
-        label = "m3eCardCorner"
-    )
+    val shape = expressiveStackedItemShape(index, totalCount, outerCorner = 28.dp, innerCorner = 8.dp)
     val bg by animateColorAsState(
         targetValue = when {
             selected -> MaterialTheme.colorScheme.primaryContainer
@@ -1128,21 +1291,34 @@ private fun ExpressiveMessageCard(
 
     Surface(
         color = bg,
-        shape = RoundedCornerShape(corner),
+        shape = shape,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(corner))
+            .heightIn(min = 74.dp)
+            .clip(shape)
             .clickable(onClick = onClick)
     ) {
         Row(
-            verticalAlignment = Alignment.Top,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
-            ExpressiveAvatar(
-                initials = initialsFor(msg.fromName.ifEmpty { msg.fromEmail }),
-                selected = selected || unread,
-                size = 40.dp
-            )
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (selected || unread) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.primaryContainer
+                    )
+            ) {
+                Text(
+                    initialsFor(msg.fromName.ifEmpty { msg.fromEmail }),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = if (selected || unread) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer,
+                    fontWeight = FontWeight.Bold
+                )
+            }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1473,7 +1649,8 @@ private fun ReadingPane(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                     title = {
                         Text(
-                            detail?.summary?.subject?.ifEmpty { "(No Subject)" } ?: "BurnMail",
+                            if (style == MaterialDesignStyle.M3Expressive) "Message"
+                            else detail?.summary?.subject?.ifEmpty { "(No Subject)" } ?: "BurnMail",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             style = if (style == MaterialDesignStyle.M3Expressive)
@@ -1489,7 +1666,16 @@ private fun ReadingPane(
                         }
                     },
                     actions = {
-                        if (detail != null && style == MaterialDesignStyle.M3Baseline) {
+                        if (detail != null && style == MaterialDesignStyle.M3Expressive) {
+                            val flagged = (detail.summary.flags and MailFlags.FLAGGED) != 0
+                            IconButton(onClick = { state.toggleFlag(detail.summary, MailFlags.FLAGGED) }) {
+                                Icon(
+                                    if (flagged) Icons.Default.Star else Icons.Default.StarOutline,
+                                    contentDescription = if (flagged) "Unstar" else "Star",
+                                    tint = if (flagged) Color(0xFFE5A50A) else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else if (detail != null && style == MaterialDesignStyle.M3Baseline) {
                             val seen = (detail.summary.flags and MailFlags.SEEN) != 0
                             val flagged = (detail.summary.flags and MailFlags.FLAGGED) != 0
                             IconButton(onClick = { state.inlineReplyOpen = !state.inlineReplyOpen }) {
@@ -1554,20 +1740,32 @@ private fun ReadingPane(
                 return@Column
             }
 
+            if (style == MaterialDesignStyle.M3Expressive) {
+                Text(
+                    detail.summary.subject.ifEmpty { "(No Subject)" },
+                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 26.sp),
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                )
+            }
+
             if (state.loadingMessage) {
                 if (style == MaterialDesignStyle.M3Expressive) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                        ExpressiveLoadingIndicator(size = 36.dp)
-                    }
+                    ExpressiveWavyLinearProgressIndicator(
+                        progress = null,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                    )
                 } else {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
             }
 
-            // Sender Header Card (M2 4dp elevated card vs M3 Expressive 24dp tonal card)
+            // Sender Header Card (M2 4dp elevated card vs M3 Expressive 20dp tonal card)
             val headerShape = when (style) {
                 MaterialDesignStyle.M2Classic -> RoundedCornerShape(4.dp)
-                MaterialDesignStyle.M3Expressive -> RoundedCornerShape(24.dp)
+                MaterialDesignStyle.M3Expressive -> RoundedCornerShape(20.dp)
                 MaterialDesignStyle.M3Baseline -> RoundedCornerShape(14.dp)
             }
             val headerContent: @Composable () -> Unit = {
@@ -1575,27 +1773,19 @@ private fun ReadingPane(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(14.dp)
                 ) {
-                    if (style == MaterialDesignStyle.M3Expressive) {
-                        ExpressiveAvatar(
-                            initials = initialsFor(detail.summary.fromName.ifEmpty { detail.summary.fromEmail }),
-                            selected = true,
-                            size = 44.dp
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                    ) {
+                        Text(
+                            initialsFor(detail.summary.fromName.ifEmpty { detail.summary.fromEmail }),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            fontWeight = FontWeight.Bold
                         )
-                    } else {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primaryContainer)
-                        ) {
-                            Text(
-                                initialsFor(detail.summary.fromName.ifEmpty { detail.summary.fromEmail }),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -1744,12 +1934,13 @@ private fun ReadingPane(
 
             val bodyShape = when (style) {
                 MaterialDesignStyle.M2Classic -> RoundedCornerShape(4.dp)
-                MaterialDesignStyle.M3Expressive -> RoundedCornerShape(24.dp)
+                MaterialDesignStyle.M3Expressive -> RoundedCornerShape(20.dp)
                 MaterialDesignStyle.M3Baseline -> RoundedCornerShape(14.dp)
             }
-            val bottomSpace = if (style == MaterialDesignStyle.M3Expressive) 84.dp else 10.dp
+            val bottomSpace = if (style == MaterialDesignStyle.M3Expressive) 92.dp else 10.dp
 
             Surface(
+                color = if (style == MaterialDesignStyle.M3Expressive) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surface,
                 shape = bodyShape,
                 shadowElevation = if (style == MaterialDesignStyle.M2Classic) 1.dp else 0.dp,
                 tonalElevation = if (style == MaterialDesignStyle.M2Classic) 0.dp else 1.dp,
@@ -1772,7 +1963,7 @@ private fun ReadingPane(
             }
         }
 
-        // Signature M3 Expressive Floating Toolbar hovering over the bottom of the Reading Pane!
+        // Signature M3 Expressive Vibrant Floating Toolbar hovering centered above bottom of Reading Pane
         if (style == MaterialDesignStyle.M3Expressive && detail != null) {
             val seen = (detail.summary.flags and MailFlags.SEEN) != 0
             val flagged = (detail.summary.flags and MailFlags.FLAGGED) != 0
@@ -1780,9 +1971,11 @@ private fun ReadingPane(
                 seen = seen,
                 flagged = flagged,
                 onReply = { state.inlineReplyOpen = !state.inlineReplyOpen },
+                onForward = { state.forwardMessage(detail) },
                 onToggleRead = { state.toggleFlag(detail.summary, MailFlags.SEEN) },
                 onToggleFlag = { state.toggleFlag(detail.summary, MailFlags.FLAGGED) },
                 onCompose = { state.openCompose() },
+                showComposeFab = !showBackButton,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 16.dp)
@@ -1805,15 +1998,284 @@ private fun ComposePane(
         mutableStateOf(TextFieldValue(state.composeBody, TextRange(state.composeBody.length)))
     }
     val undoStack = remember(state.composeOpen) { mutableStateListOf<TextFieldValue>() }
+    var extraSnippetsOpen by remember(state.composeOpen) { mutableStateOf(false) }
+    var fromMenuExpanded by remember(state.composeOpen) { mutableStateOf(false) }
     LaunchedEffect(state.composeBody) {
         if (bodyFieldValue.text != state.composeBody) {
             bodyFieldValue = TextFieldValue(state.composeBody, TextRange(state.composeBody.length))
         }
     }
 
+    fun applyQuickSnippet(snippet: FormatSnippet) {
+        if (undoStack.size >= 40) undoStack.removeAt(0)
+        undoStack.add(bodyFieldValue)
+        val next = applyFormatSnippet(bodyFieldValue, snippet)
+        bodyFieldValue = next
+        state.composeBody = next.text
+    }
+
     BoxWithConstraints(modifier = modifier.background(MaterialTheme.colorScheme.surface)) {
         val narrowCompose = maxWidth < 460.dp
         Column(modifier = Modifier.fillMaxSize()) {
+            if (style == MaterialDesignStyle.M3Expressive) {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                    title = {
+                        Text(
+                            "Compose",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.headlineSmall
+                        )
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = { state.closeCompose() }) {
+                            Icon(Icons.Default.Close, contentDescription = "Close")
+                        }
+                    },
+                    actions = {
+                        if (state.activeDraftId.isNotEmpty() || state.composeBody.isNotBlank()) {
+                            IconButton(onClick = {
+                                if (state.activeDraftId.isNotEmpty()) state.deleteLocalDraft(state.activeDraftId)
+                                state.closeCompose()
+                            }) {
+                                Icon(Icons.Default.DeleteOutline, contentDescription = "Discard")
+                            }
+                        }
+                        IconButton(onClick = {
+                            state.composePreview = !state.composePreview
+                            if (state.composePreview) state.refreshComposePreview(isDark)
+                        }) {
+                            Icon(
+                                if (state.composePreview) Icons.Default.Edit else Icons.Default.Visibility,
+                                contentDescription = if (state.composePreview) "Back to Editor" else "Preview HTML"
+                            )
+                        }
+                    }
+                )
+
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                ) {
+                    // Outlined ExposedDropdownMenuBox From-account selector
+                    val currentFromLabel = if (state.accounts.isEmpty()) {
+                        "No account connected"
+                    } else {
+                        val acc = state.accounts[state.composeFromIndex.coerceIn(0, state.accounts.lastIndex)]
+                        if (acc.displayName.isNotBlank() && acc.displayName != acc.email) {
+                            "${acc.email} (${acc.displayName})"
+                        } else acc.email
+                    }
+                    ExposedDropdownMenuBox(
+                        expanded = fromMenuExpanded,
+                        onExpandedChange = {
+                            if (state.accounts.isNotEmpty()) fromMenuExpanded = !fromMenuExpanded
+                        }
+                    ) {
+                        OutlinedTextField(
+                            value = currentFromLabel,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("From") },
+                            leadingIcon = { Icon(Icons.Default.AlternateEmail, contentDescription = null) },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = fromMenuExpanded) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                        )
+                        ExposedDropdownMenu(
+                            expanded = fromMenuExpanded,
+                            onDismissRequest = { fromMenuExpanded = false },
+                            shape = RoundedCornerShape(18.dp)
+                        ) {
+                            state.accounts.forEachIndexed { idx, acc ->
+                                DropdownMenuItem(
+                                    text = { Text(acc.email, fontWeight = if (idx == state.composeFromIndex) FontWeight.Bold else FontWeight.Normal) },
+                                    onClick = {
+                                        state.composeFromIndex = idx
+                                        fromMenuExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = state.composeTo,
+                        onValueChange = { state.composeTo = it },
+                        label = { Text("To") },
+                        placeholder = { Text("recipient@example.com") },
+                        leadingIcon = { Icon(Icons.Default.PersonAdd, contentDescription = null) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = state.composeSubject,
+                        onValueChange = { state.composeSubject = it },
+                        label = { Text("Subject") },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.Subject, contentDescription = null) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    // Centered M3E Connected Format Chip Group (Markdown | Typst | Plain)
+                    ExpressiveConnectedChipGroup(
+                        options = listOf("Markdown", "Typst", "Plain"),
+                        selectedIndex = state.composeFormat.ordinal,
+                        onSelect = { idx ->
+                            state.composeFormat = ComposeFormat.entries[idx]
+                            if (state.composePreview) state.refreshComposePreview(isDark)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    if (state.composeAttachments.isNotEmpty()) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                        ) {
+                            state.composeAttachments.forEachIndexed { idx, att ->
+                                InputChip(
+                                    selected = true,
+                                    onClick = { state.removeComposeAttachment(idx) },
+                                    shape = CircleShape,
+                                    label = { Text("${att.filename} (${formatByteSize(att.bytes.size.toLong())})") },
+                                    trailingIcon = {
+                                        Icon(Icons.Default.Close, contentDescription = "Remove", modifier = Modifier.size(16.dp))
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    if (state.composePreview) {
+                        val pShape = RoundedCornerShape(20.dp)
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = pShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, pShape)
+                                .clip(pShape)
+                        ) {
+                            HtmlEmailCanvas(
+                                bridge = state.bridge,
+                                html = state.composePreviewHtml,
+                                inlineAssets = state.composePreviewAssets,
+                                directProxy = false,
+                                darkSurface = isDark && state.composeFormat != ComposeFormat.Plain,
+                                onLinkClick = { url -> PlatformServices.openBrowserUrl(url) },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = bodyFieldValue,
+                            onValueChange = { next ->
+                                if (next.text != bodyFieldValue.text) {
+                                    if (undoStack.size >= 40) undoStack.removeAt(0)
+                                    undoStack.add(bodyFieldValue)
+                                }
+                                bodyFieldValue = next
+                                state.composeBody = next.text
+                            },
+                            placeholder = {
+                                Text(
+                                    when (state.composeFormat) {
+                                        ComposeFormat.Typst -> "Write in Typst (= Heading, $ e^(i pi) + 1 = 0 $)..."
+                                        ComposeFormat.Markdown -> "Write in Markdown with LaTeX math..."
+                                        ComposeFormat.Plain -> "Write plain text message..."
+                                    }
+                                )
+                            },
+                            shape = RoundedCornerShape(20.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                                focusedBorderColor = MaterialTheme.colorScheme.primary
+                            ),
+                            modifier = Modifier.fillMaxWidth().weight(1f)
+                        )
+
+                        AnimatedVisibility(visible = extraSnippetsOpen && state.composeFormat != ComposeFormat.Plain) {
+                            ComposeKeyboardToolbar(
+                                format = state.composeFormat,
+                                canUndo = undoStack.isNotEmpty(),
+                                onUndo = {
+                                    if (undoStack.isNotEmpty()) {
+                                        val prev = undoStack.removeAt(undoStack.lastIndex)
+                                        bodyFieldValue = prev
+                                        state.composeBody = prev.text
+                                    }
+                                },
+                                onSnippet = { snippet -> applyQuickSnippet(snippet) }
+                            )
+                        }
+
+                        // Centered M3E Floating Formatting Toolbar Pill
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            val isTypst = state.composeFormat == ComposeFormat.Typst
+                            ExpressiveComposeFormattingToolbar(
+                                attachmentCount = state.composeAttachments.size,
+                                extraSnippetsExpanded = extraSnippetsOpen,
+                                showSnippetsToggle = state.composeFormat != ComposeFormat.Plain,
+                                onBold = {
+                                    applyQuickSnippet(
+                                        if (isTypst) FormatSnippet("*B*", "*", "*", kind = SnippetKind.Wrap)
+                                        else FormatSnippet("**B**", "**", "**", kind = SnippetKind.Wrap)
+                                    )
+                                },
+                                onCode = {
+                                    applyQuickSnippet(FormatSnippet("` `", "`", "`", kind = SnippetKind.Wrap))
+                                },
+                                onFormula = {
+                                    applyQuickSnippet(
+                                        if (isTypst) FormatSnippet("$ $", "$ ", " $", kind = SnippetKind.Wrap)
+                                        else FormatSnippet("$ $", "$", "$", kind = SnippetKind.Wrap)
+                                    )
+                                },
+                                onHeading = {
+                                    applyQuickSnippet(
+                                        if (isTypst) FormatSnippet("=", "= ", kind = SnippetKind.LinePrefix)
+                                        else FormatSnippet("#", "# ", kind = SnippetKind.LinePrefix)
+                                    )
+                                },
+                                onAttach = { state.pickComposeAttachments() },
+                                onToggleExtraSnippets = { extraSnippetsOpen = !extraSnippetsOpen }
+                            )
+                        }
+                    }
+
+                    // Bottom 54dp Connected 2-Button Group: Save Draft (tonal) + Send (filled)
+                    ExpressiveConnectedActionPair(
+                        leftLabel = if (state.savingDraft) "Saving..." else "Save Draft",
+                        leftIcon = Icons.Default.Save,
+                        leftFilled = false,
+                        leftEnabled = !state.savingDraft,
+                        onLeftClick = { state.saveCurrentDraft() },
+                        rightLabel = if (state.sending) "Sending..." else "Send",
+                        rightIcon = Icons.AutoMirrored.Filled.Send,
+                        rightFilled = true,
+                        rightEnabled = !state.sending,
+                        onRightClick = { state.sendComposedMail() },
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                }
+                return@Column
+            }
+
             if (style == MaterialDesignStyle.M2Classic) {
                 M2ElevatedSurface(
                     elevation = 4.dp,
@@ -2108,6 +2570,428 @@ private fun ComposePane(
                     )
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CompactDraftsPane(
+    state: BurnMailState,
+    showBackButton: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val style = LocalMaterialDesignStyle.current
+    Column(modifier = modifier.background(MaterialTheme.colorScheme.surface)) {
+        TopAppBar(
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+            title = {
+                Text(
+                    "Local Drafts",
+                    style = if (style == MaterialDesignStyle.M3Expressive)
+                        MaterialTheme.typography.headlineSmall
+                    else MaterialTheme.typography.titleLarge
+                )
+            },
+            navigationIcon = {
+                if (showBackButton) {
+                    IconButton(onClick = { state.compactPane = CompactPane.List }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                }
+            },
+            actions = {
+                if (state.localDrafts.isNotEmpty()) {
+                    IconButton(onClick = { state.clearAllLocalDrafts() }) {
+                        Icon(Icons.Default.DeleteSweep, contentDescription = "Clear all drafts")
+                    }
+                }
+            }
+        )
+
+        if (state.localDrafts.isEmpty()) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(28.dp)
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(80.dp)
+                            .clip(ScallopedCookieShape(lobes = 9, depth = 0.095f))
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                    ) {
+                        Icon(
+                            Icons.Default.Drafts,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(34.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        "No offline drafts saved",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Markdown, Typst, and attachments are stored locally in SQLite.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    FilledTonalButton(
+                        onClick = { state.openCompose() },
+                        shape = CircleShape
+                    ) {
+                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("New Draft")
+                    }
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 92.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                itemsIndexed(state.localDrafts, key = { _, it -> it.draftId }) { index, draft ->
+                    val shape = expressiveStackedItemShape(index, state.localDrafts.size)
+                    val formatIcon = when (draft.format.lowercase()) {
+                        "typst" -> Icons.Default.Functions
+                        "markdown" -> Icons.Default.Description
+                        else -> Icons.AutoMirrored.Filled.Notes
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = shape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 76.dp)
+                            .clip(shape)
+                            .clickable { state.openLocalDraft(draft.draftId) }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primaryContainer)
+                            ) {
+                                Icon(
+                                    formatIcon,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        draft.subject.ifBlank { "(Untitled Draft)" },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        PlatformServices.formatEpochShort(draft.updatedMs),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    buildString {
+                                        append(draft.format.uppercase())
+                                        if (draft.to.isNotBlank()) append(" · To: ${draft.to}")
+                                        if (draft.attachmentCount > 0) append(" · ${draft.attachmentCount} att")
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (draft.body.isNotBlank()) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        draft.body.replace('\n', ' ').take(96),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            IconButton(onClick = { state.deleteLocalDraft(draft.draftId) }) {
+                                Icon(
+                                    Icons.Default.DeleteOutline,
+                                    contentDescription = "Delete Draft",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun CompactSettingsPane(
+    state: BurnMailState,
+    showBackButton: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val style = LocalMaterialDesignStyle.current
+    val isDark = LocalIsDarkTheme.current
+    val presets = presetsForStyle(style)
+    var eraMenuExpanded by remember { mutableStateOf(false) }
+
+    Column(modifier = modifier.background(MaterialTheme.colorScheme.surface)) {
+        TopAppBar(
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+            title = {
+                Text(
+                    "Settings & Sync",
+                    style = if (style == MaterialDesignStyle.M3Expressive)
+                        MaterialTheme.typography.headlineSmall
+                    else MaterialTheme.typography.titleLarge
+                )
+            },
+            navigationIcon = {
+                if (showBackButton) {
+                    IconButton(onClick = { state.compactPane = CompactPane.List }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                }
+            }
+        )
+
+        Column(
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            // 1. PrimaryContainer burnmail:// Cross-Device Sync Hero Card
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(18.dp)
+                ) {
+                    Text(
+                        "burnmail:// Cross-Device Sync",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        if (state.accounts.isEmpty()) {
+                            "No accounts paired yet · Scan a desktop QR code to transfer OAuth2 & IMAP settings securely with AES-256-GCM."
+                        } else {
+                            "${state.accounts.size} account(s) connected · Transfer configs & tokens over LAN or offline multi-frame QR."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                    )
+                }
+            }
+
+            // 2. 54dp Connected 2-Button Action Pair: Scan Import (filled) + Export QR (tonal)
+            ExpressiveConnectedActionPair(
+                leftLabel = "Scan Import",
+                leftIcon = Icons.Default.QrCodeScanner,
+                leftFilled = true,
+                onLeftClick = {
+                    state.pendingImportPayload = null
+                    state.importDialogOpen = true
+                },
+                rightLabel = "Export QR",
+                rightIcon = Icons.Default.QrCode2,
+                rightFilled = false,
+                onRightClick = { state.exportQrDialogOpen = true }
+            )
+
+            // 3. Outlined ExposedDropdownMenuBox Material Design Era Selector
+            val eraOptions = listOf(
+                MaterialDesignStyle.M3Expressive to "Material 3 Expressive (Default)",
+                MaterialDesignStyle.M3Baseline to "Material 3 Standard",
+                MaterialDesignStyle.M2Classic to "Material Design 2 Classic"
+            )
+            val currentEraLabel = eraOptions.firstOrNull { it.first == state.settings.designStyle }?.second
+                ?: state.settings.designStyle.displayName
+
+            ExposedDropdownMenuBox(
+                expanded = eraMenuExpanded,
+                onExpandedChange = { eraMenuExpanded = !eraMenuExpanded }
+            ) {
+                OutlinedTextField(
+                    value = currentEraLabel,
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text("Material Design Era") },
+                    leadingIcon = { Icon(Icons.Default.Palette, contentDescription = null) },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = eraMenuExpanded) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                )
+                ExposedDropdownMenu(
+                    expanded = eraMenuExpanded,
+                    onDismissRequest = { eraMenuExpanded = false },
+                    shape = RoundedCornerShape(18.dp)
+                ) {
+                    for ((era, label) in eraOptions) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    label,
+                                    fontWeight = if (era == state.settings.designStyle) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            onClick = {
+                                eraMenuExpanded = false
+                                state.updateSettings(state.settings.copy(designStyle = era))
+                            }
+                        )
+                    }
+                }
+            }
+
+            // 4. Compact Brand Accent Palette Swatches
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+            ) {
+                presets.forEachIndexed { idx, preset ->
+                    val selected = state.settings.accentIndex == idx && (!state.settings.useDynamicColor || !PlatformServices.supportsDynamicColor)
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(if (selected && style == MaterialDesignStyle.M3Expressive) RoundedCornerShape(12.dp) else CircleShape)
+                            .background(preset.primaryLight)
+                            .border(
+                                width = if (selected) 3.dp else 1.dp,
+                                color = if (selected) MaterialTheme.colorScheme.onSurface else Color.Transparent,
+                                shape = if (selected && style == MaterialDesignStyle.M3Expressive) RoundedCornerShape(12.dp) else CircleShape
+                            )
+                            .clickable {
+                                state.updateSettings(
+                                    state.settings.copy(
+                                        accentIndex = idx,
+                                        useDynamicColor = false
+                                    )
+                                )
+                            }
+                    ) {
+                        if (selected) {
+                            Icon(Icons.Default.Check, contentDescription = preset.name, tint = Color.White, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+
+            // 5. M3E Stacked Connected Settings List (3dp gap, 28dp outer / 8dp inner corners)
+            val showDynamicRow = PlatformServices.supportsDynamicColor && style != MaterialDesignStyle.M2Classic
+            val showKeepAliveRow = PlatformServices.supportsKeepAliveService
+            val totalRows = 3 + (if (showDynamicRow) 1 else 0) + (if (showKeepAliveRow) 1 else 0)
+            var rowIdx = 0
+
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                if (showDynamicRow) {
+                    ExpressiveStackedSwitchRow(
+                        title = "Dynamic Color (Material You)",
+                        subtitle = "Adapt surfaces & accents to Android wallpaper",
+                        icon = Icons.Default.ColorLens,
+                        checked = state.settings.useDynamicColor,
+                        onCheckedChange = { state.updateSettings(state.settings.copy(useDynamicColor = it)) },
+                        index = rowIdx++,
+                        count = totalRows
+                    )
+                }
+                ExpressiveStackedSwitchRow(
+                    title = "Dark Mode",
+                    subtitle = when (state.settings.themeMode) {
+                        ThemeMode.Dark -> "Always dark theme"
+                        ThemeMode.Light -> "Always light theme"
+                        ThemeMode.System -> if (isDark) "Following system (Dark)" else "Following system (Light)"
+                    },
+                    icon = Icons.Default.DarkMode,
+                    checked = isDark,
+                    onCheckedChange = { nextDark ->
+                        state.updateSettings(
+                            state.settings.copy(
+                                themeMode = if (nextDark) ThemeMode.Dark else ThemeMode.Light
+                            )
+                        )
+                    },
+                    index = rowIdx++,
+                    count = totalRows
+                )
+                if (showKeepAliveRow) {
+                    ExpressiveStackedSwitchRow(
+                        title = "IMAP IDLE Keep-Alive",
+                        subtitle = if (PlatformServices.supportsBatteryOptimizationWhitelist)
+                            "Foreground service keeps instant mail push alive"
+                        else
+                            "Keep tray & background sync running",
+                        icon = Icons.Default.Sync,
+                        checked = state.settings.keepAliveEnabled,
+                        onCheckedChange = { state.updateSettings(state.settings.copy(keepAliveEnabled = it)) },
+                        index = rowIdx++,
+                        count = totalRows
+                    )
+                }
+                ExpressiveStackedActionRow(
+                    title = "Manage & Add Accounts",
+                    subtitle = if (state.accounts.isEmpty())
+                        "Sign in with Outlook OAuth 2.0 or add IMAP/SMTP"
+                    else
+                        state.accounts.joinToString(" · ") { it.email },
+                    icon = Icons.Default.ManageAccounts,
+                    onClick = { state.settingsOpen = true },
+                    index = rowIdx++,
+                    count = totalRows
+                )
+                ExpressiveStackedActionRow(
+                    title = "Test Native Notification",
+                    subtitle = "Send a local push notification to verify alerts",
+                    icon = Icons.Default.NotificationsActive,
+                    onClick = {
+                        PlatformServices.showNotification(
+                            "BurnMail Notification",
+                            "Instant mail notifications & IMAP IDLE keep-alive are ready!"
+                        )
+                        state.snackbarMessage = "Test notification sent"
+                    },
+                    index = rowIdx,
+                    count = totalRows
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
         }
     }
 }

@@ -6,7 +6,7 @@ import top.lincube.burnmail.core.*
 
 enum class MailFilter { All, Unread, Flagged }
 enum class ComposeFormat { Markdown, Typst, Plain }
-enum class CompactPane { List, Reading, Compose }
+enum class CompactPane { List, Drafts, Settings, Reading, Compose }
 
 data class NavSelection(
     val isUnified: Boolean = true,
@@ -62,6 +62,7 @@ class BurnMailState(private val scope: CoroutineScope) {
     var inlineReplyBody by mutableStateOf("")
 
     var compactPane by mutableStateOf(CompactPane.List)
+    private var paneBeforeCompose: CompactPane = CompactPane.List
     var settingsOpen by mutableStateOf(false)
     var exportQrDialogOpen by mutableStateOf(false)
     var importDialogOpen by mutableStateOf(false)
@@ -348,6 +349,7 @@ class BurnMailState(private val scope: CoroutineScope) {
                     composePreviewHtml = ""
                     composePreviewAssets = emptyMap()
                     inlineReplyOpen = false
+                    if (compactPane != CompactPane.Compose) paneBeforeCompose = compactPane
                     composeOpen = true
                     compactPane = CompactPane.Compose
                 }.onFailure { err ->
@@ -369,6 +371,21 @@ class BurnMailState(private val scope: CoroutineScope) {
                 } else {
                     snackbarMessage = res.exceptionOrNull()?.message ?: "Failed to delete draft"
                 }
+            }
+        }
+    }
+
+    fun clearAllLocalDrafts() {
+        val ids = localDrafts.map { it.draftId }
+        if (!clientOpen || ids.isEmpty()) return
+        scope.launch(PlatformServices.ioDispatcher) {
+            for (id in ids) {
+                bridge.localDraftDelete(id)
+            }
+            withContext(Dispatchers.Main) {
+                activeDraftId = ""
+                refreshLocalDrafts()
+                snackbarMessage = "Cleared ${ids.size} local draft(s)."
             }
         }
     }
@@ -528,11 +545,12 @@ class BurnMailState(private val scope: CoroutineScope) {
         to: String = "",
         subject: String = "",
         inReplyTo: String = "",
-        format: ComposeFormat? = null
+        format: ComposeFormat? = null,
+        initialBody: String = ""
     ) {
         composeTo = to
         composeSubject = subject
-        composeBody = ""
+        composeBody = initialBody
         composeInReplyTo = inReplyTo
         activeDraftId = ""
         if (format != null) composeFormat = format
@@ -541,13 +559,32 @@ class BurnMailState(private val scope: CoroutineScope) {
         composePreviewHtml = ""
         composePreviewAssets = emptyMap()
         inlineReplyOpen = false
+        if (compactPane != CompactPane.Compose) paneBeforeCompose = compactPane
         composeOpen = true
         compactPane = CompactPane.Compose
     }
 
+    fun forwardMessage(detail: MessageDetail) {
+        val s = detail.summary
+        val subj = if (s.subject.startsWith("Fwd:", ignoreCase = true)) s.subject else "Fwd: ${s.subject}"
+        val quoted = buildString {
+            append("\n\n---------- Forwarded message ----------\n")
+            append("From: ")
+            if (s.fromName.isNotEmpty()) append("${s.fromName} <${s.fromEmail}>") else append(s.fromEmail)
+            append("\nSubject: ${s.subject}\n\n")
+            append(detail.bodyPlain.ifBlank { s.snippet })
+        }
+        openCompose(to = "", subject = subj, initialBody = quoted)
+    }
+
     fun closeCompose() {
         composeOpen = false
-        compactPane = if (activeMessage != null) CompactPane.Reading else CompactPane.List
+        compactPane = when (paneBeforeCompose) {
+            CompactPane.Drafts -> CompactPane.Drafts
+            CompactPane.Reading -> if (activeMessage != null) CompactPane.Reading else CompactPane.List
+            CompactPane.Settings -> CompactPane.Settings
+            else -> CompactPane.List
+        }
     }
 
     fun pickComposeAttachments() {

@@ -34,9 +34,24 @@ data class AccentPreset(
 )
 
 /**
- * 6 curated M3 Expressive vibrant chromatic palettes (high chroma, playful tertiary pairs)
+ * 6 curated M3 Expressive vibrant chromatic palettes (index 0 = BurnMail Amber from M3E Canvas spec)
  */
 val kM3ExpressivePresets = listOf(
+    AccentPreset(
+        name = "BurnMail Amber",
+        primaryLight = Color(0xFF8B5000),
+        primaryContainerLight = Color(0xFFFFDCC2),
+        onPrimaryContainerLight = Color(0xFF2C1600),
+        tertiaryLight = Color(0xFF536443),
+        tertiaryContainerLight = Color(0xFFD5EDC0),
+        primaryDark = Color(0xFFFDB976),
+        primaryContainerDark = Color(0xFF683C05),
+        onPrimaryContainerDark = Color(0xFFFDDDC1),
+        tertiaryDark = Color(0xFFB7D0A1),
+        tertiaryContainerDark = Color(0xFF384D25),
+        surfaceSeedLight = Color(0xFFFFF8F5),
+        surfaceSeedDark = Color(0xFF17130F)
+    ),
     AccentPreset(
         name = "Indigo Pulse",
         primaryLight = Color(0xFF3955D1),
@@ -96,21 +111,6 @@ val kM3ExpressivePresets = listOf(
         tertiaryContainerDark = Color(0xFF164C60),
         surfaceSeedLight = Color(0xFFF4FBF5),
         surfaceSeedDark = Color(0xFF0F1611)
-    ),
-    AccentPreset(
-        name = "Tangerine Spark",
-        primaryLight = Color(0xFFA64B00),
-        primaryContainerLight = Color(0xFFFFDBC7),
-        onPrimaryContainerLight = Color(0xFF361400),
-        tertiaryLight = Color(0xFF5C631D),
-        tertiaryContainerLight = Color(0xFFE1E994),
-        primaryDark = Color(0xFFFFB68B),
-        primaryContainerDark = Color(0xFF7F3700),
-        onPrimaryContainerDark = Color(0xFFFFDBC7),
-        tertiaryDark = Color(0xFFC5CD7A),
-        tertiaryContainerDark = Color(0xFF444B05),
-        surfaceSeedLight = Color(0xFFFFF8F5),
-        surfaceSeedDark = Color(0xFF1A120E)
     ),
     AccentPreset(
         name = "Violet Aura",
@@ -279,7 +279,83 @@ private fun buildM2ColorScheme(dark: Boolean, accentIndex: Int): ColorScheme {
 }
 
 private fun buildM3ColorScheme(dark: Boolean, expressive: Boolean, accentIndex: Int): ColorScheme {
-    val p = kM3ExpressivePresets[accentIndex.coerceIn(0, kM3ExpressivePresets.lastIndex)]
+    val idx = accentIndex.coerceIn(0, kM3ExpressivePresets.lastIndex)
+    // Exact Material 3 Expressive Amber token table from M3E Canvas spec for index 0
+    if (idx == 0) {
+        return if (dark) {
+            darkColorScheme(
+                primary = Color(0xFFFDB976),
+                onPrimary = Color(0xFF472A07),
+                primaryContainer = Color(0xFF683C05),
+                onPrimaryContainer = Color(0xFFFDDDC1),
+                secondary = Color(0xFFDEC1A8),
+                onSecondary = Color(0xFF3F2D19),
+                secondaryContainer = Color(0xFF59422E),
+                onSecondaryContainer = Color(0xFFFBDDC4),
+                tertiary = Color(0xFFB7D0A1),
+                onTertiary = Color(0xFF233515),
+                tertiaryContainer = Color(0xFF384D25),
+                onTertiaryContainer = Color(0xFFD2EABA),
+                error = Color(0xFFF2B8B5),
+                onError = Color(0xFF601410),
+                errorContainer = Color(0xFF8C1D18),
+                onErrorContainer = Color(0xFFF9DEDC),
+                background = Color(0xFF17130F),
+                onBackground = Color(0xFFE7E1DD),
+                surface = Color(0xFF17130F),
+                onSurface = Color(0xFFE7E1DD),
+                surfaceVariant = Color(0xFF4F453D),
+                onSurfaceVariant = Color(0xFFD1C4BA),
+                surfaceContainerLowest = Color(0xFF120E0B),
+                surfaceContainerLow = Color(0xFF1F1B18),
+                surfaceContainer = Color(0xFF231F1C),
+                surfaceContainerHigh = Color(0xFF2D2926),
+                surfaceContainerHighest = Color(0xFF383431),
+                outline = Color(0xFF9A8F85),
+                outlineVariant = Color(0xFF4F453D),
+                inverseSurface = Color(0xFFE7E1DD),
+                inverseOnSurface = Color(0xFF34302C),
+                inversePrimary = Color(0xFF8B5000)
+            )
+        } else {
+            lightColorScheme(
+                primary = Color(0xFF8B5000),
+                onPrimary = Color(0xFFFFFFFF),
+                primaryContainer = Color(0xFFFFDCC2),
+                onPrimaryContainer = Color(0xFF2C1600),
+                secondary = Color(0xFF725A44),
+                onSecondary = Color(0xFFFFFFFF),
+                secondaryContainer = Color(0xFFF6DFC8),
+                onSecondaryContainer = Color(0xFF271905),
+                tertiary = Color(0xFF536443),
+                onTertiary = Color(0xFFFFFFFF),
+                tertiaryContainer = Color(0xFFD5EDC0),
+                onTertiaryContainer = Color(0xFF0E2004),
+                error = Color(0xFFB3261E),
+                onError = Color(0xFFFFFFFF),
+                errorContainer = Color(0xFFF9DEDC),
+                onErrorContainer = Color(0xFF410E0B),
+                background = Color(0xFFFFF8F5),
+                onBackground = Color(0xFF211A14),
+                surface = Color(0xFFFFF8F5),
+                onSurface = Color(0xFF211A14),
+                surfaceVariant = Color(0xFFF2DFD1),
+                onSurfaceVariant = Color(0xFF51443B),
+                surfaceContainerLowest = Color(0xFFFFFFFF),
+                surfaceContainerLow = Color(0xFFFCF1EA),
+                surfaceContainer = Color(0xFFF7ECE4),
+                surfaceContainerHigh = Color(0xFFF3E6DE),
+                surfaceContainerHighest = Color(0xFFEDE0D8),
+                outline = Color(0xFF83746A),
+                outlineVariant = Color(0xFFD6C3B6),
+                inverseSurface = Color(0xFF362F28),
+                inverseOnSurface = Color(0xFFFBEEE5),
+                inversePrimary = Color(0xFFFFB77C)
+            )
+        }
+    }
+
+    val p = kM3ExpressivePresets[idx]
     return if (dark) {
         darkColorScheme(
             primary = p.primaryDark,

@@ -2,6 +2,7 @@ package top.lincube.burnmail.ui
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -20,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -556,8 +559,8 @@ fun ExpressiveSplitButton(
 
 /**
  * Material 3 Expressive Floating Toolbar (m3.material.io/components/toolbars):
- * Pill-shaped elevated toolbar floating above the Reading Pane with circular icon buttons
- * (per Google guideline: avoid square icon buttons inside fully-rounded floating toolbars!).
+ * Vibrant 64dp pill-shaped elevated toolbar floating above the Reading Pane with 48dp circular
+ * icon buttons (Reply, Forward, Toggle Read, Star/Flag) and optional companion scalloped FAB.
  */
 @Composable
 fun ExpressiveFloatingToolbar(
@@ -567,6 +570,8 @@ fun ExpressiveFloatingToolbar(
     onToggleRead: () -> Unit,
     onToggleFlag: () -> Unit,
     onCompose: () -> Unit,
+    onForward: (() -> Unit)? = null,
+    showComposeFab: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -578,12 +583,13 @@ fun ExpressiveFloatingToolbar(
             color = MaterialTheme.colorScheme.primaryContainer,
             contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
             shadowElevation = 6.dp,
-            shape = CircleShape
+            shape = CircleShape,
+            modifier = Modifier.height(64.dp)
         ) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                modifier = Modifier.padding(horizontal = 10.dp)
             ) {
                 ExpressiveRoundToolbarButton(
                     icon = Icons.AutoMirrored.Filled.Reply,
@@ -591,6 +597,14 @@ fun ExpressiveFloatingToolbar(
                     highlighted = false,
                     onClick = onReply
                 )
+                if (onForward != null) {
+                    ExpressiveRoundToolbarButton(
+                        icon = Icons.AutoMirrored.Filled.Forward,
+                        contentDescription = "Forward",
+                        highlighted = false,
+                        onClick = onForward
+                    )
+                }
                 ExpressiveRoundToolbarButton(
                     icon = if (seen) Icons.Default.MarkEmailUnread else Icons.Default.MarkEmailRead,
                     contentDescription = if (seen) "Mark Unread" else "Mark Read",
@@ -607,14 +621,111 @@ fun ExpressiveFloatingToolbar(
             }
         }
 
-        // Paired scalloped Cookie9Sided FAB beside the floating toolbar (classic M3 Expressive dock!)
-        ExpressiveCookieFab(
-            icon = Icons.Default.Edit,
-            contentDescription = "New Mail",
-            lobes = 9,
-            size = 56.dp,
-            onClick = onCompose
-        )
+        if (showComposeFab) {
+            ExpressiveCookieFab(
+                icon = Icons.Default.Edit,
+                contentDescription = "New Mail",
+                lobes = 9,
+                size = 56.dp,
+                onClick = onCompose
+            )
+        }
+    }
+}
+
+/**
+ * Material 3 Expressive Standard Floating Formatting Toolbar for Compose:
+ * 64dp tall pill on surfaceContainer with 48dp circular icon buttons (Bold, Code, Formula, Title, Attach)
+ * and non-focusable touch targets so tapping never dismisses the Android soft keyboard.
+ */
+@Composable
+fun ExpressiveComposeFormattingToolbar(
+    attachmentCount: Int,
+    extraSnippetsExpanded: Boolean,
+    showSnippetsToggle: Boolean,
+    onBold: () -> Unit,
+    onCode: () -> Unit,
+    onFormula: () -> Unit,
+    onHeading: () -> Unit,
+    onAttach: () -> Unit,
+    onToggleExtraSnippets: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        shadowElevation = 3.dp,
+        tonalElevation = 2.dp,
+        shape = CircleShape,
+        modifier = modifier
+            .height(60.dp)
+            .focusProperties { canFocus = false }
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 8.dp)
+        ) {
+            ExpressiveRoundToolbarButton(
+                icon = Icons.Default.FormatBold,
+                contentDescription = "Bold",
+                highlighted = false,
+                onClick = onBold
+            )
+            ExpressiveRoundToolbarButton(
+                icon = Icons.Default.Code,
+                contentDescription = "Code",
+                highlighted = false,
+                onClick = onCode
+            )
+            ExpressiveRoundToolbarButton(
+                icon = Icons.Default.Functions,
+                contentDescription = "Math Formula",
+                highlighted = false,
+                onClick = onFormula
+            )
+            ExpressiveRoundToolbarButton(
+                icon = Icons.Default.Title,
+                contentDescription = "Heading",
+                highlighted = false,
+                onClick = onHeading
+            )
+            Box(contentAlignment = Alignment.Center) {
+                ExpressiveRoundToolbarButton(
+                    icon = Icons.Default.AttachFile,
+                    contentDescription = "Attach File",
+                    highlighted = attachmentCount > 0,
+                    onClick = onAttach
+                )
+                if (attachmentCount > 0) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 4.dp, end = 4.dp)
+                            .size(16.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                attachmentCount.coerceAtMost(9).toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+            if (showSnippetsToggle) {
+                ExpressiveRoundToolbarButton(
+                    icon = if (extraSnippetsExpanded) Icons.Default.KeyboardArrowDown else Icons.Default.Keyboard,
+                    contentDescription = "Syntax Shortcuts",
+                    highlighted = extraSnippetsExpanded,
+                    onClick = onToggleExtraSnippets
+                )
+            }
+        }
     }
 }
 
@@ -641,8 +752,9 @@ private fun ExpressiveRoundToolbarButton(
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .size(42.dp)
+            .size(46.dp)
             .scale(scale)
+            .focusProperties { canFocus = false }
             .clip(CircleShape)
             .background(bg)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
@@ -651,8 +763,384 @@ private fun ExpressiveRoundToolbarButton(
             icon,
             contentDescription = contentDescription,
             tint = if (highlighted && activeTint != null) activeTint else LocalContentColor.current,
-            modifier = Modifier.size(21.dp)
+            modifier = Modifier.size(22.dp)
         )
+    }
+}
+
+/**
+ * M3 Expressive Stacked Connected List corner geometry:
+ * 28dp outer corners on the first/last item in a vertical group, 8dp inner adjoining corners.
+ */
+fun expressiveStackedItemShape(
+    index: Int,
+    count: Int,
+    outerCorner: Dp = 28.dp,
+    innerCorner: Dp = 8.dp
+): RoundedCornerShape {
+    val isFirst = index == 0
+    val isLast = index >= count - 1
+    val top = if (isFirst) outerCorner else innerCorner
+    val bottom = if (isLast) outerCorner else innerCorner
+    return RoundedCornerShape(
+        topStart = top,
+        topEnd = top,
+        bottomStart = bottom,
+        bottomEnd = bottom
+    )
+}
+
+/**
+ * M3 Expressive Connected Chip Group (3dp gap, pill outer ends, 4dp inner corners,
+ * selected morphs into pill on secondaryContainer with leading check icon).
+ */
+@Composable
+fun ExpressiveConnectedChipGroup(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+    ) {
+        options.forEachIndexed { idx, label ->
+            val selected = idx == selectedIndex
+            val interaction = remember { MutableInteractionSource() }
+            val pressed by interaction.collectIsPressedAsState()
+
+            val targetStart = if (selected || idx == 0) 20.dp else 4.dp
+            val targetEnd = if (selected || idx == options.lastIndex) 20.dp else 4.dp
+            val startCorner by animateDpAsState(
+                targetValue = if (pressed) 12.dp else targetStart,
+                animationSpec = MaterialMotion.expressiveFastSpatial(),
+                label = "m3eChipStart$idx"
+            )
+            val endCorner by animateDpAsState(
+                targetValue = if (pressed) 12.dp else targetEnd,
+                animationSpec = MaterialMotion.expressiveFastSpatial(),
+                label = "m3eChipEnd$idx"
+            )
+            val scale by animateFloatAsState(
+                targetValue = if (pressed) 0.95f else 1f,
+                animationSpec = MaterialMotion.expressiveFastSpatial(),
+                label = "m3eChipScale$idx"
+            )
+            val bg by animateColorAsState(
+                targetValue = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                animationSpec = MaterialMotion.expressiveFastEffects(),
+                label = "m3eChipBg$idx"
+            )
+            val fg by animateColorAsState(
+                targetValue = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                animationSpec = MaterialMotion.expressiveFastEffects(),
+                label = "m3eChipFg$idx"
+            )
+            val borderCol by animateColorAsState(
+                targetValue = if (selected) Color.Transparent else MaterialTheme.colorScheme.outlineVariant,
+                animationSpec = MaterialMotion.expressiveFastEffects(),
+                label = "m3eChipBorder$idx"
+            )
+
+            val shape = RoundedCornerShape(
+                topStart = startCorner,
+                bottomStart = startCorner,
+                topEnd = endCorner,
+                bottomEnd = endCorner
+            )
+            Surface(
+                color = bg,
+                contentColor = fg,
+                shape = shape,
+                border = if (!selected) BorderStroke(1.dp, borderCol) else null,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(38.dp)
+                    .scale(scale)
+                    .clip(shape)
+                    .clickable(interactionSource = interaction, indication = null) { onSelect(idx) }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier.padding(horizontal = 8.dp)
+                ) {
+                    if (selected) {
+                        Icon(
+                            Icons.Default.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                    }
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * M3 Expressive 56dp Connected Action Button Pair (3dp gap, 28dp outer pill / 8dp inner corners):
+ * Used for Save Draft + Send (Compose) and Scan Import + Export QR (Settings).
+ */
+@Composable
+fun ExpressiveConnectedActionPair(
+    leftLabel: String,
+    leftIcon: ImageVector,
+    leftFilled: Boolean,
+    leftEnabled: Boolean = true,
+    onLeftClick: () -> Unit,
+    rightLabel: String,
+    rightIcon: ImageVector,
+    rightFilled: Boolean,
+    rightEnabled: Boolean = true,
+    onRightClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        ExpressivePairSegmentButton(
+            label = leftLabel,
+            icon = leftIcon,
+            filled = leftFilled,
+            enabled = leftEnabled,
+            isLeft = true,
+            onClick = onLeftClick,
+            modifier = Modifier.weight(1f)
+        )
+        ExpressivePairSegmentButton(
+            label = rightLabel,
+            icon = rightIcon,
+            filled = rightFilled,
+            enabled = rightEnabled,
+            isLeft = false,
+            onClick = onRightClick,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun ExpressivePairSegmentButton(
+    label: String,
+    icon: ImageVector,
+    filled: Boolean,
+    enabled: Boolean,
+    isLeft: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.96f else 1f,
+        animationSpec = MaterialMotion.expressiveFastSpatial(),
+        label = "m3ePairScale"
+    )
+    val innerCorner by animateDpAsState(
+        targetValue = if (pressed) 16.dp else 8.dp,
+        animationSpec = MaterialMotion.expressiveFastSpatial(),
+        label = "m3ePairCorner"
+    )
+    val shape = if (isLeft) {
+        RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp, topEnd = innerCorner, bottomEnd = innerCorner)
+    } else {
+        RoundedCornerShape(topStart = innerCorner, bottomStart = innerCorner, topEnd = 28.dp, bottomEnd = 28.dp)
+    }
+    val container = when {
+        !enabled -> MaterialTheme.colorScheme.surfaceContainerHighest
+        filled -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.secondaryContainer
+    }
+    val content = when {
+        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+        filled -> MaterialTheme.colorScheme.onPrimary
+        else -> MaterialTheme.colorScheme.onSecondaryContainer
+    }
+
+    Surface(
+        color = container,
+        contentColor = content,
+        shape = shape,
+        modifier = modifier
+            .height(54.dp)
+            .scale(scale)
+            .clip(shape)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick
+            )
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = 14.dp)
+        ) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(19.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                label,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+/**
+ * M3 Expressive Stacked List Row with leading 40dp primaryContainer circle icon and trailing Switch.
+ */
+@Composable
+fun ExpressiveStackedSwitchRow(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    index: Int,
+    count: Int,
+    modifier: Modifier = Modifier
+) {
+    val shape = expressiveStackedItemShape(index, count)
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = shape,
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 72.dp)
+            .clip(shape)
+            .clickable { onCheckedChange(!checked) }
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer)
+            ) {
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange
+            )
+        }
+    }
+}
+
+/**
+ * M3 Expressive Stacked List Action Row with leading 40dp primaryContainer circle icon and chevron.
+ */
+@Composable
+fun ExpressiveStackedActionRow(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    index: Int,
+    count: Int,
+    trailing: (@Composable () -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val shape = expressiveStackedItemShape(index, count)
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = shape,
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 72.dp)
+            .clip(shape)
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer)
+            ) {
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            if (trailing != null) {
+                trailing()
+            } else {
+                Icon(
+                    Icons.Default.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
     }
 }
 
